@@ -69,6 +69,8 @@ export interface GenerateInput {
   negativePreset?: string
   /** Number of images to render in one pass (1–4). */
   count?: number
+  /** Reference images for identity/product consistency (FLUX3 only). */
+  references?: string[]
   /** Output path; absolute, or relative to `sessionDir`. */
   path?: string
   autoStart?: boolean
@@ -98,6 +100,8 @@ export interface GenerateResult {
   /** 1-based index and total when `count` produced several images. */
   batchIndex?: number
   batchCount?: number
+  /** Reference images used for this render. */
+  references?: string[]
 }
 
 export interface UpscaleInput {
@@ -188,6 +192,8 @@ export interface RenderMetadata {
   /** 1-based index and total when one call produced several images. */
   batchIndex?: number
   batchCount?: number
+  /** Reference images used to guide identity/product consistency. */
+  reference?: string[]
   seed: number
   width: number
   height: number
@@ -227,6 +233,8 @@ export interface RenderInfo {
   style?: string
   aspect?: string
   negativePreset?: string
+  /** Reference images recorded with the render. */
+  reference?: string[]
   /** Present on upscaled files; absent means a generated render. */
   kind?: "generate" | "upscale" | "edit"
   /** Present on upscaled files: what produced them. */
@@ -759,7 +767,7 @@ export function buildGraph(
   model: string,
   input: Required<
     Pick<GenerateInput, "prompt" | "negativePrompt" | "width" | "height" | "steps" | "seed">
-  >,
+  > & { references?: string[] },
   batchSize = 1,
 ): Graph {
   const spec = MODELS[model]
@@ -807,7 +815,7 @@ export function buildGraph(
     const unet = pickFile(cfg, spec.unetDir, process.env.COMFYUI_FLUX3_UNET || spec.unet, spec.unetPattern)
     const clip = pickFile(cfg, spec.clipDir, process.env.COMFYUI_FLUX3_CLIP || spec.clip, spec.clipPattern)
     const vae = pickFile(cfg, spec.vaeDir, process.env.COMFYUI_FLUX3_VAE || spec.vae, spec.vaePattern)
-    return {
+    const graph: Graph = {
       "1": { class_type: "UNETLoader", inputs: { unet_name: unet, weight_dtype: "default" } },
       "2": {
         class_type: "CLIPLoader",
@@ -848,6 +856,37 @@ export function buildGraph(
       "12": { class_type: "VAEDecode", inputs: { samples: ["11", 0], vae: ["3", 0] } },
       "13": { class_type: "SaveImage", inputs: { images: ["12", 0], filename_prefix: "opencode" } },
     }
+
+    if (input.references?.length) {
+      let nextId = 14
+      let positive: [string, number] = ["4", 0]
+      let negative: [string, number] = ["5", 0]
+      for (const name of input.references) {
+        const imageId = String(nextId++)
+        const latentId = String(nextId++)
+        graph[imageId] = { class_type: "LoadImage", inputs: { image: name } }
+        graph[latentId] = {
+          class_type: "VAEEncode",
+          inputs: { pixels: [imageId, 0], vae: ["3", 0] },
+        }
+        const positiveRef = String(nextId++)
+        graph[positiveRef] = {
+          class_type: "ReferenceLatent",
+          inputs: { conditioning: positive, latent: [latentId, 0] },
+        }
+        positive = [positiveRef, 0]
+        const negativeRef = String(nextId++)
+        graph[negativeRef] = {
+          class_type: "ReferenceLatent",
+          inputs: { conditioning: negative, latent: [latentId, 0] },
+        }
+        negative = [negativeRef, 0]
+      }
+      graph["9"].inputs.positive = positive
+      graph["9"].inputs.negative = negative
+    }
+
+    return graph
   }
 
   const ckpt = pickFile(cfg, spec.unetDir, process.env.COMFYUI_SDXL_CKPT || spec.unet, spec.unetPattern)
@@ -1241,6 +1280,7 @@ function pickMetadata(meta: Partial<RenderMetadata>): Partial<RenderInfo> {
     "style",
     "aspect",
     "negativePreset",
+    "reference",
     "kind",
     "upscale",
     "edit",
@@ -2101,6 +2141,19 @@ export async function generate(
   const spec = MODELS[model]
   if (!spec) throw new Error(`Unknown model "${model}". Available: ${Object.keys(MODELS).join(", ")}`)
 
+  const requestedReferences = input.references?.length ? input.references : (replay?.reference ?? [])
+  if (requestedReferences.length > 4) {
+    throw new Error("At most four reference images are supported.")
+  }
+  if (requestedReferences.length > 0 && model !== "flux3") {
+    throw new Error(
+      "Reference conditioning is wired for flux3 only. Use model: \"flux3\" for comfy_reference.",
+    )
+  }
+  const referencePaths = requestedReferences.map((path) =>
+    resolveImageSource(sessionDir, path, "reference"),
+  )
+
   let prompt = requested.prompt
   if (!prompt?.trim()) {
     throw new Error("A non-empty prompt is required (or replay_from a render that recorded one).")
@@ -2160,15 +2213,33 @@ export async function generate(
 
   await ensureServer(cfg, input.autoStart, onProgress)
 
+  const referenceUploads: Awaited<ReturnType<typeof uploadImage>>[] = []
+  for (const path of referencePaths) {
+    referenceUploads.push(await uploadImage(cfg, path))
+  }
+  const referenceNames = referenceUploads.map((upload) =>
+    upload.subfolder ? `${upload.subfolder}/${upload.name}` : upload.name,
+  )
+
   const graph = buildGraph(
     cfg,
     model,
-    { prompt, negativePrompt, width, height, steps, seed },
+    {
+      prompt,
+      negativePrompt,
+      width,
+      height,
+      steps,
+      seed,
+      ...(referenceNames.length ? { references: referenceNames } : {}),
+    },
     count,
   )
 
   const batchNote = count > 1 ? ` x${count}` : ""
-  await onProgress?.(`Queued ${spec.label}: ${width}x${height}, ${steps} steps${batchNote}`)
+  await onProgress?.(
+    `Queued ${spec.label}: ${width}x${height}, ${steps} steps${batchNote}${referenceNames.length ? `, ${referenceNames.length} reference(s)` : ""}`,
+  )
   const { promptId, entry } = await submitAndWait(cfg, graph, started, onProgress)
 
   const images = allImages(entry)
@@ -2197,6 +2268,7 @@ export async function generate(
       aspect: input.aspect,
       style,
       negativePreset,
+      reference: referencePaths.length ? referencePaths : undefined,
       batchIndex: total > 1 ? index + 1 : undefined,
       batchCount: total > 1 ? total : undefined,
       seed,
@@ -2225,11 +2297,16 @@ export async function generate(
       ...(negativePreset ? { negativePreset } : {}),
       ...(input.aspect ? { aspect: input.aspect } : {}),
       ...(total > 1 ? { batchIndex: index + 1, batchCount: total } : {}),
+      ...(referencePaths.length ? { references: referencePaths } : {}),
       ...(replay ? { replayFrom: replay.path } : {}),
       ...(replay && (replay.width !== width || replay.height !== height)
         ? { replayResized: true }
         : {}),
     })
+  }
+
+  for (const upload of referenceUploads) {
+    await unlink(upload.inputPath).catch(() => {})
   }
 
   return results

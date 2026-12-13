@@ -17,6 +17,7 @@ import {
   clampMaskBox,
   findConventionalMask,
   fitSize,
+  generate,
   injectPngText,
   listRenders,
   mergeReplayInput,
@@ -674,4 +675,45 @@ test("ensureOutputDir creates nested directories", () => {
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
+})
+
+test("buildGraph wires FLUX3 reference latents onto positive and negative", () => {
+  const cfg = { home: "/nonexistent" } as ComfyConfig
+  const graph = buildGraph(
+    cfg,
+    "flux3",
+    {
+      prompt: "the same fisherman on a pier",
+      negativePrompt: "",
+      width: 1024,
+      height: 768,
+      steps: 30,
+      seed: 9,
+      references: ["ref-a.png", "ref-b.png"],
+    },
+    1,
+  )
+
+  const nodes = Object.entries(graph)
+  assert.equal(nodes.filter(([, n]) => n.class_type === "LoadImage").length, 2)
+  assert.equal(nodes.filter(([, n]) => n.class_type === "VAEEncode").length, 2)
+  assert.equal(nodes.filter(([, n]) => n.class_type === "ReferenceLatent").length, 4)
+
+  const guider = nodes.find(([, n]) => n.class_type === "CFGGuider")!
+  const positive = graph[guider[1].inputs.positive[0]]
+  const negative = graph[guider[1].inputs.negative[0]]
+  assert.equal(positive.class_type, "ReferenceLatent")
+  assert.equal(negative.class_type, "ReferenceLatent")
+})
+
+test("reference conditioning is rejected outside FLUX3", async () => {
+  const cfg = { home: "/nonexistent" } as ComfyConfig
+  await assert.rejects(
+    generate(cfg, "/tmp", {
+      prompt: "x",
+      model: "sdxl",
+      references: ["ref.png"],
+    }),
+    /flux3 only/,
+  )
 })

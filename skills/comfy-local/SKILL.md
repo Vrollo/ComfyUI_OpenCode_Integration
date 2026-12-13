@@ -21,6 +21,7 @@ nothing after setup.
 | --- | --- |
 | `comfy_generate` | Text-to-image; returns the saved PNG path. |
 | `comfy_edit` | img2img edit of an existing render, optionally masked; keeps size/prompt/seed. |
+| `comfy_reference` | Generate on FLUX3 from 1–4 reference images; identity/product consistency. |
 | `comfy_upscale` | Resample an existing render (2x/4x ESRGAN); same image, more pixels. |
 | `comfy_list` | Recent renders with prompt, seed, model and size. |
 | `comfy_status` | Server state, installed models, resolved output dir. |
@@ -73,6 +74,11 @@ same size as the source) or `mask_box: {x,y,width,height}` restricts the change;
 a `<source-stem>_mask.png` next to the source or in `art/masks/` is picked up
 automatically. `mask_feather` defaults to 12 px for boxes. Edited files are
 labelled `EDIT …` and rejected by `replay_from` — edit the source again instead.
+
+`comfy_reference({ reference: ["a.png", "b.png"], prompt, ... })` generates a
+new scene on FLUX3 while keeping a character/product consistent. 1–4 references;
+size comes from `aspect`/`width`/`height`. It guides identity, not a pixel copy.
+Metadata records the references and `replay_from` inherits them.
 
 ## Where images go
 
@@ -132,8 +138,9 @@ Limits to state plainly:
   they need ControlNet or a line-art add-on.
 - Logos and dense typography are drafts; models do not produce editable vectors,
   and every lettering pass needs checking.
-- The same character/product across images is **not** supported yet (reference
-  conditioning, roadmap 24).
+- The same character/product across images works on FLUX3 via
+  `comfy_reference` (1–4 refs, identity guidance). There is no SDXL
+  IP-Adapter/PhotoMaker path yet; references are not a pixel/face lock.
 - A pose/composition lock is **not** supported yet (ControlNet, roadmap 27).
   Masked edits are supported via `comfy_edit`.
 
@@ -208,8 +215,8 @@ model recommendations:
 ```
 
 Read it when the user asks about enhancements, per-project output directories,
-licences, or which models to add next. Top planned items: reference conditioning
-for character/product consistency, LoRA-backed style packs, ControlNet
+licences, or which models to add next. Top planned items: an SDXL
+IP-Adapter/PhotoMaker identity path, LoRA-backed style packs, ControlNet
 pose/structure control, extended prompt-only styles, prompt enhancement, tiled
 4K upscale, and — after reference work — the optional FLUX.2 Klein 4B fast-draft
 tier (Apache-2.0, 4 steps, ~3–5 s) with FLUX3 kept for finals. Per-project output

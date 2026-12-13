@@ -11,8 +11,8 @@ Free, offline, GPU-only, no uploads, no per-image cost.
 
 ```
 plugins/comfy/            the plugin (installed to ~/.config/opencode/plugins/comfy)
-├── index.ts              tool definitions: comfy_generate, comfy_edit, comfy_upscale,
-│                         comfy_list, comfy_status, comfy_stop_server
+├── index.ts              tool definitions: comfy_generate, comfy_edit, comfy_reference,
+│                         comfy_upscale, comfy_list, comfy_status, comfy_stop_server
 ├── core.ts               ComfyUI client, graphs, server lifecycle, config, render metadata
 ├── test/metadata.test.ts  metadata, presets, edit graphs, upscale tests (no GPU)
 └── README.md             reference: verified timings, options, limitations, roadmap
@@ -152,6 +152,12 @@ await tools.comfy_edit({
   strength: 0.75,
 })
 
+// Keep a character/product consistent in a new scene (FLUX3)
+await tools.comfy_reference({
+  reference: ["art/refs/fisherman.png"],
+  prompt: "standing on a wooden pier at dawn, full body, cinematic photograph",
+})
+
 await tools.comfy_stop_server() // free the GPU when done
 ```
 
@@ -184,7 +190,7 @@ renders; `comfy_generate` restarts it when needed.
 | Illustration, cartoon/comic, concept art, 3D/isometric | `sdxl` |
 | Anime/manga, watercolor/ink, pixel art | `sdxl` + a style checkpoint/LoRA (draft with base) |
 | Highest quality, best prompt following, editing | `flux3` (~35 s per 1024², 30 steps) |
-| Same character or product across images | not yet — reference conditioning is planned |
+| Same character or product across images | `comfy_reference` on `flux3` (1–4 references) |
 | Short text in the image | `z-image-turbo`, then check the spelling |
 | Many quick variations | `z-image-turbo`, `count: 4` |
 | A website hero banner (3:1–4.5:1) | `z-image-turbo` for photoreal, `sdxl` for illustration |

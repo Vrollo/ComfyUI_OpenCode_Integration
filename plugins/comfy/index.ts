@@ -172,6 +172,9 @@ export default Plugin.define({
             head,
             `Seed: ${first.seed}${seedNote} | Steps: ${first.steps} | Prompt id: ${first.promptId}`,
           ]
+          if (first.references?.length) {
+            lines.push(`References: ${first.references.length}`)
+          }
           if (first.style || first.aspect || first.negativePreset) {
             lines.push(
               [
@@ -196,6 +199,157 @@ export default Plugin.define({
             lines.push(
               "Note: the size differs from the recorded render, so this is a new generation, not the same image larger. Use comfy_upscale to keep the composition and gain resolution.",
             )
+          }
+          return { content: lines.join("\n") }
+        },
+      })
+
+      editor.add({
+        name: "comfy_reference",
+        description:
+          "Generate a new image guided by one to four reference images on FLUX3, for keeping a character or product consistent across scenes. References guide identity/style, not pixel-perfect copying. Supports style/aspect presets, batches and metadata; reference uploads are cleaned up.",
+        input: {
+          type: "object",
+          properties: {
+            reference: {
+              type: "array",
+              items: { type: "string" },
+              minItems: 1,
+              maxItems: 4,
+              description:
+                "Reference PNG paths (relative to the session directory) or .png.json sidecars. 1–4 images; all are uploaded and removed after the render.",
+            },
+            prompt: {
+              type: "string",
+              description:
+                "What to draw, including what should stay consistent (\"the same woman, now in a winter coat\").",
+            },
+            negative_prompt: {
+              type: "string",
+              description: "Things to avoid. FLUX3 uses the negative branch.",
+            },
+            model: {
+              type: "string",
+              enum: ["flux3"],
+              description: "Reference conditioning is wired for FLUX3 only.",
+            },
+            width: {
+              type: "integer",
+              minimum: 256,
+              maximum: 4096,
+              description: "Image width. Default 1024; the model caps the long side at 2048.",
+            },
+            height: {
+              type: "integer",
+              minimum: 256,
+              maximum: 4096,
+              description: "Image height. Default 1024.",
+            },
+            aspect: {
+              type: "string",
+              enum: Object.keys(ASPECTS),
+              description: "Aspect preset, used when width/height are omitted.",
+            },
+            style: {
+              type: "string",
+              enum: Object.keys(STYLES),
+              description: "Optional style preset.",
+            },
+            negative_preset: {
+              type: "string",
+              enum: Object.keys(NEGATIVE_PRESETS),
+              description: "Optional negative preset, e.g. clean-textures.",
+            },
+            count: {
+              type: "integer",
+              minimum: 1,
+              maximum: 4,
+              description: "Variations in one pass. Default 1.",
+            },
+            steps: {
+              type: "integer",
+              minimum: 1,
+              maximum: 60,
+              description: "Sampling steps. Defaults to 30.",
+            },
+            seed: {
+              type: "integer",
+              description: "Seed. Reuse to reproduce the same reference render.",
+            },
+            seed_from: {
+              type: "string",
+              description: "Reuse another render's seed, or \"last\".",
+            },
+            path: {
+              type: "string",
+              description:
+                "Where to save. Defaults to the resolved output directory as <epoch-ms>-<seed>.png.",
+            },
+            auto_start: {
+              type: "boolean",
+              description: "Start ComfyUI if needed. Default true.",
+            },
+          },
+          required: ["reference", "prompt"],
+          additionalProperties: false,
+        },
+        options: { codemode: true },
+        execute: async (raw, context) => {
+          const input = raw as Record<string, unknown>
+          const reference = Array.isArray(input.reference)
+            ? input.reference.map((path) => String(path))
+            : []
+          const results = await generate(
+            cfg,
+            sessionDir,
+            {
+              prompt: String(input.prompt ?? ""),
+              negativePrompt: input.negative_prompt ? String(input.negative_prompt) : undefined,
+              model: "flux3",
+              width: typeof input.width === "number" ? input.width : undefined,
+              height: typeof input.height === "number" ? input.height : undefined,
+              steps: typeof input.steps === "number" ? input.steps : undefined,
+              seed: typeof input.seed === "number" ? input.seed : undefined,
+              seedFrom: input.seed_from ? String(input.seed_from) : undefined,
+              aspect: input.aspect ? String(input.aspect) : undefined,
+              style: input.style ? String(input.style) : undefined,
+              negativePreset: input.negative_preset ? String(input.negative_preset) : undefined,
+              count: typeof input.count === "number" ? input.count : undefined,
+              references: reference,
+              path: input.path ? String(input.path) : undefined,
+              autoStart: input.auto_start === false ? false : true,
+            },
+            (status) => context.progress({ status }),
+          )
+
+          const first = results[0]
+          const seconds = (first.durationMs / 1000).toFixed(1)
+          const head =
+            results.length === 1
+              ? `Generated ${first.width}x${first.height} with ${first.model} from ${reference.length} reference(s) in ${seconds}s.`
+              : `Generated ${results.length} images at ${first.width}x${first.height} with ${first.model} from ${reference.length} reference(s) in ${seconds}s.`
+          const lines = [
+            head,
+            `Seed: ${first.seed} | Steps: ${first.steps} | Prompt id: ${first.promptId}`,
+          ]
+          if (first.style || first.aspect || first.negativePreset) {
+            lines.push(
+              [
+                first.style ? `Style: ${first.style}` : "",
+                first.negativePreset ? `Negative preset: ${first.negativePreset}` : "",
+                first.aspect ? `Aspect: ${first.aspect}` : "",
+              ]
+                .filter(Boolean)
+                .join(" | "),
+            )
+          }
+          if (results.length === 1) {
+            lines.push(`Saved to: ${first.path}`)
+          } else {
+            lines.push("Saved to:")
+            for (const result of results) {
+              lines.push(`  ${result.path} (${result.batchIndex}/${result.batchCount})`)
+            }
           }
           return { content: lines.join("\n") }
         },
@@ -255,7 +409,7 @@ export default Plugin.define({
           for (const render of renders) {
             const model = render.model ?? "unknown model"
             const size = `${render.width ?? "?"}x${render.height ?? "?"}`
-            const steps = `${render.steps ? `${render.steps} steps` : "? steps"}${render.style ? `, ${render.style}` : ""}${render.negativePreset ? `, ${render.negativePreset}` : ""}`
+            const steps = `${render.steps ? `${render.steps} steps` : "? steps"}${render.style ? `, ${render.style}` : ""}${render.negativePreset ? `, ${render.negativePreset}` : ""}${render.reference?.length ? `, ${render.reference.length} ref` : ""}`
             const detail =
               render.kind === "upscale"
                 ? `UPSCALE ${render.upscale?.factor ?? "?"}x from ${render.upscale?.from ? basename(render.upscale.from) : "?"}`

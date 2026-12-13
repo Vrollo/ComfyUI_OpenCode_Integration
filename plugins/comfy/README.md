@@ -20,6 +20,7 @@ opencode service restart
 | --- | --- |
 | `comfy_generate` | Text-to-image with style/aspect presets and 1–4 variations. Saves a PNG plus metadata, returns its absolute path(s). |
 | `comfy_edit` | img2img edit of an existing render, optionally inside a mask (PNG or box). Same size, prompt, model and seed by default. |
+| `comfy_reference` | Generate from 1–4 reference images on FLUX3, for character/product consistency across scenes. |
 | `comfy_upscale` | Resample an existing render with a local ESRGAN model; keeps the composition. |
 | `comfy_list` | Recent renders, newest first, with prompt/seed/model/size. |
 | `comfy_status` | Server state, installed models and upscalers, config, output directory. |
@@ -107,7 +108,7 @@ Suggested routing:
 | Many quick variations of one idea | `z-image-turbo` | 15 s per 1024² image; SDXL costs ~2–3× the steps. |
 | Recolour or edit one object, keep the frame | `flux3` (best) or `sdxl` (faster) | `comfy_edit` with a mask; FLUX3 masks blend cleanly. |
 | Website hero banner (3:1–4.5:1) | `z-image-turbo` for speed, `flux3` for the final | Z/SDXL stay coherent; FLUX3 adds detail. |
-| Same character or product across images | gap (roadmap 24) | No identity/reference conditioning is wired yet; FLUX3 reference latents are the plan. |
+| Same character or product across images | `comfy_reference` (FLUX3) | 1–4 reference images; guides identity, not a pixel copy. |
 | Pose or composition lock | gap (ControlNet, roadmap 27) | Masks are supported; structural control needs ControlNet weights and a graph branch. |
 
 ## Seeds and editing
@@ -200,6 +201,13 @@ await tools.comfy_edit({
 // Polish pass: same prompt and seed as the source, only 0.2 strength
 await tools.comfy_edit({ from: "last", strength: 0.2 })
 
+// Keep a character or product consistent across a new scene (FLUX3)
+await tools.comfy_reference({
+  reference: ["art/refs/fisherman.png"],
+  prompt: "standing on a wooden pier at dawn, full body, cinematic photograph",
+  aspect: "square",
+})
+
 // Slower, more traditional model with a negative prompt
 await tools.comfy_generate({
   prompt: "A lighthouse in a storm, cinematic",
@@ -259,6 +267,15 @@ await tools.comfy_stop_server()
 | `path` | resolved output dir as `<epoch-ms>-<seed>-edit.png` | Absolute or session-relative. |
 | `auto_start` | `true` | Start ComfyUI if the API is unreachable. |
 
+`comfy_reference` options:
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `reference` | required | 1–4 PNG paths (or sidecars) relative to the session dir; uploaded and cleaned after the render. |
+| `prompt` | required | What to draw; describe what should stay consistent. |
+| `model` | `flux3` | Reference conditioning is wired for FLUX3 only. |
+| `negative_prompt`, `width`, `height`, `aspect`, `style`, `negative_preset`, `count`, `steps`, `seed`, `seed_from`, `path`, `auto_start` | — | Same meaning as `comfy_generate`. |
+
 ## Editing an image
 
 `comfy_edit` encodes the source PNG into a latent, re-noises it at `strength`,
@@ -309,6 +326,31 @@ and sky stayed put (outside-mask MAD 0.021).
 Edited files record `kind: "edit"` with the source, strength and mask;
 `comfy_list` labels them `EDIT …` and `replay_from` refuses them — edit the
 source again instead.
+
+## Reference conditioning
+
+`comfy_reference` generates a new scene guided by 1–4 reference images, on
+FLUX3. It is the answer to "the same person/product, different scene" — not a
+pixel copy.
+
+- The reference PNGs are uploaded, VAE-encoded, and chained through
+  `ReferenceLatent` on both positive and negative conditioning (matching
+  ComfyUI's FLUX2/3 editing blueprint).
+- Output size/aspect come from `aspect`/`width`/`height`, not the references;
+  references guide identity and style.
+- Metadata records the reference paths. `comfy_list` shows `ref N`, and
+  `replay_from` inherits the references, so a replay is reproducible.
+- Uploads are deleted after the render, like `comfy_edit`.
+
+Verified on the same seed and a neutral prompt ("standing on a wooden pier at
+dawn"): with the reference, the render kept the same bearded fisherman; without
+it, a different person. Replaying the reference render produced identical
+pixels.
+
+Limits: FLUX3 only for now (SDXL IP-Adapter/PhotoMaker remains roadmap 24);
+references are guidance, not a face lock — extreme poses/lighting can drift, and
+a clear, front-facing reference works best. Use `comfy_edit` when you need the
+same frame/composition rather than a new scene.
 
 ## Styles and aspect presets
 
@@ -751,6 +793,9 @@ always wins.
   high zoom). A `negative_prompt: "checkerboard, dithering, pixel grid,
   pixelated noise, halftone"` reduced it ~6× in testing; smoothing in post also
   helps.
+- **Reference conditioning is FLUX3 only.** `comfy_reference` keeps identity
+  across new scenes, but there is no SDXL IP-Adapter/PhotoMaker path yet, and
+  references guide rather than pixel-lock the subject.
 - **Editing is img2img + mask only.** `comfy_edit` re-renders the source rather
   than moving pixels; there is no dedicated inpaint checkpoint and no ControlNet
   yet, so a high-strength masked edit can leave a seam or invented detail at the
@@ -793,7 +838,7 @@ not necessarily lower value — they are newer asks.
 | 21 | **Queue awareness** | Report ComfyUI queue depth/position in `comfy_status` and progress; serialize concurrent calls from two sessions instead of silently interleaving. | S–M |
 | 22 | **Replay from metadata** (`replay_from`) | *Done.* Re-renders with the recorded prompt, model, size, steps and seed, with explicit arguments overriding per field. Pixel-identical on the same setup; useful as a baseline before `comfy_edit` variations. | S |
 | 23 | **Tiled or latent upscale for 4K–8K** | `comfy_upscale` resamples the whole image in one pass, so 2048² → 4x (8192²) will not fit in 24 GB. Tile the ESRGAN pass (with overlap to hide seams) or add a latent upscale model for large prints. | M |
-| 24 | **Reference conditioning** (`comfy_reference`) | Accept 1–N reference PNGs, VAE-encode them and chain `ReferenceLatent` onto FLUX3's conditioning; later an SDXL IP-Adapter/PhotoMaker path. This is character/product consistency — the capability gap that prompt-only styles cannot close. No new weights for the FLUX3 path. | M–L |
+| 24 | **Reference conditioning** (`comfy_reference`) | *Done (FLUX3).* Accepts 1–4 reference PNGs, VAE-encodes them and chains `ReferenceLatent` on positive and negative conditioning; references are recorded and inherited by `replay_from`. The SDXL IP-Adapter/PhotoMaker path remains open. | M–L |
 | 25 | **Style packs** (LoRA/checkpoint-aware styles) | Build on #5: let a `style` bind a LoRA + weight, surface installed LoRAs in `comfy_status`, and allow a per-call LoRA chain. This is what makes anime/manga, watercolor/ink, pixel art and blueprint line art dependable rather than prompt approximations. Downloads and per-asset licences apply. | M |
 | 26 | **Extended prompt-only styles** | Add `watercolor`, `ink`, `vintage` and `manga` as starting points, with a per-model test matrix. `pixel` and `blueprint` stay drafts only until #25/#27; geometry and labels are not reliable from prompt alone. | S |
 | 27 | **Pose/structure control** | ControlNet Canny/Depth/Pose/lineart branch, usable with or without a mask; completes the remaining half of #1. Needs weights plus a graph option for control images. | M |
@@ -850,7 +895,7 @@ non-commercial and is not installed here; "flux3" never refers to FLUX.1.
 
 | Rank | Model | Why | What's needed | Licence |
 | --- | --- | --- | --- | --- |
-| 1 | **FLUX 3 Image Klein** (wired) | *Done.* Third model in the plugin: strongest quality-per-second and the cleanest masked edits. | Graph implemented with `CLIPLoader type=flux3` and the Flux2Scheduler custom sampler; 30 steps / CFG 5, ~35 s per 1024². Reference latents are supported by ComfyUI but not wired yet (#24). | FLUX Kommunity (free under $5M revenue) |
+| 1 | **FLUX 3 Image Klein** (wired) | *Done.* Third model in the plugin: strongest quality-per-second, cleanest masked edits, and reference conditioning via `comfy_reference`. | Graph implemented with `CLIPLoader type=flux3` and the Flux2Scheduler custom sampler; 30 steps / CFG 5, ~35 s per 1024². | FLUX Kommunity (free under $5M revenue) |
 | 2 | **Qwen-Image 2.1** | Best open-weight quality and text rendering; strong editing. FP8 fits 24 GB; GGUF Q8/Q6 if you want headroom. | Download diffusion + Qwen3-VL 8B encoder (~14 GB + ~16 GB); add a `qwen_image` branch (a blueprint already exists). | Qwen Research — **non-commercial** |
 | 3 | **FLUX.2 Klein 4B (distilled, optional fast-draft tier)** | Apache-2.0, 4 steps at CFG 1, ~2–4 s per 1024² on 24 GB, multi-reference editing; the best commercial-safe *draft* model, with FLUX3 kept for finals. The 4B **Base** is the 50-step fine-tuning variant — do not confuse either with the non-commercial 9B. | Download `flux-2-klein-4b-fp8` (~4 GB); `qwen_3_4b` and `flux2-vae` are already installed. Add a `flux2` branch (similar to `flux3`, S effort) after #24. | Apache-2.0 |
 | 4 | **SDXL add-ons** (LoRAs, ControlNet, IP-Adapter) | Cheapest quality jump you can make: no new base model, huge ecosystem, and your `sdxl` branch already works. | Drop files into `models/loras` and `models/controlnet`; add a LoRA-chain option. | Mostly OpenRAIL / per-LoRA |
