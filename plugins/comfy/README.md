@@ -879,7 +879,7 @@ not necessarily lower value — they are newer asks.
 | 2 | **FLUX 3 Klein graph** | *Done.* Third model: UNETLoader + `CLIPLoader type=flux3` + Flux2Scheduler/CFGGuider custom sampler, 30 steps at CFG 5. ~35 s per 1024² warm. Styles (lead-in), aspects, batches and edits all work. | S |
 | 3 | **Batch size + multi-return** | *Done.* `count: 1–4` renders variations in one pass via the model's native batch; files get `-01…` suffixes and metadata records the index. | S |
 | 4 | **Dynamic model discovery** | Read `UNETLoader` / `CheckpointLoaderSimple` options from `/object_info` instead of hard-coding specs; makes new checkpoints self-registering. | M |
-| 5 | **Sampler/scheduler/CFG/LoRA overrides** | Lets you tune quality without editing `core.ts`; LoRA support unlocks the SDXL ecosystem. | S–M |
+| 5 | **Sampler/scheduler/CFG/LoRA overrides** | LoRA chains are done (#25). Per-call sampler, scheduler, CFG and shift overrides are still open, so quality tuning needs editing `core.ts`. | S–M |
 | 6 | **Second-pass upscale** | *Done.* `comfy_upscale` runs `UpscaleModelLoader` + `ImageUpscaleWithModel` on an existing render (RealESRGAN 2x/4x), preserving composition; measured 512² → 2048² in 2.8 s. A latent/tiled upscale pass for 4K–8K output remains open. | S |
 | 7 | **Idle shutdown** | `comfy_stop_server` covers manual stops; automatically releasing VRAM after N minutes idle is still missing. | S |
 | 8 | **Per-step progress over WebSocket** | `/ws?clientId=…` gives `progress` events; nicer than polling, and lets long renders show a real bar. | M |
