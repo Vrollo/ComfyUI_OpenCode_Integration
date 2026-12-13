@@ -798,7 +798,7 @@ not necessarily lower value — they are newer asks.
 | 26 | **Extended prompt-only styles** | Add `watercolor`, `ink`, `vintage` and `manga` as starting points, with a per-model test matrix. `pixel` and `blueprint` stay drafts only until #25/#27; geometry and labels are not reliable from prompt alone. | S |
 | 27 | **Pose/structure control** | ControlNet Canny/Depth/Pose/lineart branch, usable with or without a mask; completes the remaining half of #1. Needs weights plus a graph option for control images. | M |
 | 28 | **Typography/layout assist** | Prompt enhancement plus a spelling/layout checklist and optional crop/scale helpers for posters and flyers. Docs-first; do not promise editable vector logos. | S |
-| 29 | **FLUX.2 Klein 4B as the optional fast-draft tier** | Install the **distilled 4B** (`flux-2-klein-4b-fp8`, Apache-2.0, 4 steps, CFG 1) for 3–5 s drafts; keep FLUX3 for the final/high-quality render. It is smaller (4B vs ~6B) and faster than FLUX3, and commercially unrestricted. Reuses `qwen_3_4b` + `flux2-vae`; add a `flux2` spec/graph. Do this after #24 so reference conditioning is settled. | S |
+| 29 | **FLUX.2 Klein 4B as the optional fast-draft tier** | Install the **distilled 4B** (`flux-2-klein-4b-fp8`, Apache-2.0, 4 steps, CFG 1) for 3–5 s drafts; keep FLUX3 for the final/high-quality render. It is smaller (4B, ~4 GB fp8 vs FLUX3's larger int8 checkpoint) and faster, and commercially unrestricted. Reuses `qwen_3_4b` + `flux2-vae`; add a `flux2` spec/graph. Do this after #24 so reference conditioning is settled. | S |
 
 Quick wins left are 5, 9, 17 and 26 — all contained in `core.ts` or a small
 companion module.
