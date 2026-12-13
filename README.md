@@ -114,11 +114,12 @@ Full strengths/weaknesses table: [Model profiles](plugins/comfy/README.md#model-
 ## Reproducing a render
 
 `comfy_generate` returns the seed, and the default filename ends in it
-(`<epoch-ms>-<seed>.png`). Passing the same `seed` keeps the noise field, so
-small prompt tweaks tend to stay close in palette and layout — but a changed
-prompt still recomputes the text conditioning, so the subject can drift. Editing
-a specific image needs image-to-image or inpainting, which is still on the
-roadmap; see [Seeds and editing](plugins/comfy/README.md#seeds-and-editing).
+(`<epoch-ms>-<seed>.png`). With a fixed seed, small local edits — eyes, clothes,
+expression, background, lighting — leave the rest of the image almost untouched.
+Identity-bearing words (age, ethnicity, face description) re-cast the subject
+even at the same seed: the seed fixes the room, not the sitter. Pixel-stable
+edits need image-to-image or inpainting, still on the roadmap; see
+[Seeds and editing](plugins/comfy/README.md#seeds-and-editing).
 
 ## Docs
 

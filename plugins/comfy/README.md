@@ -73,29 +73,43 @@ Suggested routing:
 ## Seeds and editing
 
 The seed is printed by `comfy_generate` and embedded in the default filename
-(`art/comfy/<epoch-ms>-<seed>.png`), so it is always recoverable. What it does
-and does not buy you:
+(`art/comfy/<epoch-ms>-<seed>.png`), so it is always recoverable.
 
-- **Same seed + identical prompt/model/size/steps = the same image.** Determinism
-  holds on the same hardware and ComfyUI build; driver or ComfyUI updates can
-  shift it.
-- **Same seed + edited prompt = similar noise, not a similar subject.** The seed
-  fixes the initial noise field. Text conditioning is recomputed from the new
-  prompt, so the subject can drift or change entirely — especially with
-  `z-image-turbo`, where 8 steps at CFG 1 give the prompt little inertia. This
-  is the behaviour you saw when testing edits.
-- **What actually preserves a subject** (none of it is wired yet):
-  1. Reuse the seed with a *small* prompt delta — cheap, keeps palette, layout
-     and often the subject class, but not identity.
-  2. Image-to-image from the existing PNG at `denoise` ≈ 0.3–0.5 — keeps
-     composition and subject, changes style/detail.
-  3. Inpainting with a mask — everything outside the mask stays pixel-identical.
-  4. ControlNet (canny/depth/pose) — locks structure while the prompt restyles.
-  5. A reference/IP-Adapter latent — locks an object or character across renders.
+**Same seed + identical prompt/model/size/steps = the same image.** Confirmed
+byte-for-byte here (matching SHA-256 on a repeat render); driver or ComfyUI
+updates can still shift results.
 
-So the fix is not "hold the seed harder", it is conditioning on the image. That
-is roadmap item 1 (`comfy_edit`), together with the metadata plumbing in item 10
-and the render list in item 14.
+**Same seed + edited prompt keeps the scene, not necessarily the person.** The
+seed fixes the noise field, which carries framing, background, lighting, pose
+and palette; the text conditioning decides who or what fills that frame.
+Measured on Z-Image Turbo, 768², 8 steps, seed 1234567 — mean absolute luminance
+difference in the central face band, 0–1 scale:
+
+| Edit, same seed | MAD | Result |
+| --- | --- | --- |
+| `green eyes` → `blue eyes` | 0.012 | Same woman; difference confined to the irises. |
+| Outfit, background and light changed | 0.154 | Same woman, different scene and lighting. |
+| Subject re-cast (age, ethnicity, hair) | 0.153 | Different person; framing, grey wall and window light survive. |
+| Identical prompt, different seed | 0.241 | Different person *and* different composition. |
+
+MAD is a crude luminance proxy, not face recognition — read the table as ordering,
+not as a similarity score. The visual check matters more: the eye-colour edit is
+indistinguishable from the original outside the irises, while the re-cast subject
+changes everything except the room.
+
+Practical rule:
+
+1. **Local attribute edits are safe with a reused seed.** Eyes, clothes,
+   expression, background, light: the untouched parts of the image barely move.
+2. **Identity-bearing words re-cast the subject**, even at a fixed seed. The seed
+   guarantees the room, not the sitter. Do not use seed reuse to "keep the same
+   person" while rewriting age, ethnicity or face description.
+3. **Pixel-stable edits need image conditioning** — image-to-image, inpainting,
+   ControlNet or a reference latent — not a better seed.
+
+So when a subject drifts, stop re-rolling seeds and change approach: reuse the
+seed for variations, and use `comfy_edit` (with the metadata from item 10 and the
+render list in item 14) when the image itself is the thing that matters.
 
 
 ## Usage
