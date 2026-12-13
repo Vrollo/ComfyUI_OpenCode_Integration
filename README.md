@@ -43,6 +43,7 @@ node --experimental-strip-types --test plugins/comfy/test/metadata.test.ts
   [Installing an upscaler](plugins/comfy/README.md#installing-an-upscaler).
 - Optional: LoRAs in `models/loras` for SDXL style packs (per-asset licences).
 - Optional: a ControlNet in `models/controlnet` for structure/technical layouts.
+- Optional: the `qwen3.5_9b` prompt upsampler in `models/text_encoders` for `enhance_prompt`.
 - OpenCode with a config dir at `~/.config/opencode` (or `OPENCODE_CONFIG_DIR`).
 
 Verified on ComfyUI 0.46.0, Python 3.14, torch 2.13.0+rocm7.1, ROCm 7.1,
@@ -163,6 +164,12 @@ await tools.comfy_pixelate({ from: "last", size: 128, colors: 64, scale: 8 })
 
 // Full-resolution poster/print bands
 await tools.comfy_posterize({ from: "last", levels: 4 })
+
+// Per-call sampling overrides
+await tools.comfy_generate({ prompt: "a red fox", model: "flux3", cfg: 3.5, steps: 40 })
+
+// Rewrite a short prompt with the local upsampler first
+await tools.comfy_generate({ prompt: "a fox in a forest", model: "flux2", enhance_prompt: true })
 
 // Technical layout: blueprint style + a sketch as ControlNet guide
 await tools.comfy_generate({

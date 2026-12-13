@@ -75,6 +75,18 @@ export interface GenerateInput {
   controlStrength?: number
   /** Exact ControlNet file in models/controlnet; auto-picks lineart/scribble. */
   controlModel?: string
+  /** Per-call sampler override (e.g. euler, dpmpp_2m). */
+  sampler?: string
+  /** Per-call scheduler override (Z-Image/SDXL). */
+  scheduler?: string
+  /** Per-call CFG override. */
+  cfg?: number
+  /** AuraFlow shift override (Z-Image only). */
+  shift?: number
+  /** Cancellation signal; aborts the job via /interrupt. */
+  signal?: AbortSignal
+  /** Rewrite the prompt with the local prompt upsampler before rendering. */
+  enhancePrompt?: boolean
   /** Group id for multi-view concept sheets. */
   frameSet?: string
   /** Label for this view within a frame set (front, side, top…). */
@@ -97,6 +109,8 @@ export interface GenerateResult {
   height: number
   steps: number
   durationMs: number
+  /** True when the prompt was rewritten by the local upsampler. */
+  enhanced?: boolean
   /** File whose seed was reused, when `seedFrom` was used. */
   seedFrom?: string
   /** File whose settings were replayed, when `replayFrom` was used. */
@@ -222,6 +236,11 @@ export interface EditInput {
   style?: string
   negativePreset?: string
   loras?: LoraSpec[]
+  sampler?: string
+  scheduler?: string
+  cfg?: number
+  shift?: number
+  signal?: AbortSignal
   seed?: number
   seedFrom?: string
   path?: string
@@ -261,6 +280,8 @@ export interface RenderMetadata {
   modelLabel: string
   /** User prompt before style tokens were applied. */
   basePrompt?: string
+  /** True when the prompt was rewritten by the local upsampler. */
+  enhanced?: boolean
   /** Aspect and style presets used for this render. */
   aspect?: string
   style?: string
@@ -283,6 +304,8 @@ export interface RenderMetadata {
   steps: number
   sampler: string
   scheduler: string
+  cfg?: number
+  shift?: number
   promptId: string
   durationMs: number
   /** "generate" (default), "upscale", "edit", "pixelate" or "posterize". */
@@ -1147,6 +1170,10 @@ export function buildGraph(
     references?: string[]
     loras?: ResolvedLora[]
     control?: { image: string; model: string; strength: number }
+    sampler?: string
+    scheduler?: string
+    cfg?: number
+    shift?: number
   },
   batchSize = 1,
 ): Graph {
@@ -1170,7 +1197,7 @@ export function buildGraph(
         class_type: "EmptySD3LatentImage",
         inputs: { width: input.width, height: input.height, batch_size: batchSize },
       },
-      "7": { class_type: "ModelSamplingAuraFlow", inputs: { model: ["1", 0], shift: spec.shift ?? 3 } },
+      "7": { class_type: "ModelSamplingAuraFlow", inputs: { model: ["1", 0], shift: input.shift ?? spec.shift ?? 3 } },
       "8": {
         class_type: "KSampler",
         inputs: {
@@ -1180,9 +1207,9 @@ export function buildGraph(
           latent_image: ["6", 0],
           seed: input.seed,
           steps: input.steps,
-          cfg: spec.cfg,
-          sampler_name: spec.sampler,
-          scheduler: spec.scheduler,
+          cfg: input.cfg ?? spec.cfg,
+          sampler_name: input.sampler ?? spec.sampler,
+          scheduler: input.scheduler ?? spec.scheduler,
           denoise: 1,
         },
       },
@@ -1228,14 +1255,14 @@ export function buildGraph(
         class_type: "Flux2Scheduler",
         inputs: { steps: input.steps, width: input.width, height: input.height },
       },
-      "8": { class_type: "KSamplerSelect", inputs: { sampler_name: "euler" } },
+      "8": { class_type: "KSamplerSelect", inputs: { sampler_name: input.sampler ?? "euler" } },
       "9": {
         class_type: "CFGGuider",
         inputs: {
           model: ["1", 0],
           positive: ["4", 0],
           negative: ["5", 0],
-          cfg: spec.cfg,
+          cfg: input.cfg ?? spec.cfg,
         },
       },
       "10": { class_type: "RandomNoise", inputs: { noise_seed: input.seed } },
@@ -1303,9 +1330,9 @@ export function buildGraph(
         latent_image: ["4", 0],
         seed: input.seed,
         steps: input.steps,
-        cfg: spec.cfg,
-        sampler_name: spec.sampler,
-        scheduler: spec.scheduler,
+        cfg: input.cfg ?? spec.cfg,
+        sampler_name: input.sampler ?? spec.sampler,
+        scheduler: input.scheduler ?? spec.scheduler,
         denoise: 1,
       },
     },
@@ -1529,6 +1556,103 @@ export interface StopResult {
   stopped: boolean
   pids: number[]
   message: string
+}
+
+/** Prompt-upsampler text encoders installed in models/text_encoders. */
+export function listPromptUpsamplers(cfg: ComfyConfig): string[] {
+  try {
+    return readdirSync(join(cfg.home, "models", "text_encoders"))
+      .filter((name) => /prompt.*upsampl|qwen3\.5_9b/i.test(name))
+      .sort()
+  } catch {
+    return []
+  }
+}
+
+export function pickPromptUpsampler(cfg: ComfyConfig, requested?: string): string {
+  const available = listPromptUpsamplers(cfg)
+  if (!available.length) {
+    throw new Error(
+      `No prompt upsampler in ${join(cfg.home, "models", "text_encoders")}. Expected a qwen3.5_9b prompt-upsampler file.`,
+    )
+  }
+  if (requested) {
+    const match =
+      available.find((name) => name === requested) ??
+      available.find((name) => name.toLowerCase() === requested.toLowerCase())
+    if (!match) throw new Error(`Unknown prompt upsampler "${requested}". Installed: ${available.join(", ")}`)
+    return match
+  }
+  return available[0]
+}
+
+/** Graph that rewrites a prompt with the local TextGenerate upsampler. */
+export function buildEnhanceGraph(cfg: ComfyConfig, prompt: string): Graph {
+  const file =
+    process.env.COMFYUI_PROMPT_UPSAMPLER || pickPromptUpsampler(cfg)
+  const type = process.env.COMFYUI_PROMPT_UPSAMPLER_TYPE || "flux3"
+  return {
+    "1": { class_type: "CLIPLoader", inputs: { clip_name: file, type, device: "default" } },
+    "2": {
+      class_type: "TextGenerate",
+      inputs: {
+        clip: ["1", 0],
+        prompt,
+        max_length: 512,
+        sampling_mode: "off",
+        use_default_template: true,
+      },
+    },
+    "3": {
+      class_type: "SaveText",
+      inputs: { text: ["2", 0], filename_prefix: "opencode_enhance", format: "txt" },
+    },
+  }
+}
+
+/** Run the local prompt upsampler and return the rewritten prompt. */
+export async function enhancePrompt(
+  cfg: ComfyConfig,
+  prompt: string,
+  signal?: AbortSignal,
+): Promise<string> {
+  const started = Date.now()
+  const { entry } = await submitAndWait(cfg, buildEnhanceGraph(cfg, prompt), started, undefined, signal)
+  const text = entry?.outputs?.["3"]?.text?.[0]
+  if (typeof text !== "string" || !text.trim()) {
+    throw new Error("Prompt enhancement returned no text.")
+  }
+  const files = entry?.outputs?.["3"]?.files
+  if (Array.isArray(files)) {
+    for (const file of files) {
+      await unlink(join(cfg.home, "output", file.subfolder ?? "", file.filename)).catch(() => {})
+    }
+  }
+  return text.trim()
+}
+
+/** Ask ComfyUI to stop the current job (POST /interrupt). */
+export async function interrupt(cfg: ComfyConfig): Promise<{ interrupted: boolean }> {
+  try {
+    const res = await fetch(`${cfg.baseUrl}/interrupt`, { method: "POST" })
+    return { interrupted: res.ok }
+  } catch {
+    return { interrupted: false }
+  }
+}
+
+/** Wire an AbortSignal to /interrupt; returns a cleanup function. */
+function watchInterrupt(cfg: ComfyConfig, signal?: AbortSignal): () => void {
+  if (!signal) return () => {}
+  if (signal.aborted) {
+    void interrupt(cfg)
+    return () => {}
+  }
+  const onAbort = () => {
+    void interrupt(cfg)
+  }
+  signal.addEventListener("abort", onAbort, { once: true })
+  return () => signal.removeEventListener("abort", onAbort)
 }
 
 export async function stopServer(cfg: ComfyConfig, timeoutMs = 10_000): Promise<StopResult> {
@@ -1969,12 +2093,15 @@ async function submitAndWait(
   graph: Graph,
   started: number,
   onProgress?: Progress,
+  signal?: AbortSignal,
 ): Promise<{ promptId: string; entry: any }> {
+  if (signal?.aborted) throw new Error("Cancelled.")
   const clientId = `opencode-${Date.now()}-${Math.floor(Math.random() * 1e6)}`
   const submit = await fetch(`${cfg.baseUrl}/prompt`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ prompt: graph, client_id: clientId }),
+    signal,
   })
   const submitted = await submit.json().catch(() => ({}))
   if (!submit.ok || !submitted?.prompt_id) {
@@ -1988,6 +2115,7 @@ async function submitAndWait(
   let lastStatus = ""
   let failures = 0
   while (Date.now() < deadline) {
+    if (signal?.aborted) throw new Error("Cancelled.")
     await sleep(700)
     try {
       const history = await getJson(`${cfg.baseUrl}/history/${promptId}`, 5000)
@@ -2172,6 +2300,10 @@ interface EditGraphOptions {
   grow?: number
   feather?: number
   loras?: ResolvedLora[]
+  sampler?: string
+  scheduler?: string
+  cfg?: number
+  shift?: number
 }
 
 /**
@@ -2211,7 +2343,7 @@ export function buildEditGraph(cfg: ComfyConfig, model: string, opts: EditGraphO
     })
     positive = add("CLIPTextEncode", { clip: [clip, 0], text: opts.prompt })
     negative = add("ConditioningZeroOut", { conditioning: [positive, 0] })
-    modelRef = [add("ModelSamplingAuraFlow", { model: [unet, 0], shift: spec.shift ?? 3 }), 0]
+    modelRef = [add("ModelSamplingAuraFlow", { model: [unet, 0], shift: opts.shift ?? spec.shift ?? 3 }), 0]
     vaeRef = [vae, 0]
   } else if (model === "flux3" || model === "flux2") {
     const envPrefix = model === "flux3" ? "FLUX3" : "FLUX2"
@@ -2314,9 +2446,9 @@ export function buildEditGraph(cfg: ComfyConfig, model: string, opts: EditGraphO
     latent_image: latent,
     seed: opts.seed,
     steps: opts.steps,
-    cfg: spec.cfg,
-    sampler_name: spec.sampler,
-    scheduler: spec.scheduler === "flux2" ? "simple" : spec.scheduler,
+    cfg: opts.cfg ?? spec.cfg,
+    sampler_name: opts.sampler ?? spec.sampler,
+    scheduler: opts.scheduler ?? (spec.scheduler === "flux2" ? "simple" : spec.scheduler),
     denoise: opts.strength,
   })
   const decoded = add("VAEDecode", { samples: [sampler, 0], vae: vaeRef })
@@ -2440,6 +2572,7 @@ export async function edit(
 
   const outputConfig = resolveOutputConfig(sessionDir)
   if (!input.path) ensureOutputDir(outputConfig.dir)
+  const stopWatching = watchInterrupt(cfg, input.signal)
 
   await ensureServer(cfg, input.autoStart, onProgress)
   const sourceUpload = await uploadImage(cfg, sourcePath)
@@ -2467,12 +2600,16 @@ export async function edit(
       grow,
       feather,
       ...(resolvedLoras.length ? { loras: resolvedLoras } : {}),
+      sampler: input.sampler,
+      scheduler: input.scheduler,
+      cfg: input.cfg,
+      shift: input.shift,
     })
 
     await onProgress?.(
       `Editing ${size.width}x${size.height} with ${spec.label} at strength ${strength}`,
     )
-    const { promptId, entry } = await submitAndWait(cfg, graph, started, onProgress)
+    const { promptId, entry } = await submitAndWait(cfg, graph, started, onProgress, input.signal)
 
     const image = firstImage(entry)
     if (!image) throw new Error("ComfyUI finished but returned no image.")
@@ -2503,8 +2640,10 @@ export async function edit(
       width: size.width,
       height: size.height,
       steps,
-      sampler: spec.sampler,
-      scheduler: spec.scheduler,
+      sampler: input.sampler ?? spec.sampler,
+      scheduler: input.scheduler ?? spec.scheduler,
+      cfg: input.cfg ?? spec.cfg,
+      shift: input.shift ?? spec.shift,
       promptId,
       durationMs: Date.now() - started,
       kind: "edit",
@@ -2561,6 +2700,7 @@ export async function edit(
           : {}),
     }
   } finally {
+    stopWatching()
     for (const upload of uploads) {
       await unlink(upload.inputPath).catch(() => {})
     }
@@ -2936,6 +3076,12 @@ export async function generate(
   if (!prompt?.trim()) {
     throw new Error("A non-empty prompt is required (or replay_from a render that recorded one).")
   }
+  let enhanced = false
+  if (input.enhancePrompt && input.prompt?.trim() && !replay) {
+    await ensureServer(cfg, input.autoStart, onProgress)
+    prompt = await enhancePrompt(cfg, prompt, input.signal)
+    enhanced = true
+  }
   let negativePrompt = requested.negativePrompt ?? ""
   let style: string | undefined
   if (input.style) {
@@ -3021,6 +3167,7 @@ export async function generate(
       : resolve(sessionDir, input.path)
     : undefined
   if (!requestedPath) ensureOutputDir(outputConfig.dir)
+  const stopWatching = watchInterrupt(cfg, input.signal)
 
   await ensureServer(cfg, input.autoStart, onProgress)
 
@@ -3059,6 +3206,10 @@ export async function generate(
             },
           }
         : {}),
+      sampler: input.sampler,
+      scheduler: input.scheduler,
+      cfg: input.cfg,
+      shift: input.shift,
     },
     count,
   )
@@ -3067,7 +3218,7 @@ export async function generate(
   await onProgress?.(
     `Queued ${spec.label}: ${width}x${height}, ${steps} steps${batchNote}${referenceNames.length ? `, ${referenceNames.length} reference(s)` : ""}`,
   )
-  const { promptId, entry } = await submitAndWait(cfg, graph, started, onProgress)
+  const { promptId, entry } = await submitAndWait(cfg, graph, started, onProgress, input.signal)
 
   const images = allImages(entry)
   if (images.length === 0) throw new Error("ComfyUI finished but returned no image.")
@@ -3092,6 +3243,7 @@ export async function generate(
       model,
       modelLabel: spec.label,
       basePrompt: requested.prompt !== prompt ? requested.prompt : undefined,
+      enhanced: enhanced || undefined,
       aspect: input.aspect,
       style,
       negativePreset,
@@ -3108,8 +3260,10 @@ export async function generate(
       width,
       height,
       steps,
-      sampler: spec.sampler,
-      scheduler: spec.scheduler,
+      sampler: input.sampler ?? spec.sampler,
+      scheduler: input.scheduler ?? spec.scheduler,
+      cfg: input.cfg ?? spec.cfg,
+      shift: input.shift ?? spec.shift,
       promptId,
       durationMs: Date.now() - started,
     }
@@ -3125,6 +3279,7 @@ export async function generate(
       height,
       steps,
       durationMs: Date.now() - started,
+      ...(enhanced ? { enhanced: true } : {}),
       ...(seedFrom ? { seedFrom } : {}),
       ...(style ? { style } : {}),
       ...(negativePreset ? { negativePreset } : {}),
@@ -3154,6 +3309,7 @@ export async function generate(
     await unlink(upload.inputPath).catch(() => {})
   }
   if (controlUpload) await unlink(controlUpload.inputPath).catch(() => {})
+  stopWatching()
 
   return results
 }
@@ -3200,6 +3356,7 @@ export function describeConfig(cfg: ComfyConfig, sessionDir?: string) {
     upscalers: listUpscalers(cfg),
     loras: listLoras(cfg),
     controlnets: listControlnets(cfg),
+    promptUpsamplers: listPromptUpsamplers(cfg),
     stylePacks: describeStylePacks(sessionDir ?? process.cwd()),
     styles: Object.entries(STYLES).map(([id, style]) => ({
       id,

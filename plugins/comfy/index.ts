@@ -121,6 +121,31 @@ const IMAGE_SCHEMA = {
       description:
         "Exact ControlNet file in models/controlnet. Defaults to a scribble/lineart/canny model.",
     },
+    sampler: {
+      type: "string",
+      description: "Sampler override, e.g. euler, dpmpp_2m, res_multistep. Defaults to the model's.",
+    },
+    scheduler: {
+      type: "string",
+      description: "Scheduler override for Z-Image/SDXL, e.g. simple, karras, normal. FLUX uses Flux2Scheduler.",
+    },
+    cfg: {
+      type: "number",
+      minimum: 0,
+      maximum: 30,
+      description: "CFG override. Defaults to the model's (1 for Z-Image/FLUX2, 5 for FLUX3, 7 for SDXL).",
+    },
+    shift: {
+      type: "number",
+      minimum: 0,
+      maximum: 10,
+      description: "AuraFlow shift override, Z-Image only. Defaults to 3.",
+    },
+    enhance_prompt: {
+      type: "boolean",
+      description:
+        "Rewrite the prompt with the local qwen3.5_9b prompt upsampler before rendering. Ignored with replay_from. Default false.",
+    },
     count: {
       type: "integer",
       minimum: 1,
@@ -206,9 +231,15 @@ export default Plugin.define({
               controlStrength:
                 typeof input.control_strength === "number" ? input.control_strength : undefined,
               controlModel: input.control_model ? String(input.control_model) : undefined,
+              sampler: input.sampler ? String(input.sampler) : undefined,
+              scheduler: input.scheduler ? String(input.scheduler) : undefined,
+              cfg: typeof input.cfg === "number" ? input.cfg : undefined,
+              shift: typeof input.shift === "number" ? input.shift : undefined,
+              enhancePrompt: input.enhance_prompt === true,
               count: typeof input.count === "number" ? input.count : undefined,
               path: input.path ? String(input.path) : undefined,
               autoStart: input.auto_start === false ? false : true,
+              signal: context.signal,
             },
             (status) => context.progress({ status }),
           )
@@ -226,6 +257,9 @@ export default Plugin.define({
           ]
           if (first.references?.length) {
             lines.push(`References: ${first.references.length}`)
+          }
+          if (first.enhanced) {
+            lines.push("Prompt enhanced: local upsampler")
           }
           if (first.loras?.length) {
             lines.push(`LoRAs: ${first.loras.map((lora) => `${lora.name}@${lora.strength}`).join(", ")}`)
@@ -382,6 +416,7 @@ export default Plugin.define({
             negativePreset: input.negative_preset ? String(input.negative_preset) : undefined,
             references: reference,
             autoStart: input.auto_start === false ? false : true,
+            signal: context.signal,
           }
 
           let results: Awaited<ReturnType<typeof generate>>
@@ -483,7 +518,7 @@ export default Plugin.define({
       editor.add({
         name: "comfy_status",
         description:
-          "Report the local ComfyUI setup: whether the server is running, where it lives, which image models, upscalers, LoRAs and ControlNets are installed, configured style packs, and where images are saved.",
+          "Report the local ComfyUI setup: whether the server is running, where it lives, which image models, upscalers, LoRAs, ControlNets and prompt upsamplers are installed, configured style packs, and where images are saved.",
         input: { type: "object", properties: {}, additionalProperties: false },
         options: { codemode: true },
         execute: async () => {
@@ -663,6 +698,10 @@ export default Plugin.define({
               },
               description: "LoRA chain for the edit (SDXL only).",
             },
+            sampler: { type: "string", description: "Sampler override." },
+            scheduler: { type: "string", description: "Scheduler override (Z-Image/SDXL)." },
+            cfg: { type: "number", minimum: 0, maximum: 30, description: "CFG override." },
+            shift: { type: "number", minimum: 0, maximum: 10, description: "AuraFlow shift override (Z-Image)." },
             seed: {
               type: "integer",
               description:
@@ -715,10 +754,15 @@ export default Plugin.define({
               style: input.style ? String(input.style) : undefined,
               negativePreset: input.negative_preset ? String(input.negative_preset) : undefined,
               loras: parseLoras(input.lora),
+              sampler: input.sampler ? String(input.sampler) : undefined,
+              scheduler: input.scheduler ? String(input.scheduler) : undefined,
+              cfg: typeof input.cfg === "number" ? input.cfg : undefined,
+              shift: typeof input.shift === "number" ? input.shift : undefined,
               seed: typeof input.seed === "number" ? input.seed : undefined,
               seedFrom: input.seed_from ? String(input.seed_from) : undefined,
               path: input.path ? String(input.path) : undefined,
               autoStart: input.auto_start === false ? false : true,
+              signal: context.signal,
             },
             (status) => context.progress({ status }),
           )

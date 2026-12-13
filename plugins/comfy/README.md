@@ -258,6 +258,11 @@ await tools.comfy_stop_server()
 | `control_image` | — | ControlNet guide image (SDXL): line drawing/sketch/edges. Locks structure. |
 | `control_strength` | 1 | ControlNet strength 0–2. |
 | `control_model` | auto | Exact file in `models/controlnet`; defaults to scribble/lineart/canny. |
+| `sampler` | model default | Per-call sampler override. |
+| `scheduler` | model default | Per-call scheduler override (Z-Image/SDXL). |
+| `cfg` | model default | Per-call CFG override. |
+| `shift` | 3 | AuraFlow shift, Z-Image only. |
+| `enhance_prompt` | `false` | Rewrite the prompt with the local qwen3.5_9b upsampler first. |
 | `count` | 1 | 1–4 variations in one pass, each with different noise. |
 | `seed` | random | Reuse to reproduce. Wins over `seed_from`. |
 | `seed_from` | — | PNG path, its `.png.json` sidecar, or `"last"`; resolved from the sidecar, PNG metadata or ComfyUI's workflow chunk. |
@@ -314,6 +319,7 @@ await tools.comfy_stop_server()
 | `mask_feather` | 12 (box), 0 (PNG) | Soften the mask edge (px) to hide the seam. |
 | `style` | — | Optional style preset for the edit prompt. |
 | `lora` | — | LoRA chain for the edit, SDXL only. |
+| `sampler` / `scheduler` / `cfg` / `shift` | model default | Per-call sampling overrides (shift is Z-Image only). |
 | `seed` | source's seed | Reproducible edits by default. |
 | `seed_from` | — | Another render's seed, or `"last"`. |
 | `path` | resolved output dir as `<epoch-ms>-<seed>-edit.png` | Absolute or session-relative. |
@@ -327,6 +333,46 @@ await tools.comfy_stop_server()
 | `prompt` | required | What to draw; describe what should stay consistent. |
 | `model` | `flux3` | `flux3` (quality) or `flux2` (fast drafts); both support references. |
 | `negative_prompt`, `width`, `height`, `aspect`, `style`, `negative_preset`, `count`, `steps`, `seed`, `seed_from`, `path`, `auto_start` | — | Same meaning as `comfy_generate`. |
+
+## Sampling overrides
+
+`sampler`, `scheduler`, `cfg` and `shift` override the model recipe per call:
+
+```js
+await tools.comfy_generate({
+  prompt: "…",
+  model: "flux3",
+  sampler: "euler",
+  cfg: 3.5,
+  steps: 40,
+})
+```
+
+- `scheduler` applies to Z-Image/SDXL; FLUX always uses Flux2Scheduler.
+- `shift` is AuraFlow shift, Z-Image only.
+- `comfy_edit` accepts the same overrides.
+- Actual values are recorded in the sidecar.
+
+## Prompt enhancement
+
+`enhance_prompt: true` rewrites the prompt with the local
+`qwen3.5_9b_flux3_prompt_upsampler_w4a8` model before rendering:
+
+```js
+await tools.comfy_generate({ prompt: "a fox in a forest", model: "flux2", enhance_prompt: true })
+```
+
+- Graph: `CLIPLoader` (type `flux3`) → `TextGenerate` → `SaveText`; the text is
+  read back and the temp file deleted. Local, no cloud call.
+- The original is stored as `basePrompt`, `enhanced: true` is recorded, and the
+  result says `Prompt enhanced: local upsampler`.
+- Ignored with `replay_from` (the recorded prompt is already final).
+- `comfy_status` lists `promptUpsamplers`; override the file/type with
+  `COMFYUI_PROMPT_UPSAMPLER` and `COMFYUI_PROMPT_UPSAMPLER_TYPE`.
+- The ComfyUI "Prompt Enhance" blueprint uses the Gemini API node; this path uses
+  the installed local upsampler instead.
+- Caveat: it invents concrete details (pose, clothing, light). Inspect the
+  rewritten prompt when exact wording matters. First call pays the encoder load.
 
 ## Editing an image
 
@@ -1003,6 +1049,10 @@ always wins. The same project file can also hold `stylePacks` (see
   for the 15-minute generation timeout. On this ROCm setup, switching directly
   from Z-Image to SDXL once caused a GPU memory-access fault while loading the
   checkpoint; stopping the server between model families avoids it.
+- **Stopping the session cancels the job.** `context.signal` is wired to
+  `POST /interrupt`; the render throws `Cancelled` instead of continuing in the
+  background. Local PIL post-processes (`pixelate`, `posterize`) are too fast to
+  matter.
 - **Plugin edits reload automatically.** Loading a brand-new plugin directory
   needed a one-time `opencode service restart`; subsequent edits are watched
   (`~/.config/opencode/plugins/comfy/{index,core}.ts`).
@@ -1078,11 +1128,11 @@ not necessarily lower value — they are newer asks.
 | 2 | **FLUX 3 Klein graph** | *Done.* Third model: UNETLoader + `CLIPLoader type=flux3` + Flux2Scheduler/CFGGuider custom sampler, 30 steps at CFG 5. ~35 s per 1024² warm. Styles (lead-in), aspects, batches and edits all work. | S |
 | 3 | **Batch size + multi-return** | *Done.* `count: 1–4` renders variations in one pass via the model's native batch; files get `-01…` suffixes and metadata records the index. | S |
 | 4 | **Dynamic model discovery** | Read `UNETLoader` / `CheckpointLoaderSimple` options from `/object_info` instead of hard-coding specs; makes new checkpoints self-registering. | M |
-| 5 | **Sampler/scheduler/CFG/LoRA overrides** | LoRA chains are done (#25). Per-call sampler, scheduler, CFG and shift overrides are still open, so quality tuning needs editing `core.ts`. | S–M |
+| 5 | **Sampler/scheduler/CFG/LoRA overrides** | *Done.* LoRA chains plus per-call `sampler`, `scheduler`, `cfg` and `shift` (Z-Image) on generate/edit; actual values recorded. FLUX uses Flux2Scheduler. | S–M |
 | 6 | **Second-pass upscale** | *Done.* `comfy_upscale` runs `UpscaleModelLoader` + `ImageUpscaleWithModel` on an existing render (RealESRGAN 2x/4x), preserving composition; measured 512² → 2048² in 2.8 s. A latent/tiled upscale pass for 4K–8K output remains open. | S |
 | 7 | **Idle shutdown** | `comfy_stop_server` covers manual stops; automatically releasing VRAM after N minutes idle is still missing. | S |
 | 8 | **Per-step progress over WebSocket** | `/ws?clientId=…` gives `progress` events; nicer than polling, and lets long renders show a real bar. | M |
-| 9 | **Cancellation** | Wire `context.signal` to `POST /interrupt` so stopping the session stops the GPU job. | S |
+| 9 | **Cancellation** | *Done.* `context.signal` is wired to `POST /interrupt`; stopping the session aborts the render with `Cancelled`. | S |
 | 10 | **PNG metadata + sidecar + seed reuse** | *Done.* `comfy_local` iTXt chunk plus a `<file>.png.json` sidecar; `seed_from` accepts a path or `"last"` and falls back to ComfyUI's workflow chunk, then the filename. Output caching remains open — a correct cache key needs sampler, scheduler and CFG too. | S |
 | 11 | **Return the image as file content** | TUI/desktop can render a thumbnail instead of only printing a path. | S |
 | 12 | **JSON config file** | *Done.* `~/.config/opencode/comfy.json` with env overrides, auto-detection, and validation surfaced in `comfy_status`. | S |
@@ -1090,7 +1140,7 @@ not necessarily lower value — they are newer asks.
 | 14 | **Recent-render list** (`comfy_list`) | *Done.* Newest-first list with prompt, seed, model, size and steps; uses the same metadata chain, so pre-feature renders show up without sidecars. | S |
 | 15 | **Model profiles + style presets** | *Done (fixed enum).* `style` offers photoreal, cinematic, illustration, anime, 3d, product and graphic; tokens are placed per model (Z-Image lead-in, SDXL suffix + negatives) and the id is recorded. Project-file overrides remain open. | S–M |
 | 16 | **Aspect-ratio presets** | *Done.* `square`, `portrait`, `landscape`, `phone`, `wallpaper`, `wide` (3:1) and `banner` (1920×432); one explicit side scales the other. | S |
-| 17 | **Prompt enhancement** | Optional `enhance_prompt: true` through the installed `qwen3.5_9b_flux3_prompt_upsampler_w4a8` and `Prompt Enhance` blueprint. Biggest win for Z-Image, which rewards description over keyword piles. | S |
+| 17 | **Prompt enhancement** | *Done.* `enhance_prompt: true` runs the installed qwen3.5_9b upsampler locally via `TextGenerate` (the ComfyUI Prompt Enhance blueprint uses Gemini instead). Original kept as `basePrompt`. | S |
 | 18 | **Output hygiene** | *Done.* The plugin deletes ComfyUI's `output/opencode_*` duplicate after saving; `keepComfyOutput`/`COMFYUI_KEEP_OUTPUT` opts out. Upscale uploads were already cleaned. | S |
 | 19 | **Portability (Windows/macOS)** | `findServerPids` is Linux-only (`/proc`, `ps -eo`); venv path assumes `bin/python`; log defaults to `/tmp`. Add `Scripts/python.exe`, `tasklist`, `os.tmpdir()`, and document the alternative. Also what makes this repo installable by anyone else. | M |
 | 20 | **Graph regression tests** | Snapshot tests per model graph plus one golden render at a fixed seed (hash or perceptual diff), run against a stub HTTP server. Protects the JSON wiring from refactors and gives the repo real CI. | M |
@@ -1109,8 +1159,7 @@ not necessarily lower value — they are newer asks.
 | 33 | **Vector/SVG generation tool** | *Future investigation.* A separate tool, not a diffusion model: agent-written SVG/TikZ/Mermaid/Draw.io or StarVector/OmniSVG, producing editable, text-accurate layouts. Scope the preview/export workflow and decide whether it belongs in this plugin or a companion skill/tool. | M–L |
 | 34 | **Posterize post-process** (`comfy_posterize`) | *Done.* Full-resolution levels (2–16) or palette (2–256), optional dither/edge overlay; no downscale. Local PIL, no model/server. Tested: photoreal → print/poster, manga → cleaned plates, watercolor → flat bands. `kind: "posterize"`, `comfy_list` labels `POSTERIZE 4l`, `replay_from` refuses it. | S |
 
-Quick wins left are 5, 9 and 17 — all contained in `core.ts` or a small
-companion module.
+No quick wins remain in the current list.
 
 ### Per-project output directory (implemented)
 

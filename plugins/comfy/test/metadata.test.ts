@@ -13,6 +13,7 @@ import {
   applyStyle,
   ensureOutputDir,
   buildEditGraph,
+  buildEnhanceGraph,
   buildGraph,
   clampMaskBox,
   describeStylePacks,
@@ -981,4 +982,71 @@ test("readRenderInfo exposes posterize metadata", () => {
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test("buildGraph honours sampler/scheduler/CFG/shift overrides", () => {
+  const cfg = { home: "/nonexistent" } as ComfyConfig
+  const z = buildGraph(
+    cfg,
+    "z-image-turbo",
+    {
+      prompt: "x",
+      negativePrompt: "",
+      width: 512,
+      height: 512,
+      steps: 8,
+      seed: 1,
+      sampler: "euler",
+      scheduler: "normal",
+      cfg: 2.5,
+      shift: 4,
+    },
+    1,
+  )
+  const zSampler = Object.values(z).find((n) => n.class_type === "KSampler")!
+  assert.equal(zSampler.inputs.sampler_name, "euler")
+  assert.equal(zSampler.inputs.scheduler, "normal")
+  assert.equal(zSampler.inputs.cfg, 2.5)
+  const zShift = Object.values(z).find((n) => n.class_type === "ModelSamplingAuraFlow")!
+  assert.equal(zShift.inputs.shift, 4)
+
+  const flux = buildGraph(
+    cfg,
+    "flux3",
+    {
+      prompt: "x",
+      negativePrompt: "",
+      width: 512,
+      height: 512,
+      steps: 30,
+      seed: 1,
+      sampler: "dpmpp_2m",
+      cfg: 3.5,
+    },
+    1,
+  )
+  const select = Object.values(flux).find((n) => n.class_type === "KSamplerSelect")!
+  assert.equal(select.inputs.sampler_name, "dpmpp_2m")
+  const guider = Object.values(flux).find((n) => n.class_type === "CFGGuider")!
+  assert.equal(guider.inputs.cfg, 3.5)
+})
+
+test("buildEnhanceGraph uses the local prompt upsampler", () => {
+  const home = mkdtempSync(join(tmpdir(), "comfy-enhance-"))
+  mkdirSync(join(home, "models", "text_encoders"), { recursive: true })
+  writeFileSync(
+    join(home, "models", "text_encoders", "qwen3.5_9b_flux3_prompt_upsampler_w4a8.safetensors"),
+    "",
+  )
+  const cfg = { home } as ComfyConfig
+  const graph = buildEnhanceGraph(cfg, "a fox in a forest")
+  const nodes = Object.entries(graph)
+  const clip = nodes.find(([, n]) => n.class_type === "CLIPLoader")!
+  assert.equal(clip[1].inputs.type, "flux3")
+  const gen = nodes.find(([, n]) => n.class_type === "TextGenerate")!
+  assert.equal(gen[1].inputs.prompt, "a fox in a forest")
+  assert.equal(gen[1].inputs.sampling_mode, "off")
+  const save = nodes.find(([, n]) => n.class_type === "SaveText")!
+  assert.deepEqual(save[1].inputs.text, [gen[0], 0])
+  rmSync(home, { recursive: true, force: true })
 })

@@ -50,8 +50,9 @@ repeats prompt/model/size/steps/seed, explicit fields override), `aspect`
 `product`, `graphic`, `watercolor`, `ink`, `manga`, `pixel`, `vintage`,
 `blueprint`), `negative_preset` (`clean-textures`, SDXL/FLUX3 only), `lora`
 (`[{name, strength, strength_clip}]`, SDXL only), `control_image` /
-`control_strength` / `control_model` (SDXL ControlNet guide), `count` (1–4
-variations), `path`, `auto_start`.
+`control_strength` / `control_model` (SDXL ControlNet guide),
+`sampler`/`scheduler`/`cfg`/`shift` overrides, `enhance_prompt` (local qwen3.5
+upsampler), `count` (1–4 variations), `path`, `auto_start`.
 
 Skip `style` when the prompt already names the style. Style placement is per
 model: Z-Image/FLUX get a natural-language lead-in, SDXL a keyword suffix plus
@@ -72,6 +73,11 @@ Measured style matrix (768², seed 7001): SDXL wins **watercolor, ink, vintage,
 blueprint**; FLUX3 wins **manga panels** (with gibberish lettering); pixel is
 LoRA + `comfy_pixelate`. Pixelating watercolor loses the paper/wash texture;
 pixelating manga makes speech text unreadable, so letter after pixelating.
+
+`enhance_prompt: true` rewrites the prompt with the installed qwen3.5_9b
+upsampler (`CLIPLoader type=flux3` → `TextGenerate`) before rendering. It is
+local, keeps the original as `basePrompt`, and is ignored with `replay_from`.
+Inspect the rewrite when exact details matter; it invents pose/clothing/light.
 
 ## Website banners
 
@@ -141,6 +147,8 @@ resolution and flattens colour into bands: levels 2–16 per channel or a palett
 - The first render after a reboot pays a 15–30 s model load; warm renders are
   ~15 s at 1024² (Z-Image) and faster at 768².
 - Progress is coarse: Checking / Queued / Rendering / Waiting, not per-step.
+- Stopping the session calls `POST /interrupt`; the render aborts with
+  `Cancelled` instead of running on in the background.
 - Configuration resolves in this order: `COMFYUI_*` environment variables, then
   `~/.config/opencode/comfy.json`, then auto-detected checkout under `$HOME`.
   `comfy_status` reports which source won.
@@ -261,11 +269,12 @@ model recommendations:
 Read it when the user asks about enhancements, per-project output directories,
 licences, or which models to add next. Top planned items: FLUX/Z-Image LoRA
 loading, an SDXL IP-Adapter/PhotoMaker identity path, ControlNet on edits/masks,
-prompt enhancement, tiled 4K upscale, and a face/detail pass (small-subject
-faces lose their eyes at the 2048 cap; needs the inpaint checkpoint). A separate
-vector/SVG generation tool is under investigation for editable, text-accurate
-layouts. Implemented: project output directories, reference conditioning with
-multi-view sheets, style packs, ControlNet generate, the FLUX.2 Klein 4B
+tiled 4K upscale, and a face/detail pass (small-subject faces lose their eyes at
+the 2048 cap; needs the inpaint checkpoint). A separate vector/SVG generation
+tool is under investigation for editable, text-accurate layouts. Implemented:
+project output directories, reference conditioning with multi-view sheets, style
+packs, ControlNet generate, sampler/CFG overrides, cancellation, prompt
+enhancement, the FLUX.2 Klein 4B
 fast-draft tier (Apache-2.0, 4 steps, ~3–5 s) with FLUX3 kept for finals.
 
 ## Source
