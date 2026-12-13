@@ -708,6 +708,23 @@ function pickMetadata(meta: Partial<RenderMetadata>): Partial<RenderInfo> {
 export function readRenderInfo(pngPath: string): RenderInfo | undefined {
   if (!existsSync(pngPath)) return undefined
   const stat = statSync(pngPath)
+
+  // A sidecar passed directly (…png.json) is valid input too.
+  if (pngPath.toLowerCase().endsWith(".json")) {
+    try {
+      const meta = JSON.parse(readFileSync(pngPath, "utf8")) as RenderMetadata
+      return {
+        path: pngPath,
+        file: meta.file || basename(pngPath).replace(/\.json$/i, ""),
+        mtimeMs: stat.mtimeMs,
+        ...pickMetadata(meta),
+        source: "metadata",
+      }
+    } catch {
+      return undefined
+    }
+  }
+
   const info: RenderInfo = {
     path: pngPath,
     file: basename(pngPath),

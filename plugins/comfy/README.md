@@ -152,7 +152,7 @@ await tools.comfy_stop_server()
 | `width` / `height` | 1024 | 256–2048, snapped to a multiple of 16. |
 | `steps` | model default | 1–60. |
 | `seed` | random | Reuse to reproduce. Wins over `seed_from`. |
-| `seed_from` | — | PNG path (relative to the session dir) or `"last"`; read from the sidecar, PNG metadata or ComfyUI's workflow chunk. |
+| `seed_from` | — | PNG path, its `.png.json` sidecar, or `"last"`; resolved from the sidecar, PNG metadata or ComfyUI's workflow chunk. |
 | `path` | `art/comfy/` in the session dir | Absolute, or relative to the session directory. |
 | `auto_start` | `true` | Start ComfyUI if the API is unreachable. |
 
@@ -179,6 +179,11 @@ recover metadata in this order:
 
 That means `seed_from` works on renders made before the metadata feature, and
 `comfy_list` can show their prompt and settings rather than just a filename.
+
+`seed_from` carries **only the seed**. It does not inherit the prompt, size,
+steps, model or sampler — pass those explicitly if you want a true replay. The
+sidecar path itself is accepted too, so `seed_from: "art/comfy/foo.png.json"`
+works the same as the PNG.
 
 There is deliberately **no output cache yet**: an identical request re-renders.
 A cache would need to key on sampler, scheduler and CFG as well as prompt and

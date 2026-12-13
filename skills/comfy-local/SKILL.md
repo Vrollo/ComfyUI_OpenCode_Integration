@@ -36,7 +36,7 @@ await tools.comfy_generate({
 
 Options: `negative_prompt` (SDXL only), `model` (`z-image-turbo` default or
 `sdxl`), `width`/`height` (256–2048, snapped to 16), `steps` (1–60), `seed`,
-`seed_from` (PNG path or `"last"`), `path`, `auto_start`.
+`seed_from` (PNG path, its `.png.json`, or `"last"`), `path`, `auto_start`.
 
 ## Where images go
 

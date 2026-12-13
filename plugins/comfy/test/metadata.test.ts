@@ -115,6 +115,22 @@ test("readRenderInfo recovers seed and prompt from ComfyUI's own workflow chunk"
   }
 })
 
+test("readRenderInfo accepts a sidecar JSON passed directly", () => {
+  const dir = mkdtempSync(join(tmpdir(), "comfy-sidecar-"))
+  try {
+    const sidecarPath = join(dir, "4000-555.png.json")
+    writeFileSync(sidecarPath, JSON.stringify({ seed: 555, prompt: "sidecar only", model: "sdxl" }))
+    const info = readRenderInfo(sidecarPath)
+    assert.equal(info?.seed, 555)
+    assert.equal(info?.prompt, "sidecar only")
+    assert.equal(info?.model, "sdxl")
+    assert.equal(info?.source, "metadata")
+    assert.equal(info?.file, "4000-555.png")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test("listRenders sorts newest first and honours the limit", () => {
   const dir = mkdtempSync(join(tmpdir(), "comfy-list-"))
   try {

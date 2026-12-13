@@ -55,7 +55,7 @@ const IMAGE_SCHEMA = {
     seed_from: {
       type: "string",
       description:
-        "Reuse the seed of an existing render: a PNG path (relative to the session directory) or \"last\" for the newest render in art/comfy. Ignored when seed is set.",
+        "Reuse the seed of an existing render: a PNG path or its .png.json sidecar (relative to the session directory), or \"last\" for the newest render in art/comfy. Ignored when seed is set.",
     },
     path: {
       type: "string",
