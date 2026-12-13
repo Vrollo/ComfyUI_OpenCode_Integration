@@ -398,6 +398,25 @@ const MODELS: Record<string, ModelSpec> = {
     snap: 8,
     maxSide: 2048,
   },
+  flux3: {
+    label: "FLUX 3 Klein",
+    unet: "flux3-image-klein-base-int8-convrot.safetensors",
+    unetDir: "diffusion_models",
+    unetPattern: /^flux3.*\.safetensors$/i,
+    clip: "qwen3vl_4b_int8_convrot.safetensors",
+    clipDir: "text_encoders",
+    clipPattern: /^qwen3vl.*\.safetensors$/i,
+    clipType: "flux3",
+    vae: "flux2-vae.safetensors",
+    vaeDir: "vae",
+    vaePattern: /^flux2-vae.*\.safetensors$/i,
+    steps: 20,
+    cfg: 5,
+    sampler: "euler",
+    scheduler: "flux2",
+    snap: 16,
+    maxSide: 2048,
+  },
 }
 
 /** Aspect presets: a name instead of remembering the right multiple of 16. */
@@ -504,7 +523,8 @@ export function applyStyle(
     throw new Error(`Unknown style "${style}". Available: ${Object.keys(STYLES).join(", ")}`)
   }
 
-  if (model === "z-image-turbo") {
+  if (model !== "sdxl") {
+    // Z-Image and FLUX follow sentences better than keyword piles.
     return {
       prompt: preset.leadIn ? `${preset.leadIn} ${prompt}` : prompt,
       negativePrompt,
@@ -587,7 +607,7 @@ function pickFile(cfg: ComfyConfig, dir: string, preferred: string, pattern: Reg
 
 type Graph = Record<string, { class_type: string; inputs: Record<string, unknown> }>
 
-function buildGraph(
+export function buildGraph(
   cfg: ComfyConfig,
   model: string,
   input: Required<
@@ -633,6 +653,53 @@ function buildGraph(
       },
       "9": { class_type: "VAEDecode", inputs: { samples: ["8", 0], vae: ["3", 0] } },
       "10": { class_type: "SaveImage", inputs: { images: ["9", 0], filename_prefix: "opencode" } },
+    }
+  }
+
+  if (model === "flux3") {
+    const unet = pickFile(cfg, spec.unetDir, process.env.COMFYUI_FLUX3_UNET || spec.unet, spec.unetPattern)
+    const clip = pickFile(cfg, spec.clipDir, process.env.COMFYUI_FLUX3_CLIP || spec.clip, spec.clipPattern)
+    const vae = pickFile(cfg, spec.vaeDir, process.env.COMFYUI_FLUX3_VAE || spec.vae, spec.vaePattern)
+    return {
+      "1": { class_type: "UNETLoader", inputs: { unet_name: unet, weight_dtype: "default" } },
+      "2": {
+        class_type: "CLIPLoader",
+        inputs: { clip_name: clip, type: spec.clipType, device: "default" },
+      },
+      "3": { class_type: "VAELoader", inputs: { vae_name: vae } },
+      "4": { class_type: "CLIPTextEncode", inputs: { clip: ["2", 0], text: input.prompt } },
+      "5": { class_type: "CLIPTextEncode", inputs: { clip: ["2", 0], text: input.negativePrompt } },
+      "6": {
+        class_type: "EmptyFlux2LatentImage",
+        inputs: { width: input.width, height: input.height, batch_size: batchSize },
+      },
+      "7": {
+        class_type: "Flux2Scheduler",
+        inputs: { steps: input.steps, width: input.width, height: input.height },
+      },
+      "8": { class_type: "KSamplerSelect", inputs: { sampler_name: "euler" } },
+      "9": {
+        class_type: "CFGGuider",
+        inputs: {
+          model: ["1", 0],
+          positive: ["4", 0],
+          negative: ["5", 0],
+          cfg: spec.cfg,
+        },
+      },
+      "10": { class_type: "RandomNoise", inputs: { noise_seed: input.seed } },
+      "11": {
+        class_type: "SamplerCustomAdvanced",
+        inputs: {
+          noise: ["10", 0],
+          guider: ["9", 0],
+          sampler: ["8", 0],
+          sigmas: ["7", 0],
+          latent_image: ["6", 0],
+        },
+      },
+      "12": { class_type: "VAEDecode", inputs: { samples: ["11", 0], vae: ["3", 0] } },
+      "13": { class_type: "SaveImage", inputs: { images: ["12", 0], filename_prefix: "opencode" } },
     }
   }
 
@@ -1482,6 +1549,23 @@ export function buildEditGraph(cfg: ComfyConfig, model: string, opts: EditGraphO
     negative = add("ConditioningZeroOut", { conditioning: [positive, 0] })
     modelRef = [add("ModelSamplingAuraFlow", { model: [unet, 0], shift: spec.shift ?? 3 }), 0]
     vaeRef = [vae, 0]
+  } else if (model === "flux3") {
+    const unet = add("UNETLoader", {
+      unet_name: pickFile(cfg, spec.unetDir, process.env.COMFYUI_FLUX3_UNET || spec.unet, spec.unetPattern),
+      weight_dtype: "default",
+    })
+    const clip = add("CLIPLoader", {
+      clip_name: pickFile(cfg, spec.clipDir, process.env.COMFYUI_FLUX3_CLIP || spec.clip, spec.clipPattern),
+      type: spec.clipType,
+      device: "default",
+    })
+    const vae = add("VAELoader", {
+      vae_name: pickFile(cfg, spec.vaeDir, process.env.COMFYUI_FLUX3_VAE || spec.vae, spec.vaePattern),
+    })
+    positive = add("CLIPTextEncode", { clip: [clip, 0], text: opts.prompt })
+    negative = add("CLIPTextEncode", { clip: [clip, 0], text: opts.negativePrompt })
+    modelRef = [unet, 0]
+    vaeRef = [vae, 0]
   } else {
     const ckpt = add("CheckpointLoaderSimple", {
       ckpt_name: pickFile(cfg, spec.unetDir, process.env.COMFYUI_SDXL_CKPT || spec.unet, spec.unetPattern),
@@ -1540,7 +1624,7 @@ export function buildEditGraph(cfg: ComfyConfig, model: string, opts: EditGraphO
     steps: opts.steps,
     cfg: spec.cfg,
     sampler_name: spec.sampler,
-    scheduler: spec.scheduler,
+    scheduler: model === "flux3" ? "simple" : spec.scheduler,
     denoise: opts.strength,
   })
   const decoded = add("VAEDecode", { samples: [sampler, 0], vae: vaeRef })

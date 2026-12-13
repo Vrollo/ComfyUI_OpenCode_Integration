@@ -34,6 +34,7 @@ node --experimental-strip-types --test plugins/comfy/test/metadata.test.ts
 - At least one supported model on disk — see [Installed models](plugins/comfy/README.md#installed-models):
   - `z-image-turbo` (default): `models/diffusion_models/z_image_turbo_bf16`, `models/text_encoders/qwen_3_4b`, `models/vae/ae`
   - `sdxl`: `models/checkpoints/sd_xl_base_1.0`
+  - `flux3` (highest quality): `models/diffusion_models/flux3-image-klein-base-int8-convrot`, `models/text_encoders/qwen3vl_4b_int8_convrot`, `models/vae/flux2-vae`
 - Optional: an upscale model in `models/upscale_models` for `comfy_upscale`
   (`RealESRGAN_x4plus.pth` / `x2plus.pth`, BSD-3-Clause). See
   [Installing an upscaler](plugins/comfy/README.md#installing-an-upscaler).
@@ -164,6 +165,7 @@ renders; `comfy_generate` restarts it when needed.
 | --- | --- |
 | Product, food, macro, portraits, interiors, soft light | `z-image-turbo` (default) |
 | Illustration, cartoon/comic, concept art, 3D/isometric | `sdxl` |
+| Highest quality, best prompt following, editing | `flux3` |
 | Short text in the image | `z-image-turbo`, then check the spelling |
 | Many quick variations | `z-image-turbo`, `count: 4` |
 | A website hero banner (3:1–4.5:1) | `z-image-turbo` for photoreal, `sdxl` for illustration |

@@ -36,9 +36,10 @@ await tools.comfy_generate({
 })
 ```
 
-Options: `negative_prompt` (SDXL only), `model` (`z-image-turbo` default or
-`sdxl`), `width`/`height` (256–4096 requested; the model caps the long side at
-2048 and scales both proportionally), `steps` (1–60), `seed`,
+Options: `negative_prompt` (SDXL/FLUX; ignored by Z-Image), `model`
+(`z-image-turbo` default, `sdxl`, `flux3`), `width`/`height` (256–4096
+requested; the model caps the long side at 2048 and scales both proportionally),
+`steps` (1–60), `seed`,
 `seed_from` (PNG path, its `.png.json`, or `"last"`), `replay_from` (same inputs;
 repeats prompt/model/size/steps/seed, explicit fields override), `aspect`
 (`square`, `portrait`, `landscape`, `phone`, `wallpaper`, `wide` 3:1, `banner`
@@ -56,8 +57,8 @@ negatives merged with yours.
   to fit the site (`{ aspect: "banner", width: 1600 }` → 1600×360).
 - Both models stay coherent up to ~4.5:1. Mangling usually means a ratio beyond
   ~5:1, or a prompt built around one centred subject stretched panoramic.
-- Photoreal landscape/product: `z-image-turbo`. Illustration/anime or when
-  negatives matter: `sdxl`.
+- Photoreal landscape/product: `z-image-turbo` for speed, `flux3` for the final.
+  Illustration/anime or when negatives matter: `sdxl`.
 - If one still mangles: generate 2:1, crop the middle band, then `comfy_upscale`.
 
 `comfy_upscale({ from, scale, model?, path?, auto_start? })` uses
@@ -106,6 +107,7 @@ labelled `EDIT …` and rejected by `replay_from` — edit the source again inst
 | --- | --- | --- |
 | `z-image-turbo` (default) | Photoreal product, food, macro, portraits, architecture, soft light, short readable text; ~15 s per 1024². | Heavy illustration/anime styling, negative prompts, strict multi-subject composition. |
 | `sdxl` | Illustration, cartoon/comic, concept art, 3D/isometric, negatives, LoRA/ControlNet ecosystem. | Photoreal detail, text, hands; the base checkpoint alone is dated. |
+| `flux3` | Best overall: photoreal detail, materials, lighting, prompt following, local edits; clean wide banners. | ~20 s per 1024², heaviest model, no LoRA/ControlNet ecosystem yet. |
 
 Describe photographs as photographs (subject, material, light, lens). Describe
 stylised work with style keywords and a `negative_prompt` on SDXL. When the
@@ -114,7 +116,7 @@ illustration, anime, 3D render, product, graphic/poster — instead of assuming.
 Full routing table: `~/.config/opencode/plugins/comfy/README.md`, section
 "Model profiles".
 
-Wired but not yet enabled: FLUX 3 Klein and MiniMax H3 (files on disk, no graph).
+Wired but not yet enabled: MiniMax H3 (files on disk, no graph).
 
 ## Iterating on a render
 
@@ -138,7 +140,8 @@ Wired but not yet enabled: FLUX 3 Klein and MiniMax H3 (files on disk, no graph)
 ## Editing an image
 
 - `comfy_edit` is the answer to "edit the image I just made": same size, prompt,
-  model and seed by default, no need to repeat them.
+  model and seed by default, no need to repeat them. All three models edit;
+  FLUX 3 blends masked edits the most cleanly.
 - Whole-image changes: `strength: 0.15–0.3` polishes, 0.4–0.6 restyles, 0.7+
   redraws. Masked changes: use `mask_box` around the object and a strength of
   0.6–0.8; the rest of the frame stays (measured: outside-mask MAD 0.018).
@@ -185,9 +188,9 @@ model recommendations:
 
 Read it when the user asks about enhancements, per-project output directories,
 licences, or which models to add next. Top planned items: ControlNet structure
-locking and a dedicated inpaint checkpoint, FLUX 3 Klein graph, LoRA/sampler
-overrides, prompt enhancement, tiled upscale for 4K, and a per-project output
-directory (`.opencode/comfy.json`).
+locking and a dedicated inpaint checkpoint, LoRA/sampler overrides, prompt
+enhancement, tiled upscale for 4K, and a per-project output directory
+(`.opencode/comfy.json`).
 
 ## Source
 

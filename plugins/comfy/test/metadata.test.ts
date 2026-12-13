@@ -11,6 +11,7 @@ import { join } from "node:path"
 import {
   applyStyle,
   buildEditGraph,
+  buildGraph,
   clampMaskBox,
   findConventionalMask,
   fitSize,
@@ -539,4 +540,62 @@ test("findConventionalMask prefers a sibling, then art/masks", () => {
   } finally {
     rmSync(session, { recursive: true, force: true })
   }
+})
+
+test("buildGraph emits the FLUX 3 custom-sampler graph", () => {
+  const cfg = { home: "/nonexistent" } as ComfyConfig
+  const graph = buildGraph(
+    cfg,
+    "flux3",
+    {
+      prompt: "a red fox",
+      negativePrompt: "",
+      width: 1024,
+      height: 512,
+      steps: 20,
+      seed: 5,
+    },
+    2,
+  )
+
+  const nodes = Object.entries(graph)
+  const loader = nodes.find(([, node]) => node.class_type === "CLIPLoader")!
+  assert.equal(loader[1].inputs.type, "flux3")
+
+  const latent = nodes.find(([, node]) => node.class_type === "EmptyFlux2LatentImage")!
+  assert.equal(latent[1].inputs.batch_size, 2)
+
+  const scheduler = nodes.find(([, node]) => node.class_type === "Flux2Scheduler")!
+  assert.deepEqual(scheduler[1].inputs, { steps: 20, width: 1024, height: 512 })
+
+  const guider = nodes.find(([, node]) => node.class_type === "CFGGuider")!
+  assert.equal(guider[1].inputs.cfg, 5)
+
+  const types = nodes.map(([, node]) => node.class_type)
+  assert.ok(types.includes("KSamplerSelect"))
+  assert.ok(types.includes("RandomNoise"))
+  assert.ok(types.includes("SamplerCustomAdvanced"))
+
+  const z = applyStyle("anime", "flux3", "a fox", "blurry")
+  assert.equal(z.prompt, "An anime-style illustration of a fox")
+  assert.equal(z.negativePrompt, "blurry")
+
+  const editGraph = buildEditGraph(cfg, "flux3", {
+    image: "uploaded.png",
+    prompt: "a fox",
+    negativePrompt: "",
+    width: 1024,
+    height: 512,
+    steps: 20,
+    seed: 5,
+    strength: 0.4,
+  })
+  const editNodes = Object.values(editGraph)
+  assert.ok(editNodes.some((node) => node.class_type === "UNETLoader"))
+  const editClip = editNodes.find((node) => node.class_type === "CLIPLoader")!
+  assert.equal(editClip.inputs.type, "flux3")
+  const editSampler = editNodes.find((node) => node.class_type === "KSampler")!
+  assert.equal(editSampler.inputs.scheduler, "simple")
+  assert.equal(editSampler.inputs.cfg, 5)
+  assert.equal(editSampler.inputs.denoise, 0.4)
 })

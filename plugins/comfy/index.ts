@@ -42,8 +42,9 @@ const IMAGE_SCHEMA = {
     },
     model: {
       type: "string",
-      enum: ["z-image-turbo", "sdxl"],
-      description: "Local model family. Defaults to z-image-turbo (fast, 8 steps).",
+      enum: ["z-image-turbo", "sdxl", "flux3"],
+      description:
+        "Local model family. z-image-turbo is fastest, sdxl has the strongest LoRA/ControlNet ecosystem, flux3 is the highest quality (~20 s per 1024²). Defaults to z-image-turbo.",
     },
     width: {
       type: "integer",
@@ -292,7 +293,7 @@ export default Plugin.define({
             },
             model: {
               type: "string",
-              enum: ["z-image-turbo", "sdxl"],
+              enum: ["z-image-turbo", "sdxl", "flux3"],
               description: "Defaults to the source's model.",
             },
             strength: {
