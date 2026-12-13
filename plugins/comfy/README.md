@@ -249,10 +249,12 @@ Tested with the same seed at 3:1, 4:1 and 1920×432 (4.44:1), landscape and a ca
 | Z-Image Turbo | coherent | coherent, ~8 s warm | coherent, ~8 s warm |
 | SDXL | coherent | coherent, ~7 s warm | coherent, ~6 s warm |
 
-**Neither model mangles 4.4:1.** All six banners were usable: no duplicated
-subjects, no stretching. What breaks wide images is not the ratio alone but:
+**Neither model mangled 4.4:1 on these prompts.** All six banners were usable: no
+duplicated subjects, no stretching. What breaks wide images is not the ratio
+alone but:
 
-- **Very extreme ratios** (beyond ~5:1) — the composition runs out of vertical room.
+- **Ratios far beyond 4.5:1** — not tested here, but vertical room runs out and
+  compositions tend to duplicate or squash.
 - **A single centred subject** asked for at panoramic size — models often duplicate
   it or squash it to fill the width.
 - **A non-panoramic prompt** ("a portrait of …") stretched to 4:1.
