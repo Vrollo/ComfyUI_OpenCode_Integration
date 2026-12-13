@@ -154,7 +154,7 @@ await tools.comfy_generate({
   prompt: "A brass diving helmet on wet sand, overcast light, 50mm photo",
   width: 1024,
   height: 1024,
-  path: "art/comfy/helmet.png", // relative to the session dir; default is art/comfy/
+  path: "art/comfy/helmet.png", // relative to the session dir; default is the resolved output dir
 })
 
 // Reproduce a previous render
@@ -219,7 +219,7 @@ await tools.comfy_stop_server()
 | `seed` | random | Reuse to reproduce. Wins over `seed_from`. |
 | `seed_from` | — | PNG path, its `.png.json` sidecar, or `"last"`; resolved from the sidecar, PNG metadata or ComfyUI's workflow chunk. |
 | `replay_from` | — | PNG/sidecar path or `"last"`; re-renders with the recorded prompt, model, size, steps and seed. Explicit arguments win per field. |
-| `path` | `art/comfy/` in the session dir | Absolute, or relative to the session directory. |
+| `path` | resolved output dir | Absolute, or relative to the session directory. |
 | `auto_start` | `true` | Start ComfyUI if the API is unreachable. |
 
 `comfy_upscale` options:
@@ -250,7 +250,7 @@ await tools.comfy_stop_server()
 | `style` | — | Optional style preset for the edit prompt. |
 | `seed` | source's seed | Reproducible edits by default. |
 | `seed_from` | — | Another render's seed, or `"last"`. |
-| `path` | `art/comfy/<epoch-ms>-<seed>-edit.png` | Absolute or session-relative. |
+| `path` | resolved output dir as `<epoch-ms>-<seed>-edit.png` | Absolute or session-relative. |
 | `auto_start` | `true` | Start ComfyUI if the API is unreachable. |
 
 ## Editing an image
@@ -654,9 +654,38 @@ environment (`opencode service set env NAME value`). They override the file:
 | `COMFYUI_START_TIMEOUT_MS` | `180000` | Server boot timeout. |
 | `COMFYUI_GENERATION_TIMEOUT_MS` | `900000` | Per-image timeout. |
 | `COMFYUI_KEEP_OUTPUT` | unset (delete) | Keep ComfyUI's own `output/opencode_*` duplicate. |
+| `COMFYUI_OUTPUT_DIR` | `<project>/art/comfy` | Default output dir when the project has no config. |
+
+### Project output directory
+
+Without an explicit `path`, renders, edits, `comfy_list` and `"last"` default to
+the first of:
+
+1. `<project>/.opencode/comfy.local.json` → `{ "outputDir": "assets/hero" }`
+2. `<project>/.opencode/comfy.json`
+3. `$COMFYUI_OUTPUT_DIR`
+4. `<project>/art/comfy/`
+
+```json
+// .opencode/comfy.json (committable)
+{ "outputDir": "assets/hero" }
+```
+
+Relative paths resolve against the **project root**, `~` expands to the home
+directory, and the files are read **per call**, so edits apply without a reload.
+A missing directory is created; an unwritable one fails with a readable message.
+Put machine-specific paths in `.opencode/comfy.local.json` and gitignore it
+(shared config wins only when no local file exists). A malformed file is ignored
+and reported as `outputError` in `comfy_status`.
+
+This affects `comfy_generate`, `comfy_edit`, `comfy_list` and every `"last"`
+lookup; `comfy_upscale` still writes next to its source, and an explicit `path`
+always wins.
 
 `comfy_status` reports the resolved `home`, `python`, `configSource`
-(`env`/`config`/`auto`), `configFile`, and whether the paths exist.
+(`env`/`config`/`auto`), `configFile`, plus `outputDir`, `outputSource`
+(`project-local`/`project`/`env`/`default`), `outputConfigFile`,
+`outputDirExists` and any `outputError`.
 
 ## Behaviour and notes
 
@@ -693,12 +722,11 @@ environment (`opencode service set env NAME value`). They override the file:
   `AI_Workspace/ComfyUI_project/**` and the plugin directory. Without it,
   tools and shell commands outside the project are denied even though the
   server starts fine.
-- Images default to `art/comfy/` inside the session directory, named
-  `<epoch-ms>-<seed>.png`. Pass `path` to change the name or location; pass an
-  absolute path to leave the repo. Add `art/comfy/` to `.gitignore` if you do
-  not want renders tracked.
-- ComfyUI's `SaveImage` node also writes its own copy to
-  `ComfyUI/output/opencode_*.png`; the plugin downloads that copy via `/view`.
+- Images default to the **resolved output directory** (project config,
+  `COMFYUI_OUTPUT_DIR`, or `art/comfy/`), named `<epoch-ms>-<seed>.png`. Pass
+  `path` to change the name or location; an absolute path can leave the repo.
+  Gitignore the output directory if you do not want renders tracked; this repo
+  ignores `art/`.
   Clean the folder periodically if the duplication bothers you.
 - The negative prompt is only wired for SDXL because Z-Image's official graph
   uses `ConditioningZeroOut` for the negative branch.
@@ -744,7 +772,7 @@ not necessarily lower value — they are newer asks.
 | 10 | **PNG metadata + sidecar + seed reuse** | *Done.* `comfy_local` iTXt chunk plus a `<file>.png.json` sidecar; `seed_from` accepts a path or `"last"` and falls back to ComfyUI's workflow chunk, then the filename. Output caching remains open — a correct cache key needs sampler, scheduler and CFG too. | S |
 | 11 | **Return the image as file content** | TUI/desktop can render a thumbnail instead of only printing a path. | S |
 | 12 | **JSON config file** | *Done.* `~/.config/opencode/comfy.json` with env overrides, auto-detection, and validation surfaced in `comfy_status`. | S |
-| 13 | **Per-project output directory** | Lets each repo choose where art lands (committed `assets/`, ignored `art/comfy/`, or an external drive) instead of one global default. Design below. | M |
+| 13 | **Per-project output directory** | *Done.* `.opencode/comfy.json` (shared) or `.opencode/comfy.local.json` (machine-specific) sets `outputDir`; precedence local > shared > `COMFYUI_OUTPUT_DIR` > `art/comfy`, read per call. Affects generate/edit/list/"last"; status reports the source. | M |
 | 14 | **Recent-render list** (`comfy_list`) | *Done.* Newest-first list with prompt, seed, model, size and steps; uses the same metadata chain, so pre-feature renders show up without sidecars. | S |
 | 15 | **Model profiles + style presets** | *Done (fixed enum).* `style` offers photoreal, cinematic, illustration, anime, 3d, product and graphic; tokens are placed per model (Z-Image lead-in, SDXL suffix + negatives) and the id is recorded. Project-file overrides remain open. | S–M |
 | 16 | **Aspect-ratio presets** | *Done.* `square`, `portrait`, `landscape`, `phone`, `wallpaper`, `wide` (3:1) and `banner` (1920×432); one explicit side scales the other. | S |
@@ -759,40 +787,13 @@ not necessarily lower value — they are newer asks.
 Quick wins left are 5, 9 and 17 — all contained in `core.ts` or a small
 companion module.
 
-### Per-project output directory (planned)
+### Per-project output directory (implemented)
 
-Goal: a render without an explicit `path` uses a location chosen per project, not
-just `<session>/art/comfy/`.
-
-Resolution order for the default output directory:
-
-1. `path` argument on the call (always wins)
-2. `<project>/.opencode/comfy.json` → `{ "outputDir": "art/comfy" }`
-3. `$COMFYUI_OUTPUT_DIR`, if set
-4. `<session working dir>/art/comfy/` (current behaviour)
-
-Details worth settling before implementation:
-
-- **Relative paths** in the project file resolve against the project root, not
-  the config file. `~/` expands to the home directory.
-- **Which file:** `.opencode/comfy.json` for a shared, committable choice;
-  `.opencode/comfy.local.json` for machine-specific paths (gitignore it). If
-  both exist, the local file wins.
-- **Asking once:** a plugin `setup` cannot show UI, so the prompt has to happen
-  on the first `comfy_generate` in a project (agent asks via the `question`
-  tool, then writes the file), or the plugin writes the default itself and
-  `comfy_status` reports `configured: false` until it is edited. The second is
-  less intrusive; the first is more discoverable.
-- **Read lazily per call** rather than at `setup`, so editing the file takes
-  effect without reloading the plugin.
-- **Validate and create** the directory, and fail with a readable message if it
-  is not writable.
-- **Git hygiene:** when writing a project config, offer to append the output
-  directory to `.gitignore` if it is not already ignored.
-
-The implementation is small: a `readProjectConfig(sessionDir)` helper in
-`core.ts`, one branch in the output-path resolution, and a couple of fields in
-`comfy_status`.
+Implemented; see [Project output directory](#project-output-directory) under
+Configuration for precedence and behaviour. `comfy_status` exposes
+`outputSource`, `outputConfigFile` and `outputError`; relative paths resolve
+against the project root, and `.opencode/comfy.local.json` wins over the shared
+file.
 
 ### Style presets (implemented)
 

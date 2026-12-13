@@ -92,10 +92,25 @@ auto-detection fails. Supported keys:
 Environment variables of the same name win over the file:
 `COMFYUI_HOME`, `COMFYUI_PYTHON`, `COMFYUI_URL`, `COMFYUI_LOG`,
 `COMFYUI_START_TIMEOUT_MS`, `COMFYUI_GENERATION_TIMEOUT_MS`,
-`COMFYUI_KEEP_OUTPUT`.
+`COMFYUI_KEEP_OUTPUT`, `COMFYUI_OUTPUT_DIR`.
 
 `comfy_status` reports which source was used, whether the paths exist, and any
 parse error in `comfy.json`.
+
+### Project output directory
+
+A project can choose its own output location with a committable
+`.opencode/comfy.json`:
+
+```json
+{ "outputDir": "assets/hero" }
+```
+
+Precedence: explicit `path` → `.opencode/comfy.local.json` →
+`.opencode/comfy.json` → `COMFYUI_OUTPUT_DIR` → `<session>/art/comfy/`. Paths are
+relative to the project root, read per call, and the directory is created when
+missing. `comfy_status` reports `outputDir`, `outputSource` and any
+`outputError`; `comfy_list` and `"last"` follow the same directory.
 
 ## Usage
 
@@ -140,9 +155,11 @@ await tools.comfy_edit({
 await tools.comfy_stop_server() // free the GPU when done
 ```
 
-Images default to `<session working directory>/art/comfy/<epoch-ms>-<seed>.png`;
-pass `path` to override. Add `art/comfy/` to a project's `.gitignore` unless you
-want renders tracked. ComfyUI also keeps its own copy under its `output/` folder.
+Images default to the project's resolved output directory — `.opencode/comfy.json`
+(`{ "outputDir": "assets/hero" }`), `.opencode/comfy.local.json`, or
+`$COMFYUI_OUTPUT_DIR`, falling back to `<session>/art/comfy`. Pass `path` to
+override. Gitignore the output directory unless you want renders tracked.
+Full precedence: [Project output directory](plugins/comfy/README.md#project-output-directory).
 
 Each render carries its metadata inside the PNG (`comfy_local` iTXt chunk) and in
 a `<file>.png.json` sidecar, so `comfy_list` can show what a file was made with,

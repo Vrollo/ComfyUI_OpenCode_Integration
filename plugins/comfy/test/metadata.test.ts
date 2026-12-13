@@ -5,12 +5,13 @@
  */
 import test from "node:test"
 import assert from "node:assert/strict"
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import {
   applyNegativePreset,
   applyStyle,
+  ensureOutputDir,
   buildEditGraph,
   buildGraph,
   clampMaskBox,
@@ -24,6 +25,7 @@ import {
   readPngText,
   outputPathFor,
   readRenderInfo,
+  resolveOutputConfig,
   resolveReplaySource,
   resolveSize,
   resolveUpscaleSource,
@@ -616,4 +618,60 @@ test("applyNegativePreset merges, dedupes and refuses Z-Image", () => {
     () => applyNegativePreset("clean-textures", "z-image-turbo", ""),
     /needs a model with a negative branch/,
   )
+})
+
+test("resolveOutputConfig follows project-local > project > env > default", () => {
+  const session = mkdtempSync(join(tmpdir(), "comfy-outdir-"))
+  try {
+    const configDir = join(session, ".opencode")
+    mkdirSync(configDir, { recursive: true })
+    const env = { COMFYUI_OUTPUT_DIR: "env-out" } as NodeJS.ProcessEnv
+
+    assert.deepEqual(resolveOutputConfig(session, {}), {
+      dir: join(session, "art", "comfy"),
+      source: "default",
+    })
+    assert.deepEqual(resolveOutputConfig(session, env), {
+      dir: join(session, "env-out"),
+      source: "env",
+    })
+
+    writeFileSync(join(configDir, "comfy.json"), JSON.stringify({ outputDir: "assets/hero" }))
+    assert.equal(resolveOutputConfig(session, env).source, "project")
+    assert.equal(resolveOutputConfig(session, env).dir, join(session, "assets", "hero"))
+
+    writeFileSync(
+      join(configDir, "comfy.local.json"),
+      JSON.stringify({ outputDir: "/tmp/comfy-local-out" }),
+    )
+    const local = resolveOutputConfig(session, env)
+    assert.equal(local.source, "project-local")
+    assert.equal(local.dir, "/tmp/comfy-local-out")
+    assert.equal(local.file, join(configDir, "comfy.local.json"))
+
+    rmSync(join(configDir, "comfy.local.json"))
+    rmSync(join(configDir, "comfy.json"))
+    writeFileSync(join(configDir, "comfy.json"), "{ not json")
+    const broken = resolveOutputConfig(session, env)
+    assert.equal(broken.source, "env")
+    assert.match(broken.error ?? "", /comfy\.json/)
+
+    writeFileSync(join(configDir, "comfy.json"), JSON.stringify({ outputDir: 42 }))
+    const invalid = resolveOutputConfig(session, {})
+    assert.equal(invalid.source, "default")
+    assert.match(invalid.error ?? "", /outputDir must be a non-empty string/)
+  } finally {
+    rmSync(session, { recursive: true, force: true })
+  }
+})
+
+test("ensureOutputDir creates nested directories", () => {
+  const root = mkdtempSync(join(tmpdir(), "comfy-mkdir-"))
+  try {
+    const dir = join(root, "a", "b", "c")
+    assert.equal(ensureOutputDir(dir), dir)
+    assert.ok(existsSync(dir))
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
 })

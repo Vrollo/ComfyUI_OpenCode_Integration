@@ -25,6 +25,7 @@ import {
   isRunning,
   listRenders,
   loadConfig,
+  resolveOutputConfig,
   stopServer,
   upscale,
 } from "./core.ts"
@@ -99,7 +100,7 @@ const IMAGE_SCHEMA = {
     seed_from: {
       type: "string",
       description:
-        "Reuse the seed of an existing render: a PNG path or its .png.json sidecar (relative to the session directory), or \"last\" for the newest render in art/comfy. Ignored when seed is set.",
+        "Reuse the seed of an existing render: a PNG path or its .png.json sidecar (relative to the session directory), or \"last\" for the newest render in the output directory. Ignored when seed is set.",
     },
     replay_from: {
       type: "string",
@@ -109,7 +110,7 @@ const IMAGE_SCHEMA = {
     path: {
       type: "string",
       description:
-        "Where to save the PNG. Relative paths resolve against the session directory. Defaults to art/comfy/ inside the session directory.",
+        "Where to save the PNG. Relative paths resolve against the session directory. Defaults to the resolved output directory (project config, COMFYUI_OUTPUT_DIR, or art/comfy/).",
     },
     auto_start: {
       type: "boolean",
@@ -231,7 +232,7 @@ export default Plugin.define({
             dir: {
               type: "string",
               description:
-                "Directory to scan. Defaults to art/comfy inside the session directory, or pass an absolute path.",
+                "Directory to scan. Defaults to the resolved output directory, or pass an absolute path.",
             },
           },
           additionalProperties: false,
@@ -241,7 +242,7 @@ export default Plugin.define({
           const input = raw as Record<string, unknown>
           const dir = input.dir
             ? resolve(sessionDir, String(input.dir))
-            : resolve(sessionDir, "art", "comfy")
+            : resolveOutputConfig(sessionDir).dir
           const requested = typeof input.limit === "number" ? input.limit : 10
           const limit = Math.min(Math.max(Math.round(requested), 1), 50)
           const renders = listRenders(dir, limit)
@@ -376,7 +377,7 @@ export default Plugin.define({
             path: {
               type: "string",
               description:
-                "Where to save the edited PNG. Defaults to art/comfy/<epoch-ms>-<seed>-edit.png.",
+                "Where to save the edited PNG. Defaults to the resolved output directory as <epoch-ms>-<seed>-edit.png.",
             },
             auto_start: {
               type: "boolean",
@@ -455,7 +456,7 @@ export default Plugin.define({
             from: {
               type: "string",
               description:
-                "Source render: a PNG path (or its .png.json sidecar), relative to the session directory, or \"last\" for the newest render in art/comfy.",
+                "Source render: a PNG path (or its .png.json sidecar), relative to the session directory, or \"last\" for the newest render in the output directory.",
             },
             scale: {
               type: "integer",

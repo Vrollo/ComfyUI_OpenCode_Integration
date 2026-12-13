@@ -9,7 +9,17 @@
  * plain Node: node --experimental-strip-types test.ts
  */
 import { execFileSync, spawn } from "node:child_process"
-import { closeSync, existsSync, openSync, readFileSync, readdirSync, statSync } from "node:fs"
+import {
+  accessSync,
+  closeSync,
+  constants,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readdirSync,
+  statSync,
+} from "node:fs"
 import { mkdir, unlink, writeFile } from "node:fs/promises"
 import { homedir, tmpdir } from "node:os"
 import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path"
@@ -342,6 +352,99 @@ export function loadConfig(): ComfyConfig {
     source,
     configError: error,
   }
+}
+
+/** Where the default output directory came from. */
+export type OutputSource = "project-local" | "project" | "env" | "default"
+
+export interface OutputConfig {
+  dir: string
+  source: OutputSource
+  /** Project file that supplied outputDir, if any. */
+  file?: string
+  /** Parse/validation problems; the next precedence level was used. */
+  error?: string
+}
+
+interface ProjectOutputConfig {
+  outputDir?: string
+}
+
+function readProjectConfig(path: string): { config?: ProjectOutputConfig; error?: string } {
+  if (!existsSync(path)) return {}
+  try {
+    const parsed = JSON.parse(readFileSync(path, "utf8")) as ProjectOutputConfig | null
+    if (!parsed || typeof parsed !== "object") {
+      return { error: `${path}: expected a JSON object` }
+    }
+    return { config: parsed }
+  } catch (error) {
+    return { error: `${path}: ${(error as Error).message}` }
+  }
+}
+
+function outputDirFrom(
+  file: string,
+  parsed: ProjectOutputConfig | undefined,
+): { dir?: string; error?: string } {
+  if (!parsed || parsed.outputDir === undefined) return {}
+  if (typeof parsed.outputDir !== "string" || !parsed.outputDir.trim()) {
+    return { error: `${file}: outputDir must be a non-empty string` }
+  }
+  return { dir: parsed.outputDir.trim() }
+}
+
+/**
+ * Resolve the default output directory. Precedence: project-local file >
+ * project file > COMFYUI_OUTPUT_DIR > <session>/art/comfy. Reads the files per
+ * call so edits apply without reloading the plugin. Never throws.
+ */
+export function resolveOutputConfig(
+  sessionDir: string,
+  env: NodeJS.ProcessEnv = process.env,
+): OutputConfig {
+  const sharedPath = join(sessionDir, ".opencode", "comfy.json")
+  const localPath = join(sessionDir, ".opencode", "comfy.local.json")
+  const shared = readProjectConfig(sharedPath)
+  const local = readProjectConfig(localPath)
+  const sharedDir = outputDirFrom(sharedPath, shared.config)
+  const localDir = outputDirFrom(localPath, local.config)
+  const errors = [shared.error, sharedDir.error, local.error, localDir.error].filter(
+    (entry): entry is string => Boolean(entry),
+  )
+
+  const finish = (value: string, source: OutputSource, file?: string): OutputConfig => {
+    const expanded = expandHome(value)
+    return {
+      dir: isAbsolute(expanded) ? expanded : resolve(sessionDir, expanded),
+      source,
+      ...(file ? { file } : {}),
+      ...(errors.length ? { error: errors.join("; ") } : {}),
+    }
+  }
+
+  if (localDir.dir) return finish(localDir.dir, "project-local", localPath)
+  if (sharedDir.dir) return finish(sharedDir.dir, "project", sharedPath)
+  if (env.COMFYUI_OUTPUT_DIR?.trim()) {
+    return finish(env.COMFYUI_OUTPUT_DIR.trim(), "env")
+  }
+
+  return {
+    dir: join(sessionDir, "art", "comfy"),
+    source: "default",
+    ...(errors.length ? { error: errors.join("; ") } : {}),
+  }
+}
+
+/** Create the output directory if needed and fail with a readable message. */
+export function ensureOutputDir(dir: string): string {
+  try {
+    mkdirSync(dir, { recursive: true })
+    accessSync(dir, constants.W_OK)
+  } catch (error) {
+    throw new Error(`Output directory ${dir} is not usable: ${(error as Error).message}`)
+  }
+  return dir
 }
 
 /** Image models this bridge knows how to build graphs for. */
@@ -1264,7 +1367,7 @@ async function writeRenderFiles(target: string, bytes: Buffer, meta: RenderMetad
 
 function resolveSeedFrom(sessionDir: string, spec: string): { seed: number; file: string } {
   if (spec === "last") {
-    const dir = join(sessionDir, "art", "comfy")
+    const dir = resolveOutputConfig(sessionDir).dir
     const [latest] = listRenders(dir, 1)
     if (!latest || latest.seed === undefined) {
       throw new Error(`No render with a recoverable seed in ${dir}. Pass seed explicitly.`)
@@ -1285,7 +1388,7 @@ function resolveSeedFrom(sessionDir: string, spec: string): { seed: number; file
 export function resolveReplaySource(sessionDir: string, spec: string): RenderInfo {
   let source: string | undefined
   if (spec === "last") {
-    const dir = join(sessionDir, "art", "comfy")
+    const dir = resolveOutputConfig(sessionDir).dir
     const [latest] = listRenders(dir, 1)
     if (!latest) throw new Error(`No renders in ${dir} to replay.`)
     source = latest.path
@@ -1457,7 +1560,7 @@ export function pickUpscaler(cfg: ComfyConfig, requested: string | undefined, fa
 export function resolveImageSource(sessionDir: string, spec: string, what = "image"): string {
   let path: string
   if (spec === "last") {
-    const dir = join(sessionDir, "art", "comfy")
+    const dir = resolveOutputConfig(sessionDir).dir
     const [latest] = listRenders(dir, 1)
     if (!latest) throw new Error(`No renders in ${dir} to ${what}.`)
     path = latest.path
@@ -1774,6 +1877,9 @@ export async function edit(
   const grow = Math.max(0, Math.round(input.maskGrow ?? 0))
   const feather = Math.max(0, Math.round(input.maskFeather ?? (input.maskBox ? 12 : 0)))
 
+  const outputConfig = resolveOutputConfig(sessionDir)
+  if (!input.path) ensureOutputDir(outputConfig.dir)
+
   await ensureServer(cfg, input.autoStart, onProgress)
   const sourceUpload = await uploadImage(cfg, sourcePath)
   const maskUpload = maskPath ? await uploadImage(cfg, maskPath) : undefined
@@ -1815,7 +1921,7 @@ export async function edit(
       ? isAbsolute(input.path)
         ? input.path
         : resolve(sessionDir, input.path)
-      : join(sessionDir, "art", "comfy", `${Date.now()}-${seed}-edit${ext}`)
+      : join(outputConfig.dir, `${Date.now()}-${seed}-edit${ext}`)
     const finalPath = extname(target) ? target : `${target}${ext}`
     await mkdir(join(finalPath, ".."), { recursive: true })
 
@@ -2044,6 +2150,14 @@ export async function generate(
     seed = Math.floor(Math.random() * 2 ** 32)
   }
 
+  const outputConfig = resolveOutputConfig(sessionDir)
+  const requestedPath = input.path
+    ? isAbsolute(input.path)
+      ? input.path
+      : resolve(sessionDir, input.path)
+    : undefined
+  if (!requestedPath) ensureOutputDir(outputConfig.dir)
+
   await ensureServer(cfg, input.autoStart, onProgress)
 
   const graph = buildGraph(
@@ -2062,12 +2176,7 @@ export async function generate(
   const total = images.length
   const ext = extname(images[0].filename) || ".png"
   const stamp = Date.now()
-  const requestedPath = input.path
-    ? isAbsolute(input.path)
-      ? input.path
-      : resolve(sessionDir, input.path)
-    : undefined
-  const defaultDir = join(sessionDir, "art", "comfy")
+  const defaultDir = outputConfig.dir
 
   const results: GenerateResult[] = []
   for (let index = 0; index < total; index++) {
@@ -2134,7 +2243,8 @@ async function removeComfyDuplicate(cfg: ComfyConfig, image: SavedImage): Promis
 }
 
 export function describeConfig(cfg: ComfyConfig, sessionDir?: string) {
-  const outputDir = join(sessionDir ?? process.cwd(), "art", "comfy")
+  const output = resolveOutputConfig(sessionDir ?? process.cwd())
+  const outputDir = output.dir
   let renderCount = 0
   try {
     renderCount = readdirSync(outputDir).filter((name) => /\.png$/i.test(name)).length
@@ -2152,6 +2262,11 @@ export function describeConfig(cfg: ComfyConfig, sessionDir?: string) {
     ...(cfg.configError ? { configError: cfg.configError } : {}),
     baseUrl: cfg.baseUrl,
     outputDir,
+    outputSource: output.source,
+    outputConfigured: output.source !== "default",
+    outputDirExists: existsSync(outputDir),
+    ...(output.file ? { outputConfigFile: output.file } : {}),
+    ...(output.error ? { outputError: output.error } : {}),
     renderCount,
     models: Object.entries(MODELS).map(([id, spec]) => ({
       id,

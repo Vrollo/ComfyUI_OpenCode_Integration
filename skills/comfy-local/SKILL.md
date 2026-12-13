@@ -76,17 +76,20 @@ labelled `EDIT …` and rejected by `replay_from` — edit the source again inst
 
 ## Where images go
 
-- Default: `<session working directory>/art/comfy/<epoch-ms>-<seed>.png`.
+- Default: the **resolved output directory**, then
+  `<epoch-ms>-<seed>.png`. Precedence: `.opencode/comfy.local.json` >
+  `.opencode/comfy.json` (`{ "outputDir": "assets/hero" }`) >
+  `COMFYUI_OUTPUT_DIR` > `<session>/art/comfy/`. Read per call, relative to the
+  project root; the directory is created if missing.
 - Each render carries its prompt/seed/settings inside the PNG (`comfy_local`
   iTXt chunk) and in a `<file>.png.json` sidecar. `comfy_list` and `seed_from`
   read them, with fallbacks for renders made before the metadata feature.
 - Relative `path` resolves against the session working directory; absolute
   `path` wins.
 - `comfy_upscale` defaults to `<source>-<factor>x.png` next to the source.
-- Remind the user to add `art/comfy/` to a project's `.gitignore`; this repo
-  already has it.
-- ComfyUI also keeps its own copy in `ComfyUI/output/opencode_*.png`. That
-  folder accumulates; it is safe to clean.
+- Remind the user to gitignore the output directory; this repo ignores `art/`.
+- ComfyUI's own `output/opencode_*` copy is deleted after saving unless
+  `keepComfyOutput`/`COMFYUI_KEEP_OUTPUT` is set; old files are safe to prune.
 
 ## Behaviour
 
