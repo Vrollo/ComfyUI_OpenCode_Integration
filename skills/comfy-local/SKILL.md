@@ -256,10 +256,11 @@ Read it when the user asks about enhancements, per-project output directories,
 licences, or which models to add next. Top planned items: FLUX/Z-Image LoRA
 loading, an SDXL IP-Adapter/PhotoMaker identity path, ControlNet on edits/masks,
 prompt enhancement, tiled 4K upscale, and a face/detail pass (small-subject
-faces lose their eyes at the 2048 cap; needs the inpaint checkpoint).
-Implemented: project output directories, reference conditioning with multi-view
-sheets, style packs, ControlNet generate, the FLUX.2 Klein 4B fast-draft tier
-(Apache-2.0, 4 steps, ~3–5 s) with FLUX3 kept for finals.
+faces lose their eyes at the 2048 cap; needs the inpaint checkpoint). A separate
+vector/SVG generation tool is under investigation for editable, text-accurate
+layouts. Implemented: project output directories, reference conditioning with
+multi-view sheets, style packs, ControlNet generate, the FLUX.2 Klein 4B
+fast-draft tier (Apache-2.0, 4 steps, ~3–5 s) with FLUX3 kept for finals.
 
 ## Source
 

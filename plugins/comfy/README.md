@@ -437,6 +437,17 @@ There is no permissively licensed blueprint/technical LoRA installed; the
 style-pack mechanism is ready if you add one. ControlNet covers the structural
 part better than a LoRA can.
 
+Candidates to evaluate (**SDXL only**, matching our LoRA branch):
+
+- **Blueprintify SD XL 1.0** — <https://civitai.com/models/150986> (~870 MB)
+- **Technical Blueprint — Art Style (SDXL LoRA)** — <https://civitai.com/models/2870213> (~327 MB)
+- **Schematics (SDXL)** — <https://civitai.com/models/140979> (~870 MB)
+
+Civitai does not expose a clear commercial-use flag on these listings; check the
+model page/permissions before shipping. The FLUX.1 D blueprint LoRAs are not
+compatible with our FLUX2/3 branch (and FLUX.1 dev is non-commercial); SD1.5 and
+Pony LoRAs do not match the SDXL base.
+
 ## Styles and aspect presets
 
 ### Style presets
@@ -1040,6 +1051,7 @@ not necessarily lower value — they are newer asks.
 | 30 | **Face/detail pass** | A full-body frame at the 2048 long-side cap leaves the face around 80 px, and the sampler renders eyes at that scale unreliably: a 2026-12-13 beach test produced a clean face at 3/4 crop (`1797168083134`, 1408×2048) but visibly wrong eyes in the head-to-toe frame (`1797168868811`, 1152×2016, subject ~700 px tall). Same run also showed why a mask alone is not enough: a full-face mask at `strength` 0.55 destroyed the face (`1797158645016`), while 0.15–0.30 on a tight eye mask held it. Design: detect the face (or take a user mask), crop the region, upscale it so the face lands at several hundred px, repaint at low strength, composite back. Availability is gated on #1's inpaint checkpoint; region-local detections need a face/eye detector dependency. | M |
 | 31 | **Multi-shot consistency** | *Done.* `comfy_reference({ views: [...] })` emits one image per label with the same seed/references; paths get a `-<label>` suffix and metadata records `frameSet`/`frameLabel`, shown in `comfy_list`. FLUX2: three 512² views in 8 s. Concept consistency, not measured orthographic projection. | S–M |
 | 32 | **Pixel-art post-process** (`comfy_pixelate`) | *Done.* Box-downscale to a logical grid (16–512), optional palette (0–256; 256 max), nearest-neighbour upscale. Runs locally with PIL, no model/server. Guards `comfy_upscale` against smoothing pixel art. | S |
+| 33 | **Vector/SVG generation tool** | *Future investigation.* A separate tool, not a diffusion model: agent-written SVG/TikZ/Mermaid/Draw.io or StarVector/OmniSVG, producing editable, text-accurate layouts. Scope the preview/export workflow and decide whether it belongs in this plugin or a companion skill/tool. | M–L |
 
 Quick wins left are 5, 9 and 17 — all contained in `core.ts` or a small
 companion module.
