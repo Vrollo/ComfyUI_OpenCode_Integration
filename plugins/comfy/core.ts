@@ -1,0 +1,681 @@
+/**
+ * ComfyUI bridge used by the comfy_generate OpenCode tool.
+ *
+ * Talks to a locally running ComfyUI over its HTTP API, builds a workflow graph
+ * for the selected model family, waits for the prompt to finish, then downloads
+ * the result to disk. Can optionally start ComfyUI on demand.
+ *
+ * Deliberately free of any @opencode/plugin import so it can be tested with
+ * plain Node: node --experimental-strip-types test.ts
+ */
+import { execFileSync, spawn } from "node:child_process"
+import { closeSync, existsSync, openSync, readFileSync, readdirSync } from "node:fs"
+import { mkdir, writeFile } from "node:fs/promises"
+import { homedir, tmpdir } from "node:os"
+import { extname, isAbsolute, join, resolve } from "node:path"
+
+/** Where the ComfyUI checkout path came from. */
+export type ConfigSource = "env" | "config" | "auto"
+
+export interface ComfyConfig {
+  /** ComfyUI checkout (contains main.py). */
+  home: string
+  /** Python interpreter that can import torch (usually the venv). */
+  python: string
+  /** Base URL of the ComfyUI server. */
+  baseUrl: string
+  /** Where the launcher log is written when auto-starting. */
+  logFile: string
+  /** How long to wait for the server to come up. */
+  startTimeoutMs: number
+  /** How long to wait for one generation. */
+  generationTimeoutMs: number
+  /** Where `home` came from. */
+  source: ConfigSource
+  /** Set when the optional comfy.json exists but could not be read. */
+  configError?: string
+}
+
+export interface GenerateInput {
+  prompt: string
+  negativePrompt?: string
+  model?: string
+  width?: number
+  height?: number
+  steps?: number
+  seed?: number
+  /** Output path; absolute, or relative to `sessionDir`. */
+  path?: string
+  autoStart?: boolean
+}
+
+export interface GenerateResult {
+  path: string
+  model: string
+  promptId: string
+  seed: number
+  width: number
+  height: number
+  steps: number
+  durationMs: number
+}
+
+export type Progress = (status: string) => Promise<void> | void
+
+const DEFAULTS = {
+  baseUrl: "http://127.0.0.1:8188",
+  logFile: join(tmpdir(), "opencode-comfyui.log"),
+}
+
+/** Common checkout locations, used when neither the environment nor comfy.json says. */
+const CANDIDATE_HOMES = [
+  join(homedir(), "AI_Workspace", "ComfyUI_project", "ComfyUI"),
+  join(homedir(), "ComfyUI"),
+  join(homedir(), "comfyui"),
+  join(homedir(), "Projects", "ComfyUI"),
+  join(homedir(), "src", "ComfyUI"),
+  "/opt/ComfyUI",
+]
+
+/** Optional ~/.config/opencode/comfy.json. Environment variables still win. */
+interface UserConfig {
+  home?: string
+  python?: string
+  url?: string
+  baseUrl?: string
+  log?: string
+  startTimeoutMs?: number
+  generationTimeoutMs?: number
+}
+
+export function opencodeConfigDir(): string {
+  const explicit = process.env.OPENCODE_CONFIG_DIR
+  if (explicit) return expandHome(explicit)
+  return join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "opencode")
+}
+
+export function configFilePath(): string {
+  return join(opencodeConfigDir(), "comfy.json")
+}
+
+function expandHome(value: string): string {
+  if (value === "~") return homedir()
+  if (value.startsWith("~/")) return join(homedir(), value.slice(2))
+  return value
+}
+
+function readUserConfig(): { config: UserConfig; error?: string } {
+  const path = configFilePath()
+  if (!existsSync(path)) return { config: {} }
+  try {
+    const parsed = JSON.parse(readFileSync(path, "utf8")) as UserConfig | null
+    return { config: parsed ?? {} }
+  } catch (error) {
+    return { config: {}, error: `${path}: ${(error as Error).message}` }
+  }
+}
+
+function detectHome(): string {
+  const found = CANDIDATE_HOMES.find((candidate) => existsSync(join(candidate, "main.py")))
+  return found ?? CANDIDATE_HOMES[0]
+}
+
+function detectPython(home: string): string {
+  const candidates = [
+    join(home, "..", "venv", "bin", "python"),
+    join(home, "venv", "bin", "python"),
+    join(home, ".venv", "bin", "python"),
+  ]
+  return candidates.find((candidate) => existsSync(candidate)) ?? candidates[0]
+}
+
+/**
+ * Resolve configuration. Precedence: environment > comfy.json > auto-detection.
+ * Never throws: a missing checkout is reported by comfy_status / comfy_generate.
+ */
+export function loadConfig(): ComfyConfig {
+  const env = process.env
+  const { config, error } = readUserConfig()
+
+  let home: string
+  let source: ConfigSource
+  if (env.COMFYUI_HOME) {
+    home = expandHome(env.COMFYUI_HOME)
+    source = "env"
+  } else if (config.home) {
+    home = expandHome(config.home)
+    source = "config"
+  } else {
+    home = detectHome()
+    source = "auto"
+  }
+
+  const python = env.COMFYUI_PYTHON
+    ? expandHome(env.COMFYUI_PYTHON)
+    : config.python
+      ? expandHome(config.python)
+      : detectPython(home)
+
+  return {
+    home,
+    python,
+    baseUrl: (env.COMFYUI_URL || config.url || config.baseUrl || DEFAULTS.baseUrl).replace(/\/+$/, ""),
+    logFile: env.COMFYUI_LOG || config.log || DEFAULTS.logFile,
+    startTimeoutMs: Number(env.COMFYUI_START_TIMEOUT_MS || config.startTimeoutMs || 180_000),
+    generationTimeoutMs: Number(
+      env.COMFYUI_GENERATION_TIMEOUT_MS || config.generationTimeoutMs || 900_000,
+    ),
+    source,
+    configError: error,
+  }
+}
+
+/** Image models this bridge knows how to build graphs for. */
+interface ModelSpec {
+  label: string
+  unet: string
+  unetDir: string
+  unetPattern: RegExp
+  clip: string
+  clipDir: string
+  clipPattern: RegExp
+  clipType: string
+  vae: string
+  vaeDir: string
+  vaePattern: RegExp
+  steps: number
+  cfg: number
+  sampler: string
+  scheduler: string
+  shift?: number
+  snap: number
+  maxSide: number
+}
+
+const MODELS: Record<string, ModelSpec> = {
+  "z-image-turbo": {
+    label: "Z-Image Turbo",
+    unet: "z_image_turbo_bf16.safetensors",
+    unetDir: "diffusion_models",
+    unetPattern: /^z[_ -]?image.*\.safetensors$/i,
+    clip: "qwen_3_4b.safetensors",
+    clipDir: "text_encoders",
+    clipPattern: /^qwen_?3[_ -]?4b.*\.safetensors$/i,
+    clipType: "lumina2",
+    vae: "ae.safetensors",
+    vaeDir: "vae",
+    vaePattern: /^(ae|flux.*vae)\.safetensors$/i,
+    steps: 8,
+    cfg: 1,
+    sampler: "res_multistep",
+    scheduler: "simple",
+    shift: 3,
+    snap: 16,
+    maxSide: 2048,
+  },
+  sdxl: {
+    label: "SDXL base 1.0",
+    unet: "sd_xl_base_1.0.safetensors",
+    unetDir: "checkpoints",
+    unetPattern: /^sd_xl.*\.safetensors$/i,
+    clip: "",
+    clipDir: "",
+    clipPattern: /$^/,
+    clipType: "",
+    vae: "",
+    vaeDir: "",
+    vaePattern: /$^/,
+    steps: 25,
+    cfg: 7,
+    sampler: "dpmpp_2m",
+    scheduler: "karras",
+    snap: 8,
+    maxSide: 1536,
+  },
+}
+
+function listModelFiles(cfg: ComfyConfig, dir: string, pattern: RegExp): string[] {
+  if (!dir) return []
+  try {
+    return readdirSync(join(cfg.home, "models", dir))
+      .filter((f) => pattern.test(f))
+      .sort()
+  } catch {
+    return []
+  }
+}
+
+/** Prefer the configured filename, otherwise the first matching file on disk. */
+function pickFile(cfg: ComfyConfig, dir: string, preferred: string, pattern: RegExp): string {
+  const matches = listModelFiles(cfg, dir, pattern)
+  if (preferred && matches.includes(preferred)) return preferred
+  if (matches.length > 0) return matches[0]
+  return preferred
+}
+
+type Graph = Record<string, { class_type: string; inputs: Record<string, unknown> }>
+
+function buildGraph(
+  cfg: ComfyConfig,
+  model: string,
+  input: Required<
+    Pick<GenerateInput, "prompt" | "negativePrompt" | "width" | "height" | "steps" | "seed">
+  >,
+): Graph {
+  const spec = MODELS[model]
+  if (!spec) throw new Error(`Unknown model "${model}". Available: ${Object.keys(MODELS).join(", ")}`)
+
+  if (model === "z-image-turbo") {
+    const unet = pickFile(cfg, spec.unetDir, process.env.COMFYUI_ZIMAGE_UNET || spec.unet, spec.unetPattern)
+    const clip = pickFile(cfg, spec.clipDir, process.env.COMFYUI_ZIMAGE_CLIP || spec.clip, spec.clipPattern)
+    const vae = pickFile(cfg, spec.vaeDir, process.env.COMFYUI_ZIMAGE_VAE || spec.vae, spec.vaePattern)
+    return {
+      "1": { class_type: "UNETLoader", inputs: { unet_name: unet, weight_dtype: "default" } },
+      "2": {
+        class_type: "CLIPLoader",
+        inputs: { clip_name: clip, type: spec.clipType, device: "default" },
+      },
+      "3": { class_type: "VAELoader", inputs: { vae_name: vae } },
+      "4": { class_type: "CLIPTextEncode", inputs: { clip: ["2", 0], text: input.prompt } },
+      "5": { class_type: "ConditioningZeroOut", inputs: { conditioning: ["4", 0] } },
+      "6": {
+        class_type: "EmptySD3LatentImage",
+        inputs: { width: input.width, height: input.height, batch_size: 1 },
+      },
+      "7": { class_type: "ModelSamplingAuraFlow", inputs: { model: ["1", 0], shift: spec.shift ?? 3 } },
+      "8": {
+        class_type: "KSampler",
+        inputs: {
+          model: ["7", 0],
+          positive: ["4", 0],
+          negative: ["5", 0],
+          latent_image: ["6", 0],
+          seed: input.seed,
+          steps: input.steps,
+          cfg: spec.cfg,
+          sampler_name: spec.sampler,
+          scheduler: spec.scheduler,
+          denoise: 1,
+        },
+      },
+      "9": { class_type: "VAEDecode", inputs: { samples: ["8", 0], vae: ["3", 0] } },
+      "10": { class_type: "SaveImage", inputs: { images: ["9", 0], filename_prefix: "opencode" } },
+    }
+  }
+
+  const ckpt = pickFile(cfg, spec.unetDir, process.env.COMFYUI_SDXL_CKPT || spec.unet, spec.unetPattern)
+  return {
+    "1": { class_type: "CheckpointLoaderSimple", inputs: { ckpt_name: ckpt } },
+    "2": { class_type: "CLIPTextEncode", inputs: { clip: ["1", 1], text: input.prompt } },
+    "3": { class_type: "CLIPTextEncode", inputs: { clip: ["1", 1], text: input.negativePrompt } },
+    "4": {
+      class_type: "EmptyLatentImage",
+      inputs: { width: input.width, height: input.height, batch_size: 1 },
+    },
+    "5": {
+      class_type: "KSampler",
+      inputs: {
+        model: ["1", 0],
+        positive: ["2", 0],
+        negative: ["3", 0],
+        latent_image: ["4", 0],
+        seed: input.seed,
+        steps: input.steps,
+        cfg: spec.cfg,
+        sampler_name: spec.sampler,
+        scheduler: spec.scheduler,
+        denoise: 1,
+      },
+    },
+    "6": { class_type: "VAEDecode", inputs: { samples: ["5", 0], vae: ["1", 2] } },
+    "7": { class_type: "SaveImage", inputs: { images: ["6", 0], filename_prefix: "opencode" } },
+  }
+}
+
+function snapSize(value: number, multiple: number, max: number): number {
+  const clamped = Math.min(Math.max(Math.round(value), 256), max)
+  return Math.max(multiple, Math.round(clamped / multiple) * multiple)
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((r) => setTimeout(r, ms))
+}
+
+async function getJson(url: string, ms = 5000): Promise<any> {
+  const ctrl = new AbortController()
+  const timer = setTimeout(() => ctrl.abort(), ms)
+  try {
+    const res = await fetch(url, { signal: ctrl.signal })
+    if (!res.ok) throw new Error(`${url} -> HTTP ${res.status}`)
+    return await res.json()
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+export async function isRunning(cfg: ComfyConfig, ms = 2500): Promise<boolean> {
+  try {
+    const stats = await getJson(`${cfg.baseUrl}/system_stats`, ms)
+    return Boolean(stats?.system)
+  } catch {
+    return false
+  }
+}
+
+async function startServer(cfg: ComfyConfig): Promise<void> {
+  if (!existsSync(join(cfg.home, "main.py"))) {
+    throw new Error(
+      `ComfyUI not found at ${cfg.home}. Set COMFYUI_HOME or add {"home": "/path/to/ComfyUI"} to ${configFilePath()}.`,
+    )
+  }
+  if (!existsSync(cfg.python)) {
+    throw new Error(
+      `Python interpreter not found at ${cfg.python}. Set COMFYUI_PYTHON or add {"python": "..."} to ${configFilePath()}.`,
+    )
+  }
+
+  const url = new URL(cfg.baseUrl)
+  const port = url.port || "8188"
+  const host = url.hostname
+
+  const fd = openSync(cfg.logFile, "a")
+  const child = spawn(
+    cfg.python,
+    [
+      join(cfg.home, "main.py"),
+      "--base-directory",
+      cfg.home,
+      "--listen",
+      host,
+      "--port",
+      port,
+      "--disable-auto-launch",
+    ],
+    {
+      cwd: cfg.home,
+      detached: true,
+      stdio: ["ignore", fd, fd],
+      env: { ...process.env, PYTHONUNBUFFERED: "1", HF_HUB_DISABLE_TELEMETRY: "1", DO_NOT_TRACK: "1" },
+    },
+  )
+  child.on("error", () => {})
+  closeSync(fd)
+  child.unref()
+
+  const deadline = Date.now() + cfg.startTimeoutMs
+  while (Date.now() < deadline) {
+    await sleep(1000)
+    if (await isRunning(cfg, 2000)) return
+  }
+  throw new Error(
+    `ComfyUI did not start within ${Math.round(cfg.startTimeoutMs / 1000)}s. See ${cfg.logFile}.`,
+  )
+}
+
+/** Find ComfyUI processes belonging to this checkout, or serving this port. */
+function findServerPids(cfg: ComfyConfig): number[] {
+  const main = join(cfg.home, "main.py")
+  const port = new URL(cfg.baseUrl).port || "8188"
+  const pids = new Set<number>()
+
+  const consider = (pid: number, command: string) => {
+    if (pid === process.pid) return
+    if (command.includes(main)) {
+      pids.add(pid)
+      return
+    }
+    if (/main\.py/.test(command) && (command.includes(`--port ${port}`) || command.includes(`--port=${port}`))) {
+      pids.add(pid)
+    }
+  }
+
+  try {
+    for (const entry of readdirSync("/proc")) {
+      if (!/^\d+$/.test(entry)) continue
+      try {
+        const command = readFileSync(`/proc/${entry}/cmdline`, "utf8").replace(/\0/g, " ").trim()
+        if (command) consider(Number(entry), command)
+      } catch {
+        // Process exited or is not readable; ignore it.
+      }
+    }
+    return [...pids]
+  } catch {
+    // No /proc (not Linux); fall back to ps below.
+  }
+
+  try {
+    const output = execFileSync("ps", ["-eo", "pid=,args="], { encoding: "utf8" })
+    for (const line of output.split("\n")) {
+      const match = line.trim().match(/^(\d+)\s+(.*)$/)
+      if (match) consider(Number(match[1]), match[2])
+    }
+  } catch {
+    // No ps either; the caller reports that no process was found.
+  }
+  return [...pids]
+}
+
+export interface StopResult {
+  wasRunning: boolean
+  stopped: boolean
+  pids: number[]
+  message: string
+}
+
+export async function stopServer(cfg: ComfyConfig, timeoutMs = 10_000): Promise<StopResult> {
+  const wasRunning = await isRunning(cfg)
+  const pids = findServerPids(cfg)
+
+  if (pids.length === 0) {
+    return {
+      wasRunning,
+      stopped: !wasRunning,
+      pids,
+      message: wasRunning
+        ? "ComfyUI responds but no matching process was found, so nothing was killed."
+        : "ComfyUI is not running.",
+    }
+  }
+
+  for (const pid of pids) {
+    try {
+      process.kill(pid, "SIGTERM")
+    } catch {
+      // Already gone.
+    }
+  }
+
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    await sleep(300)
+    if (!(await isRunning(cfg, 1000))) {
+      return { wasRunning, stopped: true, pids, message: "ComfyUI stopped." }
+    }
+  }
+
+  for (const pid of pids) {
+    try {
+      process.kill(pid, "SIGKILL")
+    } catch {
+      // Already gone.
+    }
+  }
+  await sleep(500)
+  const stillRunning = await isRunning(cfg, 1500)
+  return {
+    wasRunning,
+    stopped: !stillRunning,
+    pids,
+    message: stillRunning
+      ? "Sent SIGKILL but the ComfyUI API still responds."
+      : "ComfyUI ignored SIGTERM and was stopped with SIGKILL.",
+  }
+}
+
+function executionError(entry: any): string | undefined {
+  const status = entry?.status
+  if (!status || status.status_str !== "error") return undefined
+  for (const message of status.messages ?? []) {
+    const [type, data] = message
+    if (type === "execution_error") {
+      const parts = [data?.exception_type, data?.exception_message].filter(Boolean)
+      if (parts.length) return parts.join(": ")
+    }
+  }
+  return "ComfyUI reported an execution error."
+}
+
+interface SavedImage {
+  filename: string
+  subfolder: string
+  type: string
+}
+
+function firstImage(entry: any): SavedImage | undefined {
+  for (const output of Object.values(entry?.outputs ?? {}) as any[]) {
+    const images = output?.images
+    if (Array.isArray(images) && images.length > 0) return images[0]
+  }
+  return undefined
+}
+
+export async function generate(
+  cfg: ComfyConfig,
+  sessionDir: string,
+  input: GenerateInput,
+  onProgress?: Progress,
+): Promise<GenerateResult> {
+  const model = input.model ?? "z-image-turbo"
+  const spec = MODELS[model]
+  if (!spec) throw new Error(`Unknown model "${model}". Available: ${Object.keys(MODELS).join(", ")}`)
+  if (!input.prompt?.trim()) throw new Error("A non-empty prompt is required.")
+
+  const started = Date.now()
+  const width = snapSize(input.width ?? 1024, spec.snap, spec.maxSide)
+  const height = snapSize(input.height ?? 1024, spec.snap, spec.maxSide)
+  const steps = Math.min(Math.max(Math.round(input.steps ?? spec.steps), 1), 60)
+  const seed = Number.isFinite(input.seed)
+    ? Math.trunc(input.seed as number)
+    : Math.floor(Math.random() * 2 ** 32)
+  const deadline = started + cfg.generationTimeoutMs
+
+  await onProgress?.(`Checking ComfyUI at ${cfg.baseUrl}`)
+  if (!(await isRunning(cfg))) {
+    if (input.autoStart === false) {
+      throw new Error(
+        `ComfyUI is not running at ${cfg.baseUrl} and auto_start is disabled. Start it with: ${cfg.python} ${join(cfg.home, "main.py")}`,
+      )
+    }
+    await onProgress?.("Starting ComfyUI (first load can take a minute)")
+    await startServer(cfg)
+  }
+
+  const graph = buildGraph(cfg, model, {
+    prompt: input.prompt,
+    negativePrompt: input.negativePrompt ?? "",
+    width,
+    height,
+    steps,
+    seed,
+  })
+
+  await onProgress?.(`Queued ${spec.label}: ${width}x${height}, ${steps} steps`)
+  const clientId = `opencode-${Date.now()}-${Math.floor(Math.random() * 1e6)}`
+  const submit = await fetch(`${cfg.baseUrl}/prompt`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ prompt: graph, client_id: clientId }),
+  })
+  const submitted = await submit.json().catch(() => ({}))
+  if (!submit.ok || !submitted?.prompt_id) {
+    const detail = submitted?.error?.message || submitted?.node_errors || submitted
+    throw new Error(`ComfyUI rejected the workflow: ${JSON.stringify(detail).slice(0, 800)}`)
+  }
+  const promptId: string = submitted.prompt_id
+
+  let entry: any
+  let lastStatus = ""
+  while (Date.now() < deadline) {
+    await sleep(700)
+    try {
+      const history = await getJson(`${cfg.baseUrl}/history/${promptId}`, 5000)
+      entry = history?.[promptId]
+      if (entry) break
+      const queue = await getJson(`${cfg.baseUrl}/queue`, 5000)
+      const running = [...(queue?.queue_running ?? []), ...(queue?.queue_pending ?? [])].some(
+        (job: any[]) => job?.[1] === promptId,
+      )
+      const status = running ? "Rendering" : "Waiting for a free slot"
+      if (status !== lastStatus) {
+        lastStatus = status
+        await onProgress?.(status)
+      }
+    } catch {
+      // Server briefly unavailable mid-run; keep polling until the deadline.
+    }
+  }
+
+  if (!entry) {
+    throw new Error(
+      `Timed out after ${Math.round((Date.now() - started) / 1000)}s waiting for ComfyUI.`,
+    )
+  }
+  const failure = executionError(entry)
+  if (failure) throw new Error(`ComfyUI failed: ${failure}`)
+
+  const image = firstImage(entry)
+  if (!image) throw new Error("ComfyUI finished but returned no image.")
+
+  const query = new URLSearchParams({
+    filename: image.filename,
+    subfolder: image.subfolder ?? "",
+    type: image.type ?? "output",
+  })
+  const fileRes = await fetch(`${cfg.baseUrl}/view?${query.toString()}`)
+  if (!fileRes.ok) throw new Error(`Could not download image: HTTP ${fileRes.status}`)
+  const bytes = Buffer.from(await fileRes.arrayBuffer())
+
+  const ext = extname(image.filename) || ".png"
+  const target = input.path
+    ? isAbsolute(input.path)
+      ? input.path
+      : resolve(sessionDir, input.path)
+    : join(sessionDir, "art", "comfy", `${Date.now()}-${seed}${ext}`)
+  const finalPath = extname(target) ? target : `${target}${ext}`
+  await mkdir(join(finalPath, ".."), { recursive: true })
+  await writeFile(finalPath, bytes)
+
+  return {
+    path: finalPath,
+    model: spec.label,
+    promptId,
+    seed,
+    width,
+    height,
+    steps,
+    durationMs: Date.now() - started,
+  }
+}
+
+export function describeConfig(cfg: ComfyConfig, sessionDir?: string) {
+  return {
+    home: cfg.home,
+    homeExists: existsSync(join(cfg.home, "main.py")),
+    python: cfg.python,
+    pythonExists: existsSync(cfg.python),
+    configSource: cfg.source,
+    configFile: configFilePath(),
+    ...(cfg.configError ? { configError: cfg.configError } : {}),
+    baseUrl: cfg.baseUrl,
+    outputDir: join(sessionDir ?? process.cwd(), "art", "comfy"),
+    models: Object.entries(MODELS).map(([id, spec]) => ({
+      id,
+      label: spec.label,
+      files: listModelFiles(cfg, spec.unetDir, spec.unetPattern),
+      defaults: { steps: spec.steps, sampler: spec.sampler, scheduler: spec.scheduler },
+    })),
+  }
+}
+
+export { MODELS }

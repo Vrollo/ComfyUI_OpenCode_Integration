@@ -1,0 +1,97 @@
+---
+name: ComfyUI Local Images
+description: Generate images locally on this machine's GPU with ComfyUI via the comfy_generate tool, pick models and sizes, locate saved art, and review the plugin roadmap and recommended next models.
+---
+
+# ComfyUI Local Images
+
+Local, free, offline image generation through the `comfy-local` OpenCode plugin.
+
+## When to use
+
+Prefer `comfy_generate` when the user wants image drafts, variations, private
+renders, or anything where per-image cost matters. Use the hosted
+`generate_image` only when its quality is explicitly required or the user asks
+for it. Local models are roughly a tier below the best hosted ones but cost
+nothing after setup.
+
+## Tools
+
+| Tool | Purpose |
+| --- | --- |
+| `comfy_generate` | Text-to-image; returns the saved PNG path. |
+| `comfy_status` | Server state, installed models, resolved output dir. |
+| `comfy_stop_server` | Stop ComfyUI to free VRAM; the next render restarts it. |
+
+Typical call:
+
+```js
+await tools.comfy_generate({
+  prompt: "A brass diving helmet on wet sand, overcast light, 50mm photo",
+  width: 1024,
+  height: 1024,
+})
+```
+
+Options: `negative_prompt` (SDXL only), `model` (`z-image-turbo` default or
+`sdxl`), `width`/`height` (256–2048, snapped to 16), `steps` (1–60), `seed`,
+`path`, `auto_start`.
+
+## Where images go
+
+- Default: `<session working directory>/art/comfy/<epoch-ms>-<seed>.png`.
+- Relative `path` resolves against the session working directory; absolute
+  `path` wins.
+- Remind the user to add `art/comfy/` to a project's `.gitignore`; this repo
+  already has it.
+- ComfyUI also keeps its own copy in `ComfyUI/output/opencode_*.png`. That
+  folder accumulates; it is safe to clean.
+
+## Behaviour
+
+- ComfyUI is started on demand (`--disable-auto-launch`), logging to
+  `/tmp/opencode-comfyui.log`, and is normally left stopped afterwards.
+  `comfy_stop_server` releases VRAM immediately, e.g. when the user is done
+  experimenting or needs the GPU for something else.
+- The first render after a reboot pays a 15–30 s model load; warm renders are
+  ~15 s at 1024² (Z-Image) and faster at 768².
+- Progress is coarse: Checking / Queued / Rendering / Waiting, not per-step.
+- Configuration resolves in this order: `COMFYUI_*` environment variables, then
+  `~/.config/opencode/comfy.json`, then auto-detected checkout under `$HOME`.
+  `comfy_status` reports which source won.
+
+## Models
+
+| ID | Notes |
+| --- | --- |
+| `z-image-turbo` (default) | 6B, 8 steps, Apache-2.0, fast, ignores negative prompts. |
+| `sdxl` | 25 steps, CFG 7, supports negative prompts; only base checkpoint installed. |
+
+Wired but not yet enabled: FLUX 3 Klein and MiniMax H3 (files on disk, no graph).
+
+## Reference
+
+The plugin README is the source of truth for details, the full roadmap, and
+model recommendations:
+
+```
+~/.config/opencode/plugins/comfy/README.md
+```
+
+Read it when the user asks about enhancements, per-project output directories,
+licences, or which models to add next. Top planned items: image-to-image/edit
+tool, FLUX 3 Klein graph, batch renders, LoRA/sampler overrides, upscaling, and
+a per-project output directory (`.opencode/comfy.json`).
+
+## Source
+
+Plugin code:
+
+```
+~/.config/opencode/plugins/comfy/index.ts   tool definitions
+~/.config/opencode/plugins/comfy/core.ts    HTTP client, graphs, server lifecycle, config
+~/.config/opencode/skills/comfy-local/      this skill
+```
+
+Repository: https://github.com/Vrollo/ComfyUI_OpenCode_Integration
+(`./install.sh` copies or `--link` symlinks both trees into `~/.config/opencode`).

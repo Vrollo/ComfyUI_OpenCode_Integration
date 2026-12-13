@@ -1,1 +1,114 @@
 # ComfyUI_OpenCode_Integration
+
+Local image generation for [OpenCode](https://opencode.ai): a plugin that turns a
+local [ComfyUI](https://github.com/comfyanonymous/ComfyUI) install into the
+`comfy_generate` tool, plus a skill that tells every agent the tool exists.
+
+Free, offline, GPU-only, no uploads, no per-image cost.
+
+## Layout
+
+```
+plugins/comfy/            the plugin (installed to ~/.config/opencode/plugins/comfy)
+├── index.ts              tool definitions: comfy_generate, comfy_status, comfy_stop_server
+├── core.ts               ComfyUI HTTP client, workflow graphs, server lifecycle, config
+└── README.md             reference: verified timings, options, limitations, roadmap
+skills/comfy-local/
+└── SKILL.md              discoverability for agents (installed under ~/.config/opencode/skills)
+install.sh                copies or symlinks both trees into the OpenCode config dir
+comfy.json.example        optional config file (comfy.json)
+```
+
+## Requirements
+
+- ComfyUI checked out somewhere, with its Python venv (torch, ideally with ROCm or CUDA).
+- At least one supported model on disk — see [Installed models](plugins/comfy/README.md#installed-models):
+  - `z-image-turbo` (default): `models/diffusion_models/z_image_turbo_bf16`, `models/text_encoders/qwen_3_4b`, `models/vae/ae`
+  - `sdxl`: `models/checkpoints/sd_xl_base_1.0`
+- OpenCode with a config dir at `~/.config/opencode` (or `OPENCODE_CONFIG_DIR`).
+
+Verified on ComfyUI 0.46.0, Python 3.14, torch 2.13.0+rocm7.1, ROCm 7.1,
+Radeon RX 7900 XTX (24 GB).
+
+## Install
+
+```sh
+git clone https://github.com/Vrollo/ComfyUI_OpenCode_Integration.git
+cd ComfyUI_OpenCode_Integration
+./install.sh          # copy into ~/.config/opencode
+./install.sh --link   # or symlink, so edits in the repo take effect immediately
+```
+
+`install.sh` moves any existing plugin/skill directory aside as
+`<name>.bak.<timestamp>` instead of deleting it.
+
+Restart the service once after installing a new plugin directory:
+
+```sh
+opencode service restart
+```
+
+Subsequent edits inside an already-loaded plugin directory are picked up
+automatically.
+
+## Configure
+
+The plugin looks for the ComfyUI checkout in this order:
+
+| Precedence | Source | Example |
+| --- | --- | --- |
+| 1 | Environment | `COMFYUI_HOME=/srv/ComfyUI` |
+| 2 | `~/.config/opencode/comfy.json` | `{ "home": "/srv/ComfyUI" }` |
+| 3 | Auto-detect | `~/AI_Workspace/ComfyUI_project/ComfyUI`, `~/ComfyUI`, `~/comfyui`, `~/Projects/ComfyUI`, `~/src/ComfyUI`, `/opt/ComfyUI` |
+
+Copy `comfy.json.example` to `~/.config/opencode/comfy.json` only if
+auto-detection fails. Supported keys:
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `home` | auto-detected | ComfyUI checkout containing `main.py`. |
+| `python` | nearest `venv/bin/python` | Interpreter that can import torch. |
+| `url` | `http://127.0.0.1:8188` | ComfyUI server base URL. |
+| `log` | `/tmp/opencode-comfyui.log` | Log for plugin-started servers. |
+| `startTimeoutMs` | `180000` | Boot timeout. |
+| `generationTimeoutMs` | `900000` | Per-image timeout. |
+
+Environment variables of the same name win over the file:
+`COMFYUI_HOME`, `COMFYUI_PYTHON`, `COMFYUI_URL`, `COMFYUI_LOG`,
+`COMFYUI_START_TIMEOUT_MS`, `COMFYUI_GENERATION_TIMEOUT_MS`.
+
+`comfy_status` reports which source was used, whether the paths exist, and any
+parse error in `comfy.json`.
+
+## Usage
+
+```js
+await tools.comfy_generate({
+  prompt: "A brass diving helmet on wet sand, overcast light, 50mm photo",
+  width: 1024,
+  height: 1024,
+})
+
+await tools.comfy_stop_server() // free the GPU when done
+```
+
+Images default to `<session working directory>/art/comfy/<epoch-ms>-<seed>.png`;
+pass `path` to override. Add `art/comfy/` to a project's `.gitignore` unless you
+want renders tracked. ComfyUI also keeps its own copy under its `output/` folder.
+
+The plugin starts ComfyUI on demand and is happy to leave it stopped between
+renders; `comfy_generate` restarts it when needed.
+
+## Docs
+
+- [plugins/comfy/README.md](plugins/comfy/README.md) — options, verified timings,
+  behaviour notes, limitations, roadmap, recommended next models.
+- [skills/comfy-local/SKILL.md](skills/comfy-local/SKILL.md) — the agent-facing summary.
+
+## Uninstall
+
+```sh
+rm -rf ~/.config/opencode/plugins/comfy ~/.config/opencode/skills/comfy-local
+```
+
+Backups left by `install.sh` (`*.bak.<timestamp>`) can be removed too.

@@ -1,0 +1,8 @@
+{
+  "home": "/home/you/AI_Workspace/ComfyUI_project/ComfyUI",
+  "python": "/home/you/AI_Workspace/ComfyUI_project/venv/bin/python",
+  "url": "http://127.0.0.1:8188",
+  "log": "/tmp/opencode-comfyui.log",
+  "startTimeoutMs": 180000,
+  "generationTimeoutMs": 900000
+}
