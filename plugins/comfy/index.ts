@@ -311,7 +311,7 @@ export default Plugin.define({
             mask: {
               type: "string",
               description:
-                "White-on-black PNG mask, same size as the source; white areas are re-drawn. Relative to the session directory.",
+                "White-on-black PNG mask, same size as the source; white areas are re-drawn. Relative to the session directory. Omit to auto-detect <source>_mask.png next to the source or in art/masks/; pass \"none\" to ignore such a mask, or \"auto\" to require one.",
             },
             mask_box: {
               type: "object",
@@ -413,7 +413,13 @@ export default Plugin.define({
             `Seed: ${result.seed}${seedNote} | Steps: ${result.steps} | Prompt id: ${result.promptId}`,
           ]
           if (result.style) lines.push(`Style: ${result.style}`)
-          lines.push(`Mask: ${result.masked ? "yes" : "none"} | From: ${result.from}`)
+          const maskNote =
+            result.mask?.kind === "file"
+              ? `${result.mask.auto ? "auto " : ""}${result.mask.path}`
+              : result.mask?.kind === "box"
+                ? `box ${result.mask.width}x${result.mask.height} at ${result.mask.x},${result.mask.y}`
+                : "none"
+          lines.push(`Mask: ${maskNote} | From: ${result.from}`)
           lines.push(`Saved to: ${result.path}`)
           return { content: lines.join("\n") }
         },

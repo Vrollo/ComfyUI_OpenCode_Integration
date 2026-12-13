@@ -12,6 +12,7 @@ import {
   applyStyle,
   buildEditGraph,
   clampMaskBox,
+  findConventionalMask,
   fitSize,
   injectPngText,
   listRenders,
@@ -514,5 +515,28 @@ test("listRenders ignores masks and other PNGs that are not renders", () => {
     assert.equal(renders[0]?.seed, 99)
   } finally {
     rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("findConventionalMask prefers a sibling, then art/masks", () => {
+  const session = mkdtempSync(join(tmpdir(), "comfy-mask-name-"))
+  try {
+    const sourceDir = join(session, "art", "comfy")
+    mkdirSync(sourceDir, { recursive: true })
+    const source = join(sourceDir, "base-b.png")
+    writeFileSync(source, minimalPng())
+    assert.equal(findConventionalMask(session, source), undefined)
+
+    const sharedDir = join(session, "art", "masks")
+    mkdirSync(sharedDir, { recursive: true })
+    const shared = join(sharedDir, "base-b_mask.png")
+    writeFileSync(shared, minimalPng())
+    assert.equal(findConventionalMask(session, source), shared)
+
+    const sibling = join(sourceDir, "base-b_mask.png")
+    writeFileSync(sibling, minimalPng())
+    assert.equal(findConventionalMask(session, source), sibling)
+  } finally {
+    rmSync(session, { recursive: true, force: true })
   }
 })

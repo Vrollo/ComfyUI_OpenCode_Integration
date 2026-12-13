@@ -148,6 +148,10 @@ export interface EditResult {
   durationMs: number
   style?: string
   seedFrom?: string
+  /** Which mask was used, if any. `auto` means found by filename convention. */
+  mask?:
+    | { kind: "box"; x: number; y: number; width: number; height: number }
+    | { kind: "file"; path: string; auto: boolean }
 }
 
 /** Metadata written next to (and inside) every render. */
@@ -183,7 +187,7 @@ export interface RenderMetadata {
   edit?: {
     from: string
     strength: number
-    mask?: { kind: "box"; x: number; y: number; width: number; height: number } | { kind: "file"; path: string }
+    mask?: { kind: "box"; x: number; y: number; width: number; height: number } | { kind: "file"; path: string; auto?: boolean }
     invert?: boolean
     grow?: number
     feather?: number
@@ -1360,8 +1364,20 @@ export function resolveUpscaleSource(sessionDir: string, spec: string): string {
   return resolveImageSource(sessionDir, spec, "upscale")
 }
 
-/** Clamp a mask box to the image, preserving its intent rather than skewing it. */
-export function clampMaskBox(
+/**
+ * Conventional mask for a source: `<stem>_mask.png` next to it, or in
+ * `<session>/art/masks/`. The sibling wins when both exist. Masks are optional.
+ */
+export function findConventionalMask(sessionDir: string, sourcePath: string): string | undefined {
+  const stem = basename(sourcePath).replace(/\.png$/i, "")
+  const candidates = [
+    join(dirname(sourcePath), `${stem}_mask.png`),
+    join(sessionDir, "art", "masks", `${stem}_mask.png`),
+  ]
+  return candidates.find((candidate) => existsSync(candidate))
+}
+
+/** Clamp a mask box to the image, preserving its intent rather than skewing it. */export function clampMaskBox(
   box: { x: number; y: number; width: number; height: number },
   width: number,
   height: number,
@@ -1592,8 +1608,24 @@ export async function edit(
 
   let maskSpec: EditGraphOptions["mask"]
   let maskPath: string | undefined
-  if (input.mask) {
+  let maskAuto = false
+
+  if (input.mask === "none") {
+    // Explicit opt-out even when a conventional mask exists.
+  } else if (input.mask && input.mask !== "auto") {
     maskPath = resolveImageSource(sessionDir, input.mask, "mask")
+  } else {
+    maskPath = findConventionalMask(sessionDir, sourcePath)
+    maskAuto = Boolean(maskPath)
+    if (input.mask === "auto" && !maskPath) {
+      const stem = basename(sourcePath).replace(/\.png$/i, "")
+      throw new Error(
+        `No conventional mask for ${sourcePath}. Expected ${stem}_mask.png next to it or in art/masks/.`,
+      )
+    }
+  }
+
+  if (maskPath) {
     const maskSize = pngSize(readFileSync(maskPath))
     if (maskSize?.width !== size.width || maskSize?.height !== size.height) {
       throw new Error(
@@ -1676,7 +1708,13 @@ export async function edit(
         from: sourcePath,
         strength,
         ...(maskSpec?.kind === "file"
-          ? { mask: { kind: "file" as const, path: maskPath! } }
+          ? {
+              mask: {
+                kind: "file" as const,
+                path: maskPath!,
+                ...(maskAuto ? { auto: true } : {}),
+              },
+            }
           : maskSpec?.kind === "box"
             ? { mask: { kind: "box" as const, x: maskSpec.x, y: maskSpec.y, width: maskSpec.width, height: maskSpec.height } }
             : {}),
@@ -1702,6 +1740,19 @@ export async function edit(
       durationMs: Date.now() - started,
       ...(style ? { style } : {}),
       ...(seedFrom ? { seedFrom } : {}),
+      ...(maskSpec?.kind === "file"
+        ? { mask: { kind: "file" as const, path: maskPath!, auto: maskAuto } }
+        : maskSpec?.kind === "box"
+          ? {
+              mask: {
+                kind: "box" as const,
+                x: maskSpec.x,
+                y: maskSpec.y,
+                width: maskSpec.width,
+                height: maskSpec.height,
+              },
+            }
+          : {}),
     }
   } finally {
     for (const upload of uploads) {

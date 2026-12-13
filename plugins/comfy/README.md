@@ -211,7 +211,7 @@ await tools.comfy_stop_server()
 | `model` | source's model | `z-image-turbo` or `sdxl`. |
 | `strength` | 0.35 | 0.05–0.95 denoise: polish ↔ redraw. |
 | `steps` | model default | 1–60. |
-| `mask` | — | White-on-black PNG, same size as the source; white is redrawn. |
+| `mask` | auto | White-on-black PNG, same size as the source. A `<source-stem>_mask.png` next to the source or in `art/masks/` is picked up automatically; `"none"` ignores it, `"auto"` requires it. |
 | `mask_box` | — | `{x, y, width, height}` in source pixels. Mutually exclusive with `mask`. |
 | `mask_invert` | `false` | Edit black instead of white. |
 | `mask_grow` | 0 | Expand the mask (px) to cover fringes. |
@@ -241,6 +241,10 @@ conditioned on the image, not a pixel edit.
 
 - A mask PNG must be the **same size** as the source, white where the image may
   change and black where it must not.
+- **Name it `<source-stem>_mask.png`** and put it next to the source or in
+  `art/masks/`; `comfy_edit` uses it automatically when no `mask` is passed.
+  `mask: "none"` ignores an existing conventional mask, `mask: "auto"` fails if
+  there is none. An explicit `mask` path always wins.
 - `mask_box: {x, y, width, height}` is the quick alternative for "this object".
   It is clamped to the image; `mask_feather` defaults to 12 px for boxes so the
   edge blends.
@@ -251,8 +255,9 @@ conditioned on the image, not a pixel edit.
   and rider pose stay). A whole-image polish at 0.2 is MAD 0.028.
 - Everything inside the mask can change, including background behind the
   subject — make the mask as tight as the edit allows.
-- Keep masks outside `art/comfy/` (e.g. `art/masks/`). `comfy_list` ignores
-  unseeded PNGs, but separating them avoids mistakes with `"last"`.
+- Conventional sibling masks (`base-b_mask.png` next to `base-b.png`) are fine:
+  `comfy_list` ignores unseeded PNGs and `"last"` skips them. `art/masks/` is
+  tidier when several sources share a directory.
 
 A masked edit with the base model is capable but not a dedicated inpainting
 pipeline: at high strength a seam or invented detail can appear at the mask

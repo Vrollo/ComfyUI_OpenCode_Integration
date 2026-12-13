@@ -126,7 +126,9 @@ await tools.comfy_generate({
   count: 3,
 })
 
-// Local edit: change one object, keep the rest of the frame
+// Local edit: change one object, keep the rest of the frame.
+// A file named base-b_mask.png next to the image (or in art/masks/) is used
+// automatically; pass mask: "none" to ignore it.
 await tools.comfy_edit({
   from: "art/comfy/moto-study/base-b.png",
   prompt: "a futuristic motorcycle with a bright orange fairing",

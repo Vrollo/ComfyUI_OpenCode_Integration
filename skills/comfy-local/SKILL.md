@@ -69,8 +69,9 @@ runs the prompt, so the composition survives. Upscaled files are labelled
 existing image. Size, prompt, model and seed default to the source. `strength`
 0.1–0.25 is a polish pass, 0.6–0.8 repaints an object. A mask PNG (white = edit,
 same size as the source) or `mask_box: {x,y,width,height}` restricts the change;
-`mask_feather` defaults to 12 px for boxes. Edited files are labelled `EDIT …`
-and rejected by `replay_from` — edit the source again instead.
+a `<source-stem>_mask.png` next to the source or in `art/masks/` is picked up
+automatically. `mask_feather` defaults to 12 px for boxes. Edited files are
+labelled `EDIT …` and rejected by `replay_from` — edit the source again instead.
 
 ## Where images go
 
@@ -142,8 +143,9 @@ Wired but not yet enabled: FLUX 3 Klein and MiniMax H3 (files on disk, no graph)
   redraws. Masked changes: use `mask_box` around the object and a strength of
   0.6–0.8; the rest of the frame stays (measured: outside-mask MAD 0.018).
 - White mask areas are re-drawn. Feather to hide the seam (`mask_feather` 12–24),
-  grow a little for glow/hair (`mask_grow` 4–8), and keep masks outside
-  `art/comfy` so they do not clutter the render list.
+  grow a little for glow/hair (`mask_grow` 4–8), and name masks
+  `<source>_mask.png` next to the source or in `art/masks/`; they are picked up
+  automatically. Use `mask: "none"` to ignore one, `"auto"` to require it.
 - Masks repaint everything inside, including background behind the subject; make
   them as tight as the edit allows. No dedicated inpaint checkpoint/ControlNet
   yet, so high strength can leave seams — say so rather than promising a retouch.
