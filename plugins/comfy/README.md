@@ -36,7 +36,7 @@ Radeon RX 7900 XTX (24 GB), 62 GB RAM.
 | Z-Image 768×768, 8 steps | 20.6 s | cold start included |
 | Z-Image 1024×1024, 8 steps | 15.1 s | warm |
 | SDXL 768×768, 20 steps | 7.7 s | warm |
-| FLUX 3 1024×1024, 30 steps | 34.6 s warm | int8 convrot; 20 steps leaves a fine grid |
+| FLUX 3 1024×1024, 30 steps | 34.6 s warm | int8 convrot; fine grain on asphalt at high zoom |
 | FLUX 3 1920×432 / 2048×512, 30 steps | 23.1 s / 29.8 s warm | banners stay coherent |
 
 A 1024×1024 preview was inspected manually and matched its prompt, so the
@@ -67,11 +67,26 @@ guarantees: a `/16` is worth spending before believing any of it.
 | `sdxl` | Stylised illustration, cartoon/comic, concept art, 3D/isometric render, and anything with community LoRAs or ControlNet; negatives actually work; CFG 7 follows long prompts more literally. | Photoreal detail and skin at 1024²; text rendering; hands and small faces; the base checkpoint alone is dated against Z-Image. | Pile on style keywords and negatives ("illustration, thick ink outlines, flat colour, no gradients"); use `negative_prompt` for what to remove. |
 | `flux3` | Best overall: photoreal detail, materials, lighting, prompt adherence, and local edits (recolour one object, keep the rest). Handles wide banners cleanly. | Speed (~35 s per 1024²); needs 30 steps for fine texture; no LoRA/ControlNet ecosystem yet; heaviest model on disk. | Describe the image in natural sentences, including what should stay ("the same car, now blue"). It is the least keyword-driven model. |
 
-FLUX 3 needs enough steps for fine texture. At 20 steps, asphalt showed a
-regular **4 px lattice** (a clear FFT peak) that survived into edits; 24 steps
-reduced it, and 30 steps removed it visually and in the spectrum. The default is
-30 for that reason. If you need a faster draft, 20 is usable, but inspect flat
-surfaces before promoting it.
+FLUX 3 needs enough steps for fine texture, but steps only remove the coarse
+artifact. At 20 steps, asphalt showed a regular **4 px lattice** (a clear FFT
+peak) that survived into edits; 24 reduced it; 30 removed it visually and in
+the spectrum. What remains at 30+ is **single-pixel grain** — the model's
+rendering of gravel — which reads as texture at 100% and as a fine checkerboard
+when zoomed further. Measured "dither" score (pixels differing >18/255 from
+their 4-neighbour mean): FLUX3 0.15 at 20/30/40 steps, Z-Image 0.001 on the same
+prompt. 40 steps cost 54 s and only nudged it to 0.13, so steps are not the cure
+for the grain.
+
+If it bothers you, add a negative prompt rather than more steps:
+
+```js
+negative_prompt: "checkerboard, dithering, pixel grid, pixelated noise, halftone"
+```
+
+That took the dither score from 0.149 to **0.025** and visibly smoothed the
+asphalt in testing, at the cost of changing the composition slightly (CFG
+conditioning). A 0.5–1 px blur in post, or upscaling, also hides the grain; use
+Z-Image when smooth surfaces matter more than FLUX3's detail.
 
 Suggested routing:
 
@@ -679,6 +694,11 @@ environment (`opencode service set env NAME value`). They override the file:
 - **MiniMax H3 is not wired.** FLUX 3 Klein now is; MiniMax (21 GB diffusion + 27 GB text encoder) still needs its own graph (see recommendations).
 - **Batches are capped at four images per call.** Enough for drafting, safe for
   24 GB of VRAM; larger batches need more memory than the cap allows.
+- **FLUX 3 fine texture is grain-heavy.** 30 steps removes the 20-step 4 px
+  lattice, but asphalt and gravel are drawn as single-pixel grain (visible at
+  high zoom). A `negative_prompt: "checkerboard, dithering, pixel grid,
+  pixelated noise, halftone"` reduced it ~6× in testing; smoothing in post also
+  helps.
 - **Editing is img2img + mask only.** `comfy_edit` re-renders the source rather
   than moving pixels; there is no dedicated inpaint checkpoint and no ControlNet
   yet, so a high-strength masked edit can leave a seam or invented detail at the

@@ -107,14 +107,17 @@ labelled `EDIT …` and rejected by `replay_from` — edit the source again inst
 | --- | --- | --- |
 | `z-image-turbo` (default) | Photoreal product, food, macro, portraits, architecture, soft light, short readable text; ~15 s per 1024². | Heavy illustration/anime styling, negative prompts, strict multi-subject composition. |
 | `sdxl` | Illustration, cartoon/comic, concept art, 3D/isometric, negatives, LoRA/ControlNet ecosystem. | Photoreal detail, text, hands; the base checkpoint alone is dated. |
-| `flux3` | Best overall: photoreal detail, materials, lighting, prompt following, local edits; clean wide banners. | ~35 s per 1024² at 30 steps; needs 30 steps for fine texture (20 leaves a 4 px grid); no LoRA/ControlNet ecosystem yet. |
+| `flux3` | Best overall: photoreal detail, materials, lighting, prompt following, local edits; clean wide banners. | ~35 s per 1024² at 30 steps; fine textures carry single-pixel grain even at 30 (20 adds a 4 px grid); no LoRA/ControlNet ecosystem yet. |
 
 Describe photographs as photographs (subject, material, light, lens). Describe
 stylised work with style keywords and a `negative_prompt` on SDXL. When the
 request is bare ("a fox"), ask for a style first — photoreal, cinematic,
 illustration, anime, 3D render, product, graphic/poster — instead of assuming.
-FLUX 3 defaults to 30 steps; lowering it to 20 for a final render can leave a
-regular grid on fine textures such as asphalt.
+FLUX 3 defaults to 30 steps; 20 leaves a 4 px lattice on fine textures, and even
+at 30 asphalt carries single-pixel grain. If the user objects to the grain, add
+`negative_prompt: "checkerboard, dithering, pixel grid, pixelated noise, halftone"`
+(measured ~6× less grain) rather than raising steps to 40 — that cost 54 s for
+little gain. Post-blur or upscaling also hides it.
 Full routing table: `~/.config/opencode/plugins/comfy/README.md`, section
 "Model profiles".
 
