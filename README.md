@@ -105,6 +105,15 @@ renders; `comfy_generate` restarts it when needed.
   behaviour notes, limitations, roadmap, recommended next models.
 - [skills/comfy-local/SKILL.md](skills/comfy-local/SKILL.md) — the agent-facing summary.
 
+## License
+
+MIT — see [LICENSE](LICENSE).
+
+ComfyUI and the model weights are not part of this repository and keep their
+own licenses (Z-Image Turbo is Apache-2.0, SDXL OpenRAIL); see
+[Installed models](plugins/comfy/README.md#installed-models) and each model card
+before redistributing anything you render or ship.
+
 ## Uninstall
 
 ```sh
