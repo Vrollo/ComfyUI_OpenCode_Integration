@@ -308,7 +308,7 @@ const MODELS: Record<string, ModelSpec> = {
     sampler: "dpmpp_2m",
     scheduler: "karras",
     snap: 8,
-    maxSide: 1536,
+    maxSide: 2048,
   },
 }
 
@@ -410,9 +410,32 @@ function buildGraph(
   }
 }
 
-function snapSize(value: number, multiple: number, max: number): number {
-  const clamped = Math.min(Math.max(Math.round(value), 256), max)
-  return Math.max(multiple, Math.round(clamped / multiple) * multiple)
+/**
+ * Fit a requested size into the model's limits without changing its aspect
+ * ratio: an oversized request is scaled down proportionally (a 4096x2048
+ * request from a model capped at 2048 becomes 2048x1024, not 2048x2048), then
+ * each side is snapped to the model's multiple.
+ */
+export function fitSize(
+  width: number,
+  height: number,
+  multiple: number,
+  maxSide: number,
+): { width: number; height: number } {
+  let w = Math.max(256, Math.round(Number.isFinite(width) ? width : 1024))
+  let h = Math.max(256, Math.round(Number.isFinite(height) ? height : 1024))
+
+  const longest = Math.max(w, h)
+  if (longest > maxSide) {
+    const factor = maxSide / longest
+    w = Math.max(256, Math.round(w * factor))
+    h = Math.max(256, Math.round(h * factor))
+  }
+
+  const cap = Math.max(multiple, Math.floor(maxSide / multiple) * multiple)
+  const snap = (value: number) =>
+    Math.min(cap, Math.max(multiple, Math.round(value / multiple) * multiple))
+  return { width: snap(w), height: snap(h) }
 }
 
 function sleep(ms: number): Promise<void> {
@@ -1191,8 +1214,12 @@ export async function generate(
   }
 
   const started = Date.now()
-  const width = snapSize(requested.width ?? 1024, spec.snap, spec.maxSide)
-  const height = snapSize(requested.height ?? 1024, spec.snap, spec.maxSide)
+  const { width, height } = fitSize(
+    requested.width ?? 1024,
+    requested.height ?? 1024,
+    spec.snap,
+    spec.maxSide,
+  )
   const steps = Math.min(Math.max(Math.round(requested.steps ?? spec.steps), 1), 60)
   let seed: number
   let seedFrom: string | undefined

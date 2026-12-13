@@ -37,14 +37,16 @@ const IMAGE_SCHEMA = {
     width: {
       type: "integer",
       minimum: 256,
-      maximum: 2048,
-      description: "Image width in pixels. Default 1024, snapped to a multiple of 16.",
+      maximum: 4096,
+      description:
+        "Image width in pixels. Default 1024. The model caps the long side at 2048 and scales both sides proportionally, so a 4096x2048 request renders at 2048x1024.",
     },
     height: {
       type: "integer",
       minimum: 256,
-      maximum: 2048,
-      description: "Image height in pixels. Default 1024, snapped to a multiple of 16.",
+      maximum: 4096,
+      description:
+        "Image height in pixels. Default 1024. Same proportional cap as width: the long side never exceeds 2048.",
     },
     steps: {
       type: "integer",

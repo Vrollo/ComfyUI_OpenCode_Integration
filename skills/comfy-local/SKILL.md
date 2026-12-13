@@ -36,7 +36,8 @@ await tools.comfy_generate({
 ```
 
 Options: `negative_prompt` (SDXL only), `model` (`z-image-turbo` default or
-`sdxl`), `width`/`height` (256–2048, snapped to 16), `steps` (1–60), `seed`,
+`sdxl`), `width`/`height` (256–4096 requested; the model caps the long side at
+2048 and scales both proportionally), `steps` (1–60), `seed`,
 `seed_from` (PNG path, its `.png.json`, or `"last"`), `replay_from` (same inputs;
 repeats prompt/model/size/steps/seed, explicit fields override), `path`,
 `auto_start`.
@@ -116,10 +117,14 @@ expect the same picture:
   for thumbnails.
 - Replaying at a different `width`/`height` is a **new generation**: the seed
   does not produce the same noise at another resolution, so the subject moves
-  and new details appear. Say so instead of implying a zoom.
+  and new details appear. Say so instead of implying a zoom. A "4x replay" is
+  impossible — the model caps the long side at 2048, so 4096×2048 renders as
+  2048×1024, pixel-identical to the 2x replay.
 - Production: `comfy_upscale({ from: "<chosen file>", scale: 4 })` keeps the
   composition and adds texture (512² → 2048² in ~3 s). It cannot add objects or
   fix faces; 4x from 256² looks soft, so draft at 512² when the final is large.
+- For anime or line art, pass `model: "RealESRGAN_x4plus_anime_6B.pth"` (4x
+  only); the general model adds photographic grain that fights flat colour.
 
 
 ## Reference

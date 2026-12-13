@@ -9,6 +9,7 @@ import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import {
+  fitSize,
   injectPngText,
   listRenders,
   mergeReplayInput,
@@ -320,4 +321,23 @@ test("upscaled renders are identifiable and refused by replay_from", () => {
   } finally {
     rmSync(sessionDir, { recursive: true, force: true })
   }
+})
+
+test("fitSize keeps the aspect ratio when a request exceeds the model cap", () => {
+  assert.deepEqual(fitSize(1024, 512, 8, 2048), { width: 1024, height: 512 })
+  assert.deepEqual(fitSize(2048, 2048, 16, 2048), { width: 2048, height: 2048 })
+
+  // 4x of 1024x512 is a 2:1 request of 4096x2048; the 2048 cap halves it.
+  assert.deepEqual(fitSize(4096, 2048, 8, 2048), { width: 2048, height: 1024 })
+  assert.deepEqual(fitSize(4096, 2048, 16, 2048), { width: 2048, height: 1024 })
+
+  // Portraits behave the same way.
+  assert.deepEqual(fitSize(2048, 4096, 8, 2048), { width: 1024, height: 2048 })
+
+  // Odd sizes snap to the model's multiple.
+  assert.deepEqual(fitSize(1000, 513, 8, 2048), { width: 1000, height: 512 })
+  assert.deepEqual(fitSize(1000, 513, 16, 2048), { width: 1008, height: 512 })
+
+  // Never below the 256 floor.
+  assert.deepEqual(fitSize(64, 64, 8, 2048), { width: 256, height: 256 })
 })

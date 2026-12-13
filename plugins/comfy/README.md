@@ -158,7 +158,7 @@ await tools.comfy_stop_server()
 | `prompt` | required | What to draw. |
 | `negative_prompt` | `""` | SDXL only; ignored by Z-Image. |
 | `model` | `z-image-turbo` | `z-image-turbo` or `sdxl`. |
-| `width` / `height` | 1024 | 256–2048, snapped to a multiple of 16. |
+| `width` / `height` | 1024 | 256–4096 requested; a model caps the long side at 2048 and scales both sides proportionally (4096×2048 → 2048×1024). |
 | `steps` | model default | 1–60. |
 | `seed` | random | Reuse to reproduce. Wins over `seed_from`. |
 | `seed_from` | — | PNG path, its `.png.json` sidecar, or `"last"`; resolved from the sidecar, PNG metadata or ComfyUI's workflow chunk. |
@@ -274,6 +274,35 @@ Measured on this setup (RX 7900 XTX):
 So a 2048² production render costs about 10 s total through this route, versus
 ~20 s for a native 1024² generation and a different-looking 2048² attempt.
 
+### Measured example: anime cityscape (SDXL)
+
+Base render: 1024×512, SDXL base 1.0, 25 steps, seed `424242`, 17.5 s. Every
+number below is that one file, downscaled back to 1024×512 for comparison.
+
+| Operation | Result | Time | MAD vs base |
+| --- | --- | --- | --- |
+| Base generation | 1024×512 | 17.5 s | — |
+| `comfy_upscale` 2x (`x2plus`) | 2048×1024 | 1.4 s | 0.026 |
+| `comfy_upscale` 4x (`anime_6B`) | 4096×2048 | 2.2 s | 0.032 |
+| `comfy_upscale` 4x (`x4plus`, general) | 4096×2048 | 5.6 s | 0.029 |
+| `replay_from` + 2048×1024 | 2048×1024 | 15.4 s | **0.245** |
+| `replay_from` + 4096×2048 | 2048×1024 (capped) | 0.7 s (cache) | 0.245 |
+
+The two replays are **pixel-identical** to each other: asking for 4096×2048 is
+scaled back to 2048×1024 by the model cap before anything is sampled, so a "4x
+replay" is not a 4096 image at all. It is also a completely different city from
+the base — skyline, signage and car placement all change (MAD 0.245, the same
+order as a different seed), while both upscales stay recognisably the same frame.
+
+At 100% zoom the two 4x models differ in character: `anime_6B` keeps the flat
+colour and clean outlines and smooths the neon signs, while `x4plus` adds
+photographic grain and edge ringing that looks wrong on line art. For
+illustration, pass the anime model explicitly:
+
+```js
+await tools.comfy_upscale({ from: "art/comfy/anime/city-1024x512.png", scale: 4, model: "RealESRGAN_x4plus_anime_6B.pth" })
+```
+
 ### Honest limits
 
 - **4x from 256² looks soft and slightly waxy.** ESRGAN cannot recover detail
@@ -304,18 +333,22 @@ curl -L -o "$D/RealESRGAN_x4plus.pth" \
   https://github.com/xinntao/Real-ESRGAN/releases/download/v0.1.0/RealESRGAN_x4plus.pth
 curl -L -o "$D/RealESRGAN_x2plus.pth" \
   https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.1/RealESRGAN_x2plus.pth
+curl -L -o "$D/RealESRGAN_x4plus_anime_6B.pth" \
+  https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.2.4/RealESRGAN_x4plus_anime_6B.pth
 ```
 
 | File | Size | Scale | SHA-256 (verified) |
 | --- | --- | --- | --- |
 | `RealESRGAN_x4plus.pth` | 67 MB | 4x | `4fa0d38905f75ac06eb49a7951b426670021be3018265fd191d2125df9d682f1` |
 | `RealESRGAN_x2plus.pth` | 67 MB | 2x | `49fafd45f8fd7aa8d31ab2a22d14d91b536c34494a5cfe31eb5d89c2fa266abb` |
+| `RealESRGAN_x4plus_anime_6B.pth` | 18 MB | 4x | `f872d837d3c90ed2e05227bed711af5671a6fd1c9f7d7e91c911a61f155e99da` |
 
-Both are **BSD-3-Clause** (Real-ESRGAN), so commercial use is fine. The general
-models suit photos and product shots; `RealESRGAN_x4plus_anime_6B.pth` (18 MB)
-is the cartoon/illustration counterpart. Other spandrel architectures work too
-— pass `model` with the exact file name — but non-commercial extras
-(`spandrel_extra_arches`) are not installed, so their weights will be rejected.
+All three are **BSD-3-Clause** (Real-ESRGAN), so commercial use is fine. The
+general models suit photos and product shots; `anime_6B` is the
+cartoon/illustration counterpart and is 4x only (there is no x2 anime model in
+that release). Other spandrel architectures work too — pass `model` with the
+exact file name — but non-commercial extras (`spandrel_extra_arches`) are not
+installed, so their weights will be rejected.
 
 ## Configuration
 
