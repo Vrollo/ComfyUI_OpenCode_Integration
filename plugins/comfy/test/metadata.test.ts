@@ -32,6 +32,7 @@ import {
   readPngText,
   outputPathFor,
   pixelateDimensions,
+  posterizeLut,
   readRenderInfo,
   resolveOutputConfig,
   resolveReplaySource,
@@ -940,6 +941,43 @@ test("readRenderInfo exposes frame-set and ControlNet metadata", () => {
     assert.equal(info?.frameSet, "frames-abc")
     assert.equal(info?.frameLabel, "front view")
     assert.equal(info?.control?.strength, 0.9)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("posterizeLut quantizes channels to the requested levels", () => {
+  const lut = posterizeLut(4)
+  assert.equal(lut.length, 256)
+  assert.equal(lut[0], 0)
+  assert.equal(lut[85], 85)
+  assert.equal(lut[128], 170)
+  assert.equal(lut[255], 255)
+
+  const three = posterizeLut(3)
+  assert.equal(three[0], 0)
+  assert.equal(three[128], 128)
+  assert.equal(three[255], 255)
+})
+
+test("readRenderInfo exposes posterize metadata", () => {
+  const dir = mkdtempSync(join(tmpdir(), "comfy-poster-meta-"))
+  try {
+    const png = join(dir, "5000-42-poster-4l.png")
+    writeFileSync(png, minimalPng())
+    writeFileSync(
+      `${png}.json`,
+      JSON.stringify({
+        seed: 42,
+        prompt: "poster",
+        kind: "posterize",
+        posterize: { from: "/src.png", levels: 4, colors: 0, dither: false, preserveEdges: true },
+      }),
+    )
+    const info = readRenderInfo(png)
+    assert.equal(info?.kind, "posterize")
+    assert.equal(info?.posterize?.levels, 4)
+    assert.equal(info?.posterize?.preserveEdges, true)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

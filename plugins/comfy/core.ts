@@ -175,6 +175,33 @@ export interface PixelateResult {
   durationMs: number
 }
 
+export interface PosterizeInput {
+  /** Source render: PNG path (or its .png.json), relative to `sessionDir`, or "last". */
+  from: string
+  /** Levels per RGB channel (2–16), used when `colors` is 0. Default 4. */
+  levels?: number
+  /** Palette size; when > 0 it takes precedence over levels. Default 0. */
+  colors?: number
+  /** Floyd–Steinberg dithering for palette mode. Default false. */
+  dither?: boolean
+  /** Overlay detected edges as black lines. Default false. */
+  preserveEdges?: boolean
+  /** Output path; defaults to <source>-poster-<n>l.png next to the source. */
+  path?: string
+}
+
+export interface PosterizeResult {
+  path: string
+  from: string
+  width: number
+  height: number
+  levels: number
+  colors: number
+  dither: boolean
+  preserveEdges: boolean
+  durationMs: number
+}
+
 export interface EditInput {
   /** Source render: PNG path (or its .png.json), relative to `sessionDir`, or "last". */
   from: string
@@ -258,12 +285,14 @@ export interface RenderMetadata {
   scheduler: string
   promptId: string
   durationMs: number
-  /** "generate" (default), "upscale", "edit" or "pixelate". */
-  kind?: "generate" | "upscale" | "edit" | "pixelate"
+  /** "generate" (default), "upscale", "edit", "pixelate" or "posterize". */
+  kind?: "generate" | "upscale" | "edit" | "pixelate" | "posterize"
   /** Present on upscaled files. */
   upscale?: { model: string; from: string; factor: number }
   /** Present on pixelated files. */
   pixelate?: { from: string; size: number; colors: number; scale: number; dither: boolean }
+  /** Present on posterized files. */
+  posterize?: { from: string; levels: number; colors: number; dither: boolean; preserveEdges: boolean }
   /** Present on edited files: what changed and how much. */
   edit?: {
     from: string
@@ -301,11 +330,13 @@ export interface RenderInfo {
   /** Reference images recorded with the render. */
   reference?: string[]
   /** Present on upscaled files; absent means a generated render. */
-  kind?: "generate" | "upscale" | "edit" | "pixelate"
+  kind?: "generate" | "upscale" | "edit" | "pixelate" | "posterize"
   /** Present on upscaled files: what produced them. */
   upscale?: { model: string; from: string; factor: number }
   /** Present on pixelated files. */
   pixelate?: RenderMetadata["pixelate"]
+  /** Present on posterized files. */
+  posterize?: RenderMetadata["posterize"]
   /** Present on edited files. */
   edit?: RenderMetadata["edit"]
   /** Which source supplied the fields: sidecar/PNG metadata, ComfyUI's graph, or the filename. */
@@ -1716,6 +1747,7 @@ function pickMetadata(meta: Partial<RenderMetadata>): Partial<RenderInfo> {
     "kind",
     "upscale",
     "pixelate",
+    "posterize",
     "edit",
   ] as const) {
     if (meta[key] !== undefined) out[key] = meta[key] as never
@@ -1887,6 +1919,11 @@ export function resolveReplaySource(sessionDir: string, spec: string): RenderInf
   if (info.kind === "pixelate") {
     throw new Error(
       `${source} is a pixelated post-process, not a generation. Replay its source render, or run comfy_pixelate again.`,
+    )
+  }
+  if (info.kind === "posterize") {
+    throw new Error(
+      `${source} is a posterized post-process, not a generation. Replay its source render, or run comfy_posterize again.`,
     )
   }
   if (!info.prompt?.trim()) {
@@ -2657,6 +2694,124 @@ export async function pixelate(
     size,
     colors,
     scale,
+    durationMs: Date.now() - started,
+  }
+}
+
+const POSTERIZE_SCRIPT = `
+import sys, json
+from PIL import Image, ImageFilter
+src, dst, levels, colors, dither, edges = sys.argv[1:]
+levels, colors = int(levels), int(colors)
+Resampling = getattr(Image, "Resampling", Image)
+Quantize = getattr(Image, "Quantize", Image)
+Dither = getattr(Image, "Dither", Image)
+im = Image.open(src).convert("RGB")
+if colors > 0:
+    mode = Dither.FLOYDSTEINBERG if dither == "1" else Dither.NONE
+    im = im.quantize(colors=colors, method=Quantize.MEDIANCUT, dither=mode).convert("RGB")
+else:
+    levels = max(2, min(16, levels))
+    step = 255.0 / (levels - 1)
+    lut = [int(round(round(i / step) * step)) for i in range(256)]
+    im = im.point(lut * 3)
+if edges == "1":
+    gray = Image.open(src).convert("L")
+    mask = gray.filter(ImageFilter.FIND_EDGES).point(lambda p: 255 if p > 40 else 0)
+    im = Image.composite(Image.new("RGB", im.size, (0, 0, 0)), im, mask)
+im.save(dst)
+print(json.dumps({"width": im.width, "height": im.height}))
+`
+
+/** 256-entry per-channel lookup for `levels` posterization (2–16). */
+export function posterizeLut(levels: number): number[] {
+  const n = Math.min(16, Math.max(2, Math.round(levels)))
+  const step = 255 / (n - 1)
+  return Array.from({ length: 256 }, (_, i) => Math.round(Math.round(i / step) * step))
+}
+
+/**
+ * Posterize a full-resolution render: per-channel levels or a palette, with
+ * optional dithering and edge overlay. Local PIL, no model/server.
+ */
+export async function posterize(
+  cfg: ComfyConfig,
+  sessionDir: string,
+  input: PosterizeInput,
+): Promise<PosterizeResult> {
+  const started = Date.now()
+  const sourcePath = resolveImageSource(sessionDir, input.from, "posterize")
+  const sourceSize = pngSize(readFileSync(sourcePath))
+  if (!sourceSize) throw new Error(`Not a PNG: ${sourcePath}`)
+
+  const levels = Math.min(16, Math.max(2, Math.round(Number(input.levels ?? 4))))
+  const colors = Math.min(256, Math.max(0, Math.round(Number(input.colors ?? 0))))
+  const dither = input.dither === true
+  const preserveEdges = input.preserveEdges === true
+  const stem = basename(sourcePath).replace(/\.png$/i, "")
+  const suffix = colors > 0 ? `${colors}c` : `${levels}l`
+  const target = input.path
+    ? isAbsolute(input.path)
+      ? input.path
+      : resolve(sessionDir, input.path)
+    : join(dirname(sourcePath), `${stem}-poster-${suffix}.png`)
+  const finalPath = extname(target) ? target : `${target}.png`
+  if (resolve(finalPath) === resolve(sourcePath)) {
+    throw new Error("Posterize output would overwrite the source; pass a different path.")
+  }
+  await mkdir(dirname(finalPath), { recursive: true })
+
+  try {
+    execFileSync(
+      cfg.python,
+      [
+        "-c",
+        POSTERIZE_SCRIPT,
+        sourcePath,
+        finalPath,
+        String(levels),
+        String(colors),
+        dither ? "1" : "0",
+        preserveEdges ? "1" : "0",
+      ],
+      { encoding: "utf8", timeout: 120_000 },
+    )
+  } catch (error) {
+    throw new Error(`Posterize failed (${cfg.python} + PIL): ${(error as Error).message}`)
+  }
+
+  const outSize = pngSize(readFileSync(finalPath)) ?? sourceSize
+  const sourceMeta = readRenderInfo(sourcePath)
+  const metadata: RenderMetadata = {
+    version: 1,
+    createdAt: Date.now(),
+    file: basename(finalPath),
+    prompt: sourceMeta?.prompt ?? "",
+    negativePrompt: sourceMeta?.negativePrompt ?? "",
+    model: sourceMeta?.model ?? "unknown",
+    modelLabel: sourceMeta?.model ?? "Posterized",
+    seed: sourceMeta?.seed ?? 0,
+    width: outSize.width,
+    height: outSize.height,
+    steps: 0,
+    sampler: "posterize",
+    scheduler: "levels",
+    promptId: "posterize",
+    durationMs: Date.now() - started,
+    kind: "posterize",
+    posterize: { from: sourcePath, levels, colors, dither, preserveEdges },
+  }
+  await writeRenderFiles(finalPath, readFileSync(finalPath), metadata)
+
+  return {
+    path: finalPath,
+    from: sourcePath,
+    width: outSize.width,
+    height: outSize.height,
+    levels,
+    colors,
+    dither,
+    preserveEdges,
     durationMs: Date.now() - started,
   }
 }

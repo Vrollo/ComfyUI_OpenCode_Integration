@@ -23,6 +23,7 @@ opencode service restart
 | `comfy_reference` | Generate from 1–4 reference images on FLUX3 or FLUX2, for character/product consistency; optional multi-view sheet. |
 | `comfy_upscale` | Resample an existing render with a local ESRGAN model; keeps the composition. |
 | `comfy_pixelate` | Turn a render into true pixel art: logical grid + palette + nearest-neighbour. |
+| `comfy_posterize` | Full-resolution colour quantization: levels or palette, dither/edges; poster and print looks. |
 | `comfy_list` | Recent renders, newest first, with prompt/seed/model/size. |
 | `comfy_status` | Server state, installed models and upscalers, config, output directory. |
 | `comfy_stop_server` | Stop ComfyUI to free VRAM. Auto-restarts on the next render. |
@@ -225,6 +226,13 @@ await tools.comfy_pixelate({
   scale: 8,
 })
 
+// Poster/print look at full resolution (no downscale)
+await tools.comfy_posterize({
+  from: "art/comfy/flux3-test/base.png",
+  levels: 4,
+  preserve_edges: true,
+})
+
 // Slower, more traditional model with a negative prompt
 await tools.comfy_generate({
   prompt: "A lighthouse in a storm, cinematic",
@@ -277,6 +285,17 @@ await tools.comfy_stop_server()
 | `scale` | 8 | Integer nearest-neighbour multiplier, 1–16. Output = logical × scale. |
 | `dither` | `false` | Floyd–Steinberg dithering during quantization. |
 | `path` | `<source>-pixel-<size>.png` | Output next to the source. |
+
+`comfy_posterize` options:
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `from` | required | PNG path (or sidecar), relative to the session dir, or `"last"`. |
+| `levels` | 4 | Levels per RGB channel, 2–16. Ignored when `colors > 0`. |
+| `colors` | 0 | Palette size 2–256; 0 uses levels. |
+| `dither` | `false` | Floyd–Steinberg dithering in palette mode. |
+| `preserve_edges` | `false` | Overlay detected edges as black lines. |
+| `path` | `<source>-poster-<n>l.png` | Output next to the source. |
 
 `comfy_edit` options:
 
@@ -565,6 +584,33 @@ Tested on the style matrix:
 - **Manga** turns screentone into dither and makes speech-bubble text
   unreadable at a 128 grid. Pixelate **before** lettering, or add text after.
   8 colours give harder contrast; 16 keeps more grey tones.
+
+### Posterize
+
+`comfy_posterize` keeps the full resolution and quantizes colour into flat
+bands — the print/poster/comic look, without the pixel grid.
+
+```js
+await tools.comfy_posterize({
+  from: "art/comfy/flux3-test/base.png",
+  levels: 4, // per channel, 2–16
+  preserve_edges: true,
+})
+```
+
+- `levels` (3–6 typical) or `colors` (palette, 2–256; takes precedence).
+- `dither` uses Floyd–Steinberg in palette mode; usually off for clean bands.
+- `preserve_edges` overlays detected edges as black lines; useful for print and
+  comic plates, but can thicken detail.
+- Output `<source>-poster-<n>l.png` (or `<n>c.png`), `kind: "posterize"`;
+  `comfy_list` shows `POSTERIZE 4l`, and `replay_from` refuses it.
+- Local PIL, no model/server. Use `comfy_pixelate` when you want a sprite grid;
+  posterize never downscales.
+
+Tested: a photoreal FLUX3 car at 4 levels becomes a screen-print poster; a manga
+panel at 3 levels keeps the page and cleans the greys (lettering stays
+gibberish); a watercolor at 16 colours flattens into a poster-like wash. Edge
+overlay is optional and best on graphic subjects.
 
 ### Negative presets
 
@@ -1061,9 +1107,9 @@ not necessarily lower value — they are newer asks.
 | 31 | **Multi-shot consistency** | *Done.* `comfy_reference({ views: [...] })` emits one image per label with the same seed/references; paths get a `-<label>` suffix and metadata records `frameSet`/`frameLabel`, shown in `comfy_list`. FLUX2: three 512² views in 8 s. Concept consistency, not measured orthographic projection. | S–M |
 | 32 | **Pixel-art post-process** (`comfy_pixelate`) | *Done.* Box-downscale to a logical grid (16–512), optional palette (0–256; 256 max), nearest-neighbour upscale. Runs locally with PIL, no model/server. Guards `comfy_upscale` against smoothing pixel art. | S |
 | 33 | **Vector/SVG generation tool** | *Future investigation.* A separate tool, not a diffusion model: agent-written SVG/TikZ/Mermaid/Draw.io or StarVector/OmniSVG, producing editable, text-accurate layouts. Scope the preview/export workflow and decide whether it belongs in this plugin or a companion skill/tool. | M–L |
-| 34 | **Posterize post-process** (`comfy_posterize`) | Full-resolution colour quantization for any base render — photoreal, comic or manga — so it reads as flat poster bands while keeping the frame, outlines and composition: levels per channel (e.g. 3–6) or a palette size, optional Floyd–Steinberg dither, optional line/edge preservation, no downscale. Sibling of #32 with the opposite goal: `comfy_pixelate` box-downscales to a sprite grid and quantizes as a side effect, so it cannot produce a posterized full-size image. Runs in PIL inside the plugin, no model, no server, no VRAM; metadata `kind: "posterize"`, `replay_from` refuses it, `comfy_list` labels it `POSTERIZE <n>l`. Test matrix: photoreal base → photocopy/print look, anime base → flat-band comic, manga panel → cleaned colour plates. | S |
+| 34 | **Posterize post-process** (`comfy_posterize`) | *Done.* Full-resolution levels (2–16) or palette (2–256), optional dither/edge overlay; no downscale. Local PIL, no model/server. Tested: photoreal → print/poster, manga → cleaned plates, watercolor → flat bands. `kind: "posterize"`, `comfy_list` labels `POSTERIZE 4l`, `replay_from` refuses it. | S |
 
-Quick wins left are 5, 9, 17 and 34 — all contained in `core.ts` or a small
+Quick wins left are 5, 9 and 17 — all contained in `core.ts` or a small
 companion module.
 
 ### Per-project output directory (implemented)

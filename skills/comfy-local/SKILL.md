@@ -24,6 +24,7 @@ nothing after setup.
 | `comfy_reference` | Generate on FLUX3/FLUX2 from 1–4 references; optional multi-view sheet. |
 | `comfy_upscale` | Resample an existing render (2x/4x ESRGAN); same image, more pixels. |
 | `comfy_pixelate` | True pixel art: logical grid + palette + nearest-neighbour; no model load. |
+| `comfy_posterize` | Full-resolution colour bands: levels/palette + optional dither/edges; no model load. |
 | `comfy_list` | Recent renders with prompt, seed, model and size. |
 | `comfy_status` | Server state, installed models, resolved output dir. |
 | `comfy_stop_server` | Stop ComfyUI to free VRAM; the next render restarts it. |
@@ -108,6 +109,11 @@ render into true pixel art: box-downscale to a logical long side (16–512),
 optional palette (0–256; 256 max; 0 = none), then nearest-neighbour upscale.
 64/96/128 logical sizes; 8/16/24/32/64/128/256 colours. Runs locally, no model
 load. Never `comfy_upscale` pixel art — it smooths the grid.
+
+`comfy_posterize({ from, levels, colors, dither, preserve_edges })` keeps full
+resolution and flattens colour into bands: levels 2–16 per channel or a palette
+2–256, optional dither/edge overlay. Use it for print/poster/comic looks; use
+`comfy_pixelate` for a sprite grid. No model load.
 
 ## Where images go
 

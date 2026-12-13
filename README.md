@@ -12,7 +12,8 @@ Free, offline, GPU-only, no uploads, no per-image cost.
 ```
 plugins/comfy/            the plugin (installed to ~/.config/opencode/plugins/comfy)
 ├── index.ts              tool definitions: comfy_generate, comfy_edit, comfy_reference,
-│                         comfy_upscale, comfy_pixelate, comfy_list, comfy_status,
+│                         comfy_upscale, comfy_pixelate, comfy_posterize,
+│                         comfy_list, comfy_status,
 │                         comfy_stop_server
 ├── core.ts               ComfyUI client, graphs, server lifecycle, config, render metadata
 ├── test/metadata.test.ts  metadata, presets, edit graphs, upscale tests (no GPU)
@@ -160,6 +161,9 @@ await tools.comfy_generate({ prompt: "a red fox in a forest", model: "sdxl", sty
 // True pixel grid: logical 128, 64 colours, 8x nearest-neighbour
 await tools.comfy_pixelate({ from: "last", size: 128, colors: 64, scale: 8 })
 
+// Full-resolution poster/print bands
+await tools.comfy_posterize({ from: "last", levels: 4 })
+
 // Technical layout: blueprint style + a sketch as ControlNet guide
 await tools.comfy_generate({
   prompt: "a compact mechanical camera, orthographic front view, dimension lines",
@@ -226,6 +230,7 @@ renders; `comfy_generate` restarts it when needed.
 | Technical drawings/layouts | `sdxl` `blueprint` + a ControlNet sketch; labels are decorative |
 | Manga panel | `flux3` style `manga`, or `sdxl` for clean line art |
 | Pixel art | `sdxl` style `pixel` + LoRA, then `comfy_pixelate` |
+| Poster/print or flat comic bands | any render, then `comfy_posterize` |
 | Highest quality, best prompt following, editing | `flux3` (~35 s per 1024², 30 steps) |
 | Same character or product across images | `comfy_reference` on `flux3`/`flux2` (1–4 references) |
 | Short text in the image | `z-image-turbo`, then check the spelling |

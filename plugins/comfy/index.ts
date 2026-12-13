@@ -26,6 +26,7 @@ import {
   listRenders,
   loadConfig,
   pixelate,
+  posterize,
   resolveOutputConfig,
   stopServer,
   upscale,
@@ -541,7 +542,9 @@ export default Plugin.define({
                   ? `EDIT ${render.edit?.strength ?? "?"} from ${render.edit?.from ? basename(render.edit.from) : "?"}${render.edit?.mask ? " (masked)" : ""}`
                   : render.kind === "pixelate"
                     ? `PIXELATE ${render.pixelate?.size ?? "?"}px/${render.pixelate?.colors ?? "?"}c`
-                    : steps
+                    : render.kind === "posterize"
+                      ? `POSTERIZE ${(render.posterize?.colors ?? 0) > 0 ? `${render.posterize?.colors}c` : `${render.posterize?.levels ?? "?"}l`}`
+                      : steps
             lines.push(
               `seed ${render.seed ?? "?"} | ${model} | ${size} | ${detail} | ${new Date(render.mtimeMs).toISOString()}`,
             )
@@ -867,6 +870,71 @@ export default Plugin.define({
           return {
             content: [
               `Pixelated ${result.width}x${result.height} from a ${result.logicalWidth}x${result.logicalHeight} grid (${result.size}px long side, ${result.colors || "no"} colours, ${result.scale}x nearest) in ${seconds}s.`,
+              `Source: ${result.from}`,
+              `Saved to: ${result.path}`,
+            ].join("\n"),
+          }
+        },
+      })
+
+      editor.add({
+        name: "comfy_posterize",
+        description:
+          "Posterize a full-resolution render into flat colour bands: levels per channel or a palette, optional dithering and edge overlay. Keeps the frame and size; runs locally in PIL with no model/server. Use it for print/poster looks, flat comic colour or cleaned manga plates.",
+        input: {
+          type: "object",
+          properties: {
+            from: {
+              type: "string",
+              description:
+                "Source render: PNG path (or its .png.json), relative to the session directory, or \"last\".",
+            },
+            levels: {
+              type: "integer",
+              minimum: 2,
+              maximum: 16,
+              description: "Levels per RGB channel. Default 4; 3–6 is the poster range.",
+            },
+            colors: {
+              type: "integer",
+              minimum: 0,
+              maximum: 256,
+              description:
+                "Palette size; when > 0 it takes precedence over levels. Default 0 (use levels).",
+            },
+            dither: {
+              type: "boolean",
+              description: "Floyd–Steinberg dithering in palette mode. Default false.",
+            },
+            preserve_edges: {
+              type: "boolean",
+              description: "Overlay detected edges as black lines. Default false.",
+            },
+            path: {
+              type: "string",
+              description:
+                "Output PNG. Defaults to <source>-poster-<levels>l.png (or <colors>c.png).",
+            },
+          },
+          required: ["from"],
+          additionalProperties: false,
+        },
+        options: { codemode: true },
+        execute: async (raw) => {
+          const input = raw as Record<string, unknown>
+          const result = await posterize(cfg, sessionDir, {
+            from: String(input.from ?? ""),
+            levels: typeof input.levels === "number" ? input.levels : undefined,
+            colors: typeof input.colors === "number" ? input.colors : undefined,
+            dither: input.dither === true,
+            preserveEdges: input.preserve_edges === true,
+            path: input.path ? String(input.path) : undefined,
+          })
+          const seconds = (result.durationMs / 1000).toFixed(1)
+          const mode = result.colors > 0 ? `${result.colors} colours` : `${result.levels} levels/channel`
+          return {
+            content: [
+              `Posterized ${result.width}x${result.height} at ${mode}${result.dither ? ", dither" : ""}${result.preserveEdges ? ", edges" : ""} in ${seconds}s.`,
               `Source: ${result.from}`,
               `Saved to: ${result.path}`,
             ].join("\n"),
