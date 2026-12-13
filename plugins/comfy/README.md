@@ -22,6 +22,7 @@ opencode service restart
 | `comfy_edit` | img2img edit of an existing render, optionally inside a mask (PNG or box). Same size, prompt, model and seed by default. |
 | `comfy_reference` | Generate from 1–4 reference images on FLUX3 or FLUX2, for character/product consistency. |
 | `comfy_upscale` | Resample an existing render with a local ESRGAN model; keeps the composition. |
+| `comfy_pixelate` | Turn a render into true pixel art: logical grid + palette + nearest-neighbour. |
 | `comfy_list` | Recent renders, newest first, with prompt/seed/model/size. |
 | `comfy_status` | Server state, installed models and upscalers, config, output directory. |
 | `comfy_stop_server` | Stop ComfyUI to free VRAM. Auto-restarts on the next render. |
@@ -214,6 +215,14 @@ await tools.comfy_reference({
   aspect: "square",
 })
 
+// True pixel art: 128x128 logical grid, 64 colours, 8x nearest-neighbour
+await tools.comfy_pixelate({
+  from: "art/comfy/lora-test/pixel-lora.png",
+  size: 128,
+  colors: 64,
+  scale: 8,
+})
+
 // Slower, more traditional model with a negative prompt
 await tools.comfy_generate({
   prompt: "A lighthouse in a storm, cinematic",
@@ -252,6 +261,17 @@ await tools.comfy_stop_server()
 | `model` | auto | Exact file name in `models/upscale_models`, e.g. `RealESRGAN_x4plus.pth`. |
 | `path` | `<source>-<factor>x.png` | Absolute, or relative to the session directory. |
 | `auto_start` | `true` | Start ComfyUI if the API is unreachable. |
+
+`comfy_pixelate` options:
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `from` | required | PNG path (or sidecar), relative to the session dir, or `"last"`. |
+| `size` | 128 | Logical long side, 16–512. 64/96/128 for sprites. |
+| `colors` | 24 | Palette size 0–256 (0 = no quantization); 8/16/24/32/64/128/256 are the usual choices. 256 is the indexed-PNG max. |
+| `scale` | 8 | Integer nearest-neighbour multiplier, 1–16. Output = logical × scale. |
+| `dither` | `false` | Floyd–Steinberg dithering during quantization. |
+| `path` | `<source>-pixel-<size>.png` | Output next to the source. |
 
 `comfy_edit` options:
 
@@ -421,6 +441,36 @@ The test LoRA is `pixel-art-xl.safetensors` (CreativeML OpenRAIL-M, ~163 MB);
 check per-asset licences before shipping. Measured: plain "red fox" with the
 pixel LoRA at 1.0 became pixel art; a zero-strength chain reproduced the
 prompt-only result.
+
+### True pixel art
+
+A pixel style + LoRA gives the **look**, not a guaranteed grid: at 768² the model
+still draws one-pixel diagonals and anti-aliased edges. `comfy_pixelate` does the
+missing post-process locally (PIL in the ComfyUI venv, no model/server):
+
+1. box-downscale to a logical long side (`size`, 16–512),
+2. optional palette quantization (`colors`, 0–256; 256 is the indexed-PNG max),
+3. nearest-neighbour upscale (`scale`, 1–16).
+
+```js
+await tools.comfy_pixelate({
+  from: "art/comfy/lora-test/pixel-lora.png",
+  size: 128, // logical grid
+  colors: 64, // 8/16/24/32/64/128/256; 0 = no quantization
+  scale: 8, // 128 → 1024
+})
+```
+
+- 64/96/128 are the useful logical sizes; lower is chunkier.
+- More colours (64/128/256) preserve shading but stop looking like a limited
+  console palette; fewer (8/16/24) are more stylised.
+- `dither: true` adds Floyd–Steinberg noise during quantization; usually leave it
+  off for clean pixel art.
+- Output is `<source>-pixel-<size>.png` with `kind: "pixelate"`; `comfy_list`
+  labels it `PIXELATE 128px/64c`, and `replay_from` refuses it.
+- Do **not** run `comfy_upscale` on pixel art — it smooths the grid and invents
+  detail; the tool now refuses pixelated sources with a pointer to
+  `comfy_pixelate`.
 
 ### Negative presets
 
@@ -900,12 +950,13 @@ not necessarily lower value — they are newer asks.
 | 23 | **Tiled or latent upscale for 4K–8K** | `comfy_upscale` resamples the whole image in one pass, so 2048² → 4x (8192²) will not fit in 24 GB. Tile the ESRGAN pass (with overlap to hide seams) or add a latent upscale model for large prints. | M |
 | 24 | **Reference conditioning** (`comfy_reference`) | *Done (FLUX3/FLUX2).* Accepts 1–4 reference PNGs, VAE-encodes them and chains `ReferenceLatent` on positive and negative conditioning; references are recorded and inherited by `replay_from`. The SDXL IP-Adapter/PhotoMaker path remains open. | M–L |
 | 25 | **Style packs** (LoRA/checkpoint-aware styles) | *Done (SDXL).* Per-call `lora` chains plus project `.opencode/comfy.json` `stylePacks` binding a style id to a LoRA and strengths; `comfy_status` lists installed LoRAs and packs, metadata/list/replay record them. FLUX/Z-Image LoRA loading remains open. | M |
-| 26 | **Extended prompt-only styles** | *Done.* Added `watercolor`, `ink`, `manga`, `pixel`, `vintage` and `blueprint` with lead-ins, SDXL keywords and negatives. `pixel`/`blueprint` are drafts unless #25 binds a LoRA; labels are still unreliable. | S |
+| 26 | **Extended prompt-only styles** | *Done.* Added `watercolor`, `ink`, `manga`, `pixel`, `vintage` and `blueprint` with lead-ins, SDXL keywords and negatives. `pixel` also has a true-grid post-process (#32); `blueprint` remains a draft and labels are unreliable. | S |
 | 27 | **Pose/structure control** | ControlNet Canny/Depth/Pose/lineart branch, usable with or without a mask; completes the remaining half of #1. Needs weights plus a graph option for control images. | M |
 | 28 | **Typography/layout assist** | Prompt enhancement plus a spelling/layout checklist and optional crop/scale helpers for posters and flyers. Docs-first; do not promise editable vector logos. | S |
 | 29 | **FLUX.2 Klein 4B as the optional fast-draft tier** | *Done.* `flux2` model: distilled 4B fp8, Apache-2.0, 4 steps / CFG 1, measured **3.5 s per 1024² warm**; supports references and edits. FLUX3 stays the final-quality model. | S |
 | 30 | **Face/detail pass** | A full-body frame at the 2048 long-side cap leaves the face around 80 px, and the sampler renders eyes at that scale unreliably: a 2026-12-13 beach test produced a clean face at 3/4 crop (`1797168083134`, 1408×2048) but visibly wrong eyes in the head-to-toe frame (`1797168868811`, 1152×2016, subject ~700 px tall). Same run also showed why a mask alone is not enough: a full-face mask at `strength` 0.55 destroyed the face (`1797158645016`), while 0.15–0.30 on a tight eye mask held it. Design: detect the face (or take a user mask), crop the region, upscale it so the face lands at several hundred px, repaint at low strength, composite back. Availability is gated on #1's inpaint checkpoint; region-local detections need a face/eye detector dependency. | M |
 | 31 | **Multi-shot consistency** | One `comfy_reference` call should emit N framings from a single seed family — e.g. a 2:3 full-length plus a tight portrait — so a wide and a tight version are demonstrably the same person instead of two re-rolls. Builds on #24: same reference set and seed, only `aspect`/`width`/`height` and the framing clause differ; record a `frame_set` id plus a per-render label in metadata so `comfy_list` can group siblings. Motivated by the same 2026-12-13 test: the head-to-toe frame lost face detail, the 3/4 crop read cleanly, and pairing them was the only way to have both. | S–M |
+| 32 | **Pixel-art post-process** (`comfy_pixelate`) | *Done.* Box-downscale to a logical grid (16–512), optional palette (0–256; 256 max), nearest-neighbour upscale. Runs locally with PIL, no model/server. Guards `comfy_upscale` against smoothing pixel art. | S |
 
 Quick wins left are 5, 9, 17 and 31 — all contained in `core.ts` or a small
 companion module.

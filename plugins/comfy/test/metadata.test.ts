@@ -29,6 +29,7 @@ import {
   pngSize,
   readPngText,
   outputPathFor,
+  pixelateDimensions,
   readRenderInfo,
   resolveOutputConfig,
   resolveReplaySource,
@@ -849,4 +850,25 @@ test("extended style presets produce prompt tokens", () => {
   assert.match(pixel.prompt, /^a fox, pixel art, 16-bit/)
   assert.match(pixel.negativePrompt, /blurry, photo, 3d render/)
   assert.equal(applyStyle("watercolor", "flux3", "a fox", "").prompt, "A watercolor painting of a fox")
+})
+
+test("pixelateDimensions preserves aspect on a logical grid", () => {
+  assert.deepEqual(pixelateDimensions(768, 768, 128, 8), {
+    logicalWidth: 128,
+    logicalHeight: 128,
+    width: 1024,
+    height: 1024,
+  })
+  assert.deepEqual(pixelateDimensions(1024, 512, 128, 8), {
+    logicalWidth: 128,
+    logicalHeight: 64,
+    width: 1024,
+    height: 512,
+  })
+  assert.deepEqual(pixelateDimensions(1000, 500, 96, 10), {
+    logicalWidth: 96,
+    logicalHeight: 48,
+    width: 960,
+    height: 480,
+  })
 })

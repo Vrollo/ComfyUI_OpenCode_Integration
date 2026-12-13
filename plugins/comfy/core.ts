@@ -132,6 +132,34 @@ export interface UpscaleResult {
   durationMs: number
 }
 
+export interface PixelateInput {
+  /** Source render: PNG path (or its .png.json), relative to `sessionDir`, or "last". */
+  from: string
+  /** Logical long side in pixels (16–512). Default 128. */
+  size?: number
+  /** Palette size, 0 to skip quantization. Default 24. */
+  colors?: number
+  /** Nearest-neighbour output scale (1–16). Default 8. */
+  scale?: number
+  /** Floyd–Steinberg dithering when quantizing. Default false. */
+  dither?: boolean
+  /** Output path; defaults to <source>-pixel-<size>.png next to the source. */
+  path?: string
+}
+
+export interface PixelateResult {
+  path: string
+  from: string
+  width: number
+  height: number
+  logicalWidth: number
+  logicalHeight: number
+  size: number
+  colors: number
+  scale: number
+  durationMs: number
+}
+
 export interface EditInput {
   /** Source render: PNG path (or its .png.json), relative to `sessionDir`, or "last". */
   from: string
@@ -210,10 +238,12 @@ export interface RenderMetadata {
   scheduler: string
   promptId: string
   durationMs: number
-  /** "generate" (default), "upscale" or "edit". */
-  kind?: "generate" | "upscale" | "edit"
+  /** "generate" (default), "upscale", "edit" or "pixelate". */
+  kind?: "generate" | "upscale" | "edit" | "pixelate"
   /** Present on upscaled files. */
   upscale?: { model: string; from: string; factor: number }
+  /** Present on pixelated files. */
+  pixelate?: { from: string; size: number; colors: number; scale: number; dither: boolean }
   /** Present on edited files: what changed and how much. */
   edit?: {
     from: string
@@ -246,9 +276,11 @@ export interface RenderInfo {
   /** Reference images recorded with the render. */
   reference?: string[]
   /** Present on upscaled files; absent means a generated render. */
-  kind?: "generate" | "upscale" | "edit"
+  kind?: "generate" | "upscale" | "edit" | "pixelate"
   /** Present on upscaled files: what produced them. */
   upscale?: { model: string; from: string; factor: number }
+  /** Present on pixelated files. */
+  pixelate?: RenderMetadata["pixelate"]
   /** Present on edited files. */
   edit?: RenderMetadata["edit"]
   /** Which source supplied the fields: sidecar/PNG metadata, ComfyUI's graph, or the filename. */
@@ -1576,6 +1608,7 @@ function pickMetadata(meta: Partial<RenderMetadata>): Partial<RenderInfo> {
     "lora",
     "kind",
     "upscale",
+    "pixelate",
     "edit",
   ] as const) {
     if (meta[key] !== undefined) out[key] = meta[key] as never
@@ -1742,6 +1775,11 @@ export function resolveReplaySource(sessionDir: string, spec: string): RenderInf
   if (info.kind === "edit") {
     throw new Error(
       `${source} is an edit, not a generation. Edit its source again (comfy_edit), or replay_from the source render.`,
+    )
+  }
+  if (info.kind === "pixelate") {
+    throw new Error(
+      `${source} is a pixelated post-process, not a generation. Replay its source render, or run comfy_pixelate again.`,
     )
   }
   if (!info.prompt?.trim()) {
@@ -2385,6 +2423,137 @@ export async function edit(
   }
 }
 
+const PIXELATE_SCRIPT = `
+import sys, json
+from PIL import Image
+src, dst, lw, lh, colors, scale, dither = sys.argv[1:]
+lw, lh, scale, colors = int(lw), int(lh), int(scale), int(colors)
+Resampling = getattr(Image, "Resampling", Image)
+Quantize = getattr(Image, "Quantize", Image)
+Dither = getattr(Image, "Dither", Image)
+im = Image.open(src).convert("RGB").resize((lw, lh), Resampling.BOX)
+if colors > 0:
+    mode = Dither.FLOYDSTEINBERG if dither == "1" else Dither.NONE
+    im = im.quantize(colors=colors, method=Quantize.MEDIANCUT, dither=mode).convert("RGB")
+im = im.resize((lw * scale, lh * scale), Resampling.NEAREST)
+im.save(dst)
+print(json.dumps({"width": lw * scale, "height": lh * scale}))
+`
+
+/** Logical grid and output size for pixelation, preserving aspect ratio. */
+export function pixelateDimensions(
+  width: number,
+  height: number,
+  size: number,
+  scale: number,
+): { logicalWidth: number; logicalHeight: number; width: number; height: number } {
+  const longest = Math.max(width, height)
+  const logicalWidth = Math.max(1, Math.round((width * size) / longest))
+  const logicalHeight = Math.max(1, Math.round((height * size) / longest))
+  return {
+    logicalWidth,
+    logicalHeight,
+    width: logicalWidth * scale,
+    height: logicalHeight * scale,
+  }
+}
+
+/**
+ * Turn a render into true pixel art: box-downscale to a logical grid, optional
+ * palette quantization, then nearest-neighbour upscale. Runs in the ComfyUI
+ * Python (PIL); no model or server is involved.
+ */
+export async function pixelate(
+  cfg: ComfyConfig,
+  sessionDir: string,
+  input: PixelateInput,
+): Promise<PixelateResult> {
+  const started = Date.now()
+  const sourcePath = resolveImageSource(sessionDir, input.from, "pixelate")
+  const sourceSize = pngSize(readFileSync(sourcePath))
+  if (!sourceSize) throw new Error(`Not a PNG: ${sourcePath}`)
+
+  const size = Math.min(512, Math.max(16, Math.round(Number(input.size ?? 128))))
+  const colors = Math.min(256, Math.max(0, Math.round(Number(input.colors ?? 24))))
+  const scale = Math.min(16, Math.max(1, Math.round(Number(input.scale ?? 8))))
+  const dither = input.dither === true
+  const dims = pixelateDimensions(sourceSize.width, sourceSize.height, size, scale)
+
+  const stem = basename(sourcePath).replace(/\.png$/i, "")
+  const target = input.path
+    ? isAbsolute(input.path)
+      ? input.path
+      : resolve(sessionDir, input.path)
+    : join(dirname(sourcePath), `${stem}-pixel-${size}.png`)
+  const finalPath = extname(target) ? target : `${target}.png`
+  if (resolve(finalPath) === resolve(sourcePath)) {
+    throw new Error("Pixelation output would overwrite the source; pass a different path.")
+  }
+  await mkdir(dirname(finalPath), { recursive: true })
+
+  try {
+    execFileSync(
+      cfg.python,
+      [
+        "-c",
+        PIXELATE_SCRIPT,
+        sourcePath,
+        finalPath,
+        String(dims.logicalWidth),
+        String(dims.logicalHeight),
+        String(colors),
+        String(scale),
+        dither ? "1" : "0",
+      ],
+      { encoding: "utf8", timeout: 120_000 },
+    )
+  } catch (error) {
+    throw new Error(`Pixelation failed (${cfg.python} + PIL): ${(error as Error).message}`)
+  }
+
+  const outSize = pngSize(readFileSync(finalPath)) ?? { width: dims.width, height: dims.height }
+  const sourceMeta = readRenderInfo(sourcePath)
+  const metadata: RenderMetadata = {
+    version: 1,
+    createdAt: Date.now(),
+    file: basename(finalPath),
+    prompt: sourceMeta?.prompt ?? "",
+    negativePrompt: sourceMeta?.negativePrompt ?? "",
+    model: sourceMeta?.model ?? "unknown",
+    modelLabel: sourceMeta?.model ?? "Pixelated",
+    seed: sourceMeta?.seed ?? 0,
+    width: outSize.width,
+    height: outSize.height,
+    steps: 0,
+    sampler: "pixelate",
+    scheduler: "nearest",
+    promptId: "pixelate",
+    durationMs: Date.now() - started,
+    kind: "pixelate",
+    pixelate: {
+      from: sourcePath,
+      size,
+      colors,
+      scale,
+      dither,
+    },
+  }
+  await writeRenderFiles(finalPath, readFileSync(finalPath), metadata)
+
+  return {
+    path: finalPath,
+    from: sourcePath,
+    width: outSize.width,
+    height: outSize.height,
+    logicalWidth: dims.logicalWidth,
+    logicalHeight: dims.logicalHeight,
+    size,
+    colors,
+    scale,
+    durationMs: Date.now() - started,
+  }
+}
+
 /**
  * Resample an existing render with a local upscale model. Composition is
  * preserved because the prompt never runs again: this is not a re-generation.
@@ -2396,6 +2565,11 @@ export async function edit(
 ): Promise<UpscaleResult> {
   const started = Date.now()
   const sourcePath = resolveUpscaleSource(sessionDir, input.from)
+  if (readRenderInfo(sourcePath)?.kind === "pixelate") {
+    throw new Error(
+      "That file is pixel art; comfy_upscale would smooth it. Use comfy_pixelate with a larger scale instead.",
+    )
+  }
   const sourceBytes = readFileSync(sourcePath)
   const sourceSize = pngSize(sourceBytes)!
   const requestedScale = input.scale === 2 ? 2 : 4

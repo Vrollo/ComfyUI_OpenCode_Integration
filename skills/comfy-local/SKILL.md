@@ -23,6 +23,7 @@ nothing after setup.
 | `comfy_edit` | img2img edit of an existing render, optionally masked; keeps size/prompt/seed. |
 | `comfy_reference` | Generate on FLUX3/FLUX2 from 1–4 reference images; identity/product consistency. |
 | `comfy_upscale` | Resample an existing render (2x/4x ESRGAN); same image, more pixels. |
+| `comfy_pixelate` | True pixel art: logical grid + palette + nearest-neighbour; no model load. |
 | `comfy_list` | Recent renders with prompt, seed, model and size. |
 | `comfy_status` | Server state, installed models, resolved output dir. |
 | `comfy_stop_server` | Stop ComfyUI to free VRAM; the next render restarts it. |
@@ -94,6 +95,12 @@ character/product consistent. 1–4 references;
 size comes from `aspect`/`width`/`height`. It guides identity, not a pixel copy.
 Metadata records the references and `replay_from` inherits them.
 
+`comfy_pixelate({ from, size, colors, scale, dither })` turns a pixel-style
+render into true pixel art: box-downscale to a logical long side (16–512),
+optional palette (0–256; 256 max; 0 = none), then nearest-neighbour upscale.
+64/96/128 logical sizes; 8/16/24/32/64/128/256 colours. Runs locally, no model
+load. Never `comfy_upscale` pixel art — it smooths the grid.
+
 ## Where images go
 
 - Default: the **resolved output directory**, then
@@ -151,7 +158,8 @@ Limits to state plainly:
 - Anime/manga, watercolor/ink and pixel art are SDXL **fine-tune/LoRA**
   territory; bare SDXL is a draft. LoRA chains/style packs work on SDXL; only
   the pixel test LoRA is installed, so other media styles need their own LoRA.
-  FLUX/Z-Image LoRA loading is not wired.
+  FLUX/Z-Image LoRA loading is not wired. For true pixel grids use
+  `comfy_pixelate` after the render.
 - Blueprints, maps and technical diagrams are not reliable, especially labels;
   they need ControlNet or a line-art add-on.
 - Logos and dense typography are drafts; models do not produce editable vectors,

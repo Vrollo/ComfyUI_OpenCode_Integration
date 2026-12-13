@@ -25,6 +25,7 @@ import {
   isRunning,
   listRenders,
   loadConfig,
+  pixelate,
   resolveOutputConfig,
   stopServer,
   upscale,
@@ -448,7 +449,9 @@ export default Plugin.define({
                 ? `UPSCALE ${render.upscale?.factor ?? "?"}x from ${render.upscale?.from ? basename(render.upscale.from) : "?"}`
                 : render.kind === "edit"
                   ? `EDIT ${render.edit?.strength ?? "?"} from ${render.edit?.from ? basename(render.edit.from) : "?"}${render.edit?.mask ? " (masked)" : ""}`
-                  : steps
+                  : render.kind === "pixelate"
+                    ? `PIXELATE ${render.pixelate?.size ?? "?"}px/${render.pixelate?.colors ?? "?"}c`
+                    : steps
             lines.push(
               `seed ${render.seed ?? "?"} | ${model} | ${size} | ${detail} | ${new Date(render.mtimeMs).toISOString()}`,
             )
@@ -655,7 +658,7 @@ export default Plugin.define({
       editor.add({
         name: "comfy_upscale",
         description:
-          "Upscale an existing render with a local ESRGAN-family model. Composition is preserved because the prompt does not run again, so this is the way to turn a fast low-resolution concept into a production-resolution image. Saved next to the source as <name>-<factor>x.png by default.",
+          "Upscale an existing render with a local ESRGAN-family model. Composition is preserved because the prompt does not run again, so this is the way to turn a fast low-resolution concept into a production-resolution image. Saved next to the source as <name>-<factor>x.png by default. Refuses pixelated files; use comfy_pixelate for those.",
         input: {
           type: "object",
           properties: {
@@ -708,6 +711,72 @@ export default Plugin.define({
           return {
             content: [
               `Upscaled ${result.sourceWidth}x${result.sourceHeight} to ${result.width}x${result.height} (${result.factor}x) with ${result.upscaleModel} in ${seconds}s.`,
+              `Source: ${result.from}`,
+              `Saved to: ${result.path}`,
+            ].join("\n"),
+          }
+        },
+      })
+
+      editor.add({
+        name: "comfy_pixelate",
+        description:
+          "Turn a render into true pixel art: box-downscale to a logical grid, optionally quantize the palette, then nearest-neighbour upscale. Runs locally in the ComfyUI Python (PIL), with no model or server load. Use this after a pixel-style/LoRA render; do not use comfy_upscale for pixel art.",
+        input: {
+          type: "object",
+          properties: {
+            from: {
+              type: "string",
+              description:
+                "Source render: PNG path (or its .png.json), relative to the session directory, or \"last\".",
+            },
+            size: {
+              type: "integer",
+              minimum: 16,
+              maximum: 512,
+              description: "Logical long side in pixels. 64/96/128 for sprites; default 128.",
+            },
+            colors: {
+              type: "integer",
+              minimum: 0,
+              maximum: 256,
+              description:
+                "Palette size after downscaling: 8, 16, 24, 32, 64, 128 or 256 (indexed-PNG max). 0 disables quantization. Default 24.",
+            },
+            scale: {
+              type: "integer",
+              minimum: 1,
+              maximum: 16,
+              description: "Nearest-neighbour output multiplier. Default 8.",
+            },
+            dither: {
+              type: "boolean",
+              description: "Floyd–Steinberg dithering during quantization. Default false.",
+            },
+            path: {
+              type: "string",
+              description:
+                "Output PNG. Defaults to <source>-pixel-<size>.png next to the source.",
+            },
+          },
+          required: ["from"],
+          additionalProperties: false,
+        },
+        options: { codemode: true },
+        execute: async (raw) => {
+          const input = raw as Record<string, unknown>
+          const result = await pixelate(cfg, sessionDir, {
+            from: String(input.from ?? ""),
+            size: typeof input.size === "number" ? input.size : undefined,
+            colors: typeof input.colors === "number" ? input.colors : undefined,
+            scale: typeof input.scale === "number" ? input.scale : undefined,
+            dither: input.dither === true,
+            path: input.path ? String(input.path) : undefined,
+          })
+          const seconds = (result.durationMs / 1000).toFixed(1)
+          return {
+            content: [
+              `Pixelated ${result.width}x${result.height} from a ${result.logicalWidth}x${result.logicalHeight} grid (${result.size}px long side, ${result.colors || "no"} colours, ${result.scale}x nearest) in ${seconds}s.`,
               `Source: ${result.from}`,
               `Saved to: ${result.path}`,
             ].join("\n"),
