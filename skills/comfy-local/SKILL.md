@@ -20,6 +20,7 @@ nothing after setup.
 | Tool | Purpose |
 | --- | --- |
 | `comfy_generate` | Text-to-image; returns the saved PNG path. |
+| `comfy_edit` | img2img edit of an existing render, optionally masked; keeps size/prompt/seed. |
 | `comfy_upscale` | Resample an existing render (2x/4x ESRGAN); same image, more pixels. |
 | `comfy_list` | Recent renders with prompt, seed, model and size. |
 | `comfy_status` | Server state, installed models, resolved output dir. |
@@ -63,6 +64,13 @@ negatives merged with yours.
 `RealESRGAN_x2plus`/`x4plus` from ComfyUI's `models/upscale_models`. It never
 runs the prompt, so the composition survives. Upscaled files are labelled
 `UPSCALE <n>x` in `comfy_list` and rejected by `replay_from`.
+
+`comfy_edit({ from, prompt?, strength?, mask?, mask_box?, ... })` re-renders an
+existing image. Size, prompt, model and seed default to the source. `strength`
+0.1–0.25 is a polish pass, 0.6–0.8 repaints an object. A mask PNG (white = edit,
+same size as the source) or `mask_box: {x,y,width,height}` restricts the change;
+`mask_feather` defaults to 12 px for boxes. Edited files are labelled `EDIT …`
+and rejected by `replay_from` — edit the source again instead.
 
 ## Where images go
 
@@ -126,6 +134,23 @@ Wired but not yet enabled: FLUX 3 Klein and MiniMax H3 (files on disk, no graph)
   also the filename suffix in `art/comfy/`, and `comfy_list` shows it without
   opening the file.
 
+## Editing an image
+
+- `comfy_edit` is the answer to "edit the image I just made": same size, prompt,
+  model and seed by default, no need to repeat them.
+- Whole-image changes: `strength: 0.15–0.3` polishes, 0.4–0.6 restyles, 0.7+
+  redraws. Masked changes: use `mask_box` around the object and a strength of
+  0.6–0.8; the rest of the frame stays (measured: outside-mask MAD 0.018).
+- White mask areas are re-drawn. Feather to hide the seam (`mask_feather` 12–24),
+  grow a little for glow/hair (`mask_grow` 4–8), and keep masks outside
+  `art/comfy` so they do not clutter the render list.
+- Masks repaint everything inside, including background behind the subject; make
+  them as tight as the edit allows. No dedicated inpaint checkpoint/ControlNet
+  yet, so high strength can leave seams — say so rather than promising a retouch.
+- For "same image, more pixels" use `comfy_upscale`, not `comfy_edit` at a bigger
+  size (the size always follows the source).
+
+
 ## Drafts then production
 
 Iterate cheaply, then promote the chosen frame — do not "replay at 2048" and
@@ -157,9 +182,10 @@ model recommendations:
 ```
 
 Read it when the user asks about enhancements, per-project output directories,
-licences, or which models to add next. Top planned items: image-to-image/edit
-tool, FLUX 3 Klein graph, LoRA/sampler overrides, prompt enhancement, tiled
-upscale for 4K, and a per-project output directory (`.opencode/comfy.json`).
+licences, or which models to add next. Top planned items: ControlNet structure
+locking and a dedicated inpaint checkpoint, FLUX 3 Klein graph, LoRA/sampler
+overrides, prompt enhancement, tiled upscale for 4K, and a per-project output
+directory (`.opencode/comfy.json`).
 
 ## Source
 

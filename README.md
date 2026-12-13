@@ -2,7 +2,8 @@
 
 Local image generation for [OpenCode](https://opencode.ai): a plugin that turns a
 local [ComfyUI](https://github.com/comfyanonymous/ComfyUI) install into the
-`comfy_generate` tool, plus a skill that tells every agent the tool exists.
+`comfy_generate`, `comfy_edit` and `comfy_upscale` tools, plus a skill that tells
+every agent the tools exist.
 
 Free, offline, GPU-only, no uploads, no per-image cost.
 
@@ -10,10 +11,10 @@ Free, offline, GPU-only, no uploads, no per-image cost.
 
 ```
 plugins/comfy/            the plugin (installed to ~/.config/opencode/plugins/comfy)
-├── index.ts              tool definitions: comfy_generate, comfy_upscale, comfy_list,
-│                         comfy_status, comfy_stop_server
+├── index.ts              tool definitions: comfy_generate, comfy_edit, comfy_upscale,
+│                         comfy_list, comfy_status, comfy_stop_server
 ├── core.ts               ComfyUI client, graphs, server lifecycle, config, render metadata
-├── test/metadata.test.ts  PNG/metadata/upscale tests (no GPU or server needed)
+├── test/metadata.test.ts  metadata, presets, edit graphs, upscale tests (no GPU)
 └── README.md             reference: verified timings, options, limitations, roadmap
 skills/comfy-local/
 └── SKILL.md              discoverability for agents (installed under ~/.config/opencode/skills)
@@ -125,6 +126,14 @@ await tools.comfy_generate({
   count: 3,
 })
 
+// Local edit: change one object, keep the rest of the frame
+await tools.comfy_edit({
+  from: "art/comfy/moto-study/base-b.png",
+  prompt: "a futuristic motorcycle with a bright orange fairing",
+  mask_box: { x: 300, y: 95, width: 460, height: 350 },
+  strength: 0.75,
+})
+
 await tools.comfy_stop_server() // free the GPU when done
 ```
 
@@ -167,9 +176,9 @@ Full strengths/weaknesses table: [Model profiles](plugins/comfy/README.md#model-
 (`<epoch-ms>-<seed>.png`). With a fixed seed, small local edits — eyes, clothes,
 expression, background, lighting — leave the rest of the image almost untouched.
 Identity-bearing words (age, ethnicity, face description) re-cast the subject
-even at the same seed: the seed fixes the room, not the sitter. Pixel-stable
-edits need image-to-image or inpainting, still on the roadmap; see
-[Seeds and editing](plugins/comfy/README.md#seeds-and-editing).
+even at the same seed: the seed fixes the room, not the sitter. For edits that
+must keep the image itself, use `comfy_edit` (img2img, optionally masked) rather
+than seed reuse; see [Editing an image](plugins/comfy/README.md#editing-an-image).
 
 ## Docs
 

@@ -10,6 +10,8 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import {
   applyStyle,
+  buildEditGraph,
+  clampMaskBox,
   fitSize,
   injectPngText,
   listRenders,
@@ -387,4 +389,130 @@ test("outputPathFor adds a batch suffix only when there are several images", () 
   assert.equal(outputPathFor("out/foo.png", "/art", 7, ".png", 0, 1), "out/foo.png")
   assert.equal(outputPathFor("out/foo.png", "/art", 7, ".png", 1, 2), "out/foo-02.png")
   assert.equal(outputPathFor("out/foo", "/art", 7, ".png", 0, 2), "out/foo-01.png")
+})
+
+test("clampMaskBox keeps coordinates inside the image", () => {
+  assert.deepEqual(clampMaskBox({ x: 10, y: 20, width: 100, height: 50 }, 1024, 512), {
+    x: 10,
+    y: 20,
+    width: 100,
+    height: 50,
+  })
+  assert.deepEqual(clampMaskBox({ x: -10, y: -5, width: 100, height: 50 }, 1024, 512), {
+    x: 0,
+    y: 0,
+    width: 90,
+    height: 45,
+  })
+  assert.deepEqual(clampMaskBox({ x: 1000, y: 500, width: 100, height: 50 }, 1024, 512), {
+    x: 1000,
+    y: 500,
+    width: 24,
+    height: 12,
+  })
+  assert.throws(() => clampMaskBox({ x: 2000, y: 0, width: 10, height: 10 }, 1024, 512), /outside/)
+  assert.throws(() => clampMaskBox({ x: 0, y: 0, width: 0, height: 10 }, 1024, 512), /positive/)
+})
+
+test("buildEditGraph wires img2img and the mask branch", () => {
+  const cfg = { home: "/nonexistent" } as ComfyConfig
+  const base = {
+    image: "uploaded.png",
+    prompt: "a red fox",
+    negativePrompt: "blurry",
+    width: 1024,
+    height: 512,
+    steps: 25,
+    seed: 7,
+    strength: 0.4,
+  }
+
+  const plain = buildEditGraph(cfg, "sdxl", base)
+  const plainTypes = Object.values(plain).map((node) => node.class_type)
+  assert.ok(plainTypes.includes("VAEEncode"))
+  assert.ok(!plainTypes.includes("SetLatentNoiseMask"))
+  const plainSampler = Object.values(plain).find((node) => node.class_type === "KSampler")!
+  assert.equal(plainSampler.inputs.denoise, 0.4)
+
+  const boxed = buildEditGraph(cfg, "sdxl", {
+    ...base,
+    mask: { kind: "box", x: 100, y: 50, width: 300, height: 200, invert: false },
+    grow: 8,
+    feather: 12,
+  })
+  const nodes = Object.entries(boxed)
+  const composite = nodes.find(([, node]) => node.class_type === "MaskComposite")!
+  assert.equal(composite[1].inputs.x, 100)
+  assert.equal(composite[1].inputs.y, 50)
+  assert.equal(composite[1].inputs.operation, "add")
+  assert.ok(nodes.some(([, node]) => node.class_type === "FeatherMask"))
+  assert.ok(nodes.some(([, node]) => node.class_type === "GrowMask"))
+  const noiseMask = nodes.find(([, node]) => node.class_type === "SetLatentNoiseMask")
+  assert.ok(noiseMask, "box mask sets a latent noise mask")
+
+  const fileMask = buildEditGraph(cfg, "sdxl", {
+    ...base,
+    mask: { kind: "file", name: "mask.png", invert: true },
+  })
+  const loader = Object.values(fileMask).find((node) => node.class_type === "LoadImageMask")
+  assert.equal(loader?.inputs.channel, "red")
+  assert.ok(Object.values(fileMask).some((node) => node.class_type === "InvertMask"))
+})
+
+test("buildEditGraph uses the Z-Image loaders and VAE", () => {
+  const cfg = { home: "/nonexistent" } as ComfyConfig
+  const graph = buildEditGraph(cfg, "z-image-turbo", {
+    image: "uploaded.png",
+    prompt: "a red fox",
+    negativePrompt: "",
+    width: 1024,
+    height: 512,
+    steps: 8,
+    seed: 7,
+    strength: 0.3,
+  })
+  const types = Object.values(graph).map((node) => node.class_type)
+  assert.ok(types.includes("UNETLoader"))
+  assert.ok(types.includes("VAELoader"))
+  assert.ok(types.includes("ModelSamplingAuraFlow"))
+  const encode = Object.values(graph).find((node) => node.class_type === "VAEEncode")!
+  assert.deepEqual(encode.inputs.vae, ["3", 0])
+})
+
+test("readRenderInfo exposes edit metadata", () => {
+  const dir = mkdtempSync(join(tmpdir(), "comfy-edit-meta-"))
+  try {
+    const png = join(dir, "5000-42-edit.png")
+    writeFileSync(png, minimalPng())
+    writeFileSync(
+      `${png}.json`,
+      JSON.stringify({
+        seed: 42,
+        prompt: "edited",
+        kind: "edit",
+        edit: { from: "/src.png", strength: 0.4, mask: { kind: "box", x: 1, y: 2, width: 3, height: 4 } },
+      }),
+    )
+    const info = readRenderInfo(png)
+    assert.equal(info?.kind, "edit")
+    assert.equal(info?.edit?.strength, 0.4)
+    assert.equal(info?.edit?.mask?.kind, "box")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("listRenders ignores masks and other PNGs that are not renders", () => {
+  const dir = mkdtempSync(join(tmpdir(), "comfy-list-masks-"))
+  try {
+    writeFileSync(join(dir, "mask.png"), minimalPng())
+    writeFileSync(join(dir, "reference.png"), minimalPng())
+    writeFileSync(join(dir, "7000-99.png"), minimalPng())
+
+    const renders = listRenders(dir)
+    assert.deepEqual(renders.map((render) => render.file), ["7000-99.png"])
+    assert.equal(renders[0]?.seed, 99)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

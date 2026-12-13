@@ -19,6 +19,7 @@ opencode service restart
 | Tool | Purpose |
 | --- | --- |
 | `comfy_generate` | Text-to-image with style/aspect presets and 1–4 variations. Saves a PNG plus metadata, returns its absolute path(s). |
+| `comfy_edit` | img2img edit of an existing render, optionally inside a mask (PNG or box). Same size, prompt, model and seed by default. |
 | `comfy_upscale` | Resample an existing render with a local ESRGAN model; keeps the composition. |
 | `comfy_list` | Recent renders, newest first, with prompt/seed/model/size. |
 | `comfy_status` | Server state, installed models and upscalers, config, output directory. |
@@ -107,12 +108,13 @@ Practical rule:
 2. **Identity-bearing words re-cast the subject**, even at a fixed seed. The seed
    guarantees the room, not the sitter. Do not use seed reuse to "keep the same
    person" while rewriting age, ethnicity or face description.
-3. **Pixel-stable edits need image conditioning** — image-to-image, inpainting,
-   ControlNet or a reference latent — not a better seed.
+3. **Pixel-stable edits need image conditioning** — use `comfy_edit`
+   (image-to-image, optionally masked) rather than a better seed. ControlNet
+   structure locking remains open.
 
 So when a subject drifts, stop re-rolling seeds and change approach: reuse the
-seed for variations, and use `comfy_edit` (with the metadata from item 10 and the
-render list in item 14) when the image itself is the thing that matters.
+seed for variations, and use `comfy_edit` when the image itself is the thing
+that matters (see [Editing an image](#editing-an-image)).
 
 
 ## Usage
@@ -151,6 +153,17 @@ await tools.comfy_generate({
   count: 3, // three variations in one pass
 })
 
+// Localised edit: recolour the bike, leave the city alone
+await tools.comfy_edit({
+  from: "art/comfy/moto-study/base-b.png",
+  prompt: "a futuristic motorcycle with a bright orange fairing and white panels",
+  mask_box: { x: 300, y: 95, width: 460, height: 350 },
+  strength: 0.75,
+})
+
+// Polish pass: same prompt and seed as the source, only 0.2 strength
+await tools.comfy_edit({ from: "last", strength: 0.2 })
+
 // Slower, more traditional model with a negative prompt
 await tools.comfy_generate({
   prompt: "A lighthouse in a storm, cinematic",
@@ -187,6 +200,68 @@ await tools.comfy_stop_server()
 | `model` | auto | Exact file name in `models/upscale_models`, e.g. `RealESRGAN_x4plus.pth`. |
 | `path` | `<source>-<factor>x.png` | Absolute, or relative to the session directory. |
 | `auto_start` | `true` | Start ComfyUI if the API is unreachable. |
+
+`comfy_edit` options:
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `from` | required | PNG path (or its `.png.json`), relative to the session dir, or `"last"`. |
+| `prompt` | source's prompt | What the result should look like. |
+| `negative_prompt` | source's negative | |
+| `model` | source's model | `z-image-turbo` or `sdxl`. |
+| `strength` | 0.35 | 0.05–0.95 denoise: polish ↔ redraw. |
+| `steps` | model default | 1–60. |
+| `mask` | — | White-on-black PNG, same size as the source; white is redrawn. |
+| `mask_box` | — | `{x, y, width, height}` in source pixels. Mutually exclusive with `mask`. |
+| `mask_invert` | `false` | Edit black instead of white. |
+| `mask_grow` | 0 | Expand the mask (px) to cover fringes. |
+| `mask_feather` | 12 (box), 0 (PNG) | Soften the mask edge (px) to hide the seam. |
+| `style` | — | Optional style preset for the edit prompt. |
+| `seed` | source's seed | Reproducible edits by default. |
+| `seed_from` | — | Another render's seed, or `"last"`. |
+| `path` | `art/comfy/<epoch-ms>-<seed>-edit.png` | Absolute or session-relative. |
+| `auto_start` | `true` | Start ComfyUI if the API is unreachable. |
+
+## Editing an image
+
+`comfy_edit` encodes the source PNG into a latent, re-noises it at `strength`,
+and samples again. Size, prompt, model and seed default to the source, so
+`{ from: "last", strength: 0.2 }` is a polish pass, and
+`{ from: "…", prompt: "…", mask_box }` is a local restyle. It is a re-render
+conditioned on the image, not a pixel edit.
+
+| `strength` | Effect (guideline) |
+| --- | --- |
+| 0.10–0.25 | Polish: cleaner detail, same picture. Measured at 0.2: MAD 0.028, edge correlation 0.91. |
+| 0.30–0.50 | Material, light or palette drift while keeping the frame. |
+| 0.60–0.80 | Repaint an object, keeping its silhouette. |
+| 0.90+ | Near redraw; the source mostly supplies layout. |
+
+### Masks
+
+- A mask PNG must be the **same size** as the source, white where the image may
+  change and black where it must not.
+- `mask_box: {x, y, width, height}` is the quick alternative for "this object".
+  It is clamped to the image; `mask_feather` defaults to 12 px for boxes so the
+  edge blends.
+- `mask_grow` expands the region to cover fringes (hair, glow, motion blur);
+  `mask_invert` flips white/black.
+- Measured on the motorcycle at `strength: 0.75` with a 460×350 box: inside the
+  mask MAD 0.198 (repainted), outside 0.018 (the rest of the city, reflections
+  and rider pose stay). A whole-image polish at 0.2 is MAD 0.028.
+- Everything inside the mask can change, including background behind the
+  subject — make the mask as tight as the edit allows.
+- Keep masks outside `art/comfy/` (e.g. `art/masks/`). `comfy_list` ignores
+  unseeded PNGs, but separating them avoids mistakes with `"last"`.
+
+A masked edit with the base model is capable but not a dedicated inpainting
+pipeline: at high strength a seam or invented detail can appear at the mask
+edge. Feather generously, grow the mask slightly, or paint a looser mask. A
+real inpaint checkpoint and ControlNet conditioning remain open (roadmap 1).
+
+Edited files record `kind: "edit"` with the source, strength and mask;
+`comfy_list` labels them `EDIT …` and `replay_from` refuses them — edit the
+source again instead.
 
 ## Styles and aspect presets
 
@@ -580,9 +655,10 @@ environment (`opencode service set env NAME value`). They override the file:
   disk but need their own graphs (see recommendations).
 - **Batches are capped at four images per call.** Enough for drafting, safe for
   24 GB of VRAM; larger batches need more memory than the cap allows.
-- **No image-to-image or editing.** The tool is text-to-image only. `/upload/image`
-  is used solely by `comfy_upscale`, which resamples an existing PNG and never
-  runs the prompt or sampler.
+- **Editing is img2img + mask only.** `comfy_edit` re-renders the source rather
+  than moving pixels; there is no dedicated inpaint checkpoint and no ControlNet
+  yet, so a high-strength masked edit can leave a seam or invented detail at the
+  mask edge.
 - **Fixed sampling recipes.** Sampler, scheduler, CFG and shift come from the
   model spec; there is no per-call override or LoRA chain.
 - **MiniMax `int8_convrot` weights are unverified here.** The 21 GB diffusion
@@ -598,7 +674,7 @@ not necessarily lower value — they are newer asks.
 
 | # | Enhancement | Why it matters | Effort |
 | --- | --- | --- | --- |
-| 1 | **Image-to-image / edit tool** (`comfy_edit`) | Takes an existing PNG plus an instruction: `POST /upload/image`, `LoadImage`, a denoise/strength knob for img2img, an optional mask for inpainting, a ControlNet branch to lock structure, and `seed_from` to reuse the original seed. This is the real fix for "edit the image I just made" — seed reuse alone only fixes the noise (see [Seeds and editing](#seeds-and-editing)). | M–L |
+| 1 | **Image-to-image / edit tool** (`comfy_edit`) | *Done (img2img + mask).* `comfy_edit` uploads the source, encodes it, re-noises at a `strength`, and optionally restricts changes to a PNG or box mask; prompt/model/size/seed default to the source. A ControlNet branch (structure lock) and a dedicated inpaint checkpoint remain open. | M–L |
 | 2 | **FLUX 3 Klein graph** | Best quality per second among the files already installed; no download needed. | S |
 | 3 | **Batch size + multi-return** | *Done.* `count: 1–4` renders variations in one pass via the model's native batch; files get `-01…` suffixes and metadata records the index. | S |
 | 4 | **Dynamic model discovery** | Read `UNETLoader` / `CheckpointLoaderSimple` options from `/object_info` instead of hard-coding specs; makes new checkpoints self-registering. | M |
@@ -740,7 +816,7 @@ ComfyUI_OpenCode_Integration/
 ├── plugins/comfy/
 │   ├── index.ts            plugin definition, tool schemas, progress plumbing
 │   ├── core.ts             HTTP client, graphs, server lifecycle, config, metadata
-│   ├── test/metadata.test.ts  PNG, metadata, replay and upscaler tests (no GPU, no server)
+│   ├── test/metadata.test.ts  metadata, presets, edit graph and upscaler tests (no GPU)
 │   └── README.md           this file
 └── skills/comfy-local/
     └── SKILL.md            advertises the tools and points here for details

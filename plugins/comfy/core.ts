@@ -110,6 +110,46 @@ export interface UpscaleResult {
   durationMs: number
 }
 
+export interface EditInput {
+  /** Source render: PNG path (or its .png.json), relative to `sessionDir`, or "last". */
+  from: string
+  /** Optional: the source's recorded prompt is used when omitted. */
+  prompt?: string
+  negativePrompt?: string
+  model?: string
+  /** Denoise strength, 0.05–0.95. Low keeps the image, high redraws more. */
+  strength?: number
+  steps?: number
+  /** White-on-black mask PNG; white areas are re-drawn. */
+  mask?: string
+  /** Rectangular mask in source pixels, as an alternative to a mask PNG. */
+  maskBox?: { x: number; y: number; width: number; height: number }
+  maskInvert?: boolean
+  maskGrow?: number
+  maskFeather?: number
+  style?: string
+  seed?: number
+  seedFrom?: string
+  path?: string
+  autoStart?: boolean
+}
+
+export interface EditResult {
+  path: string
+  from: string
+  model: string
+  promptId: string
+  seed: number
+  width: number
+  height: number
+  steps: number
+  strength: number
+  masked: boolean
+  durationMs: number
+  style?: string
+  seedFrom?: string
+}
+
 /** Metadata written next to (and inside) every render. */
 export interface RenderMetadata {
   version: 1
@@ -135,10 +175,19 @@ export interface RenderMetadata {
   scheduler: string
   promptId: string
   durationMs: number
-  /** "generate" (default) or "upscale". */
-  kind?: "generate" | "upscale"
+  /** "generate" (default), "upscale" or "edit". */
+  kind?: "generate" | "upscale" | "edit"
   /** Present on upscaled files. */
   upscale?: { model: string; from: string; factor: number }
+  /** Present on edited files: what changed and how much. */
+  edit?: {
+    from: string
+    strength: number
+    mask?: { kind: "box"; x: number; y: number; width: number; height: number } | { kind: "file"; path: string }
+    invert?: boolean
+    grow?: number
+    feather?: number
+  }
 }
 
 /** What can be recovered about a render, and from where. */
@@ -157,9 +206,11 @@ export interface RenderInfo {
   style?: string
   aspect?: string
   /** Present on upscaled files; absent means a generated render. */
-  kind?: "generate" | "upscale"
+  kind?: "generate" | "upscale" | "edit"
   /** Present on upscaled files: what produced them. */
   upscale?: { model: string; from: string; factor: number }
+  /** Present on edited files. */
+  edit?: RenderMetadata["edit"]
   /** Which source supplied the fields: sidecar/PNG metadata, ComfyUI's graph, or the filename. */
   source: "metadata" | "comfyui" | "filename"
 }
@@ -973,6 +1024,7 @@ function pickMetadata(meta: Partial<RenderMetadata>): Partial<RenderInfo> {
     "aspect",
     "kind",
     "upscale",
+    "edit",
   ] as const) {
     if (meta[key] !== undefined) out[key] = meta[key] as never
   }
@@ -1064,17 +1116,21 @@ export function listRenders(dir: string, limit = 10, offset = 0): RenderInfo[] {
     })
     .filter((row): row is { path: string; mtimeMs: number } => Boolean(row))
     .sort((a, b) => b.mtimeMs - a.mtimeMs)
-    .slice(offset, offset + limit)
 
-  return rows.map(
-    (row) =>
-      readRenderInfo(row.path) ?? {
-        path: row.path,
-        file: basename(row.path),
-        mtimeMs: row.mtimeMs,
-        source: "filename",
-      },
-  )
+  // Masks and reference images are PNGs too; without a seed or metadata they
+  // are not renders, so keep them out of "recent renders" and "last".
+  return rows
+    .map(
+      (row) =>
+        readRenderInfo(row.path) ?? {
+          path: row.path,
+          file: basename(row.path),
+          mtimeMs: row.mtimeMs,
+          source: "filename",
+        },
+    )
+    .filter((info) => info.seed !== undefined || info.prompt !== undefined)
+    .slice(offset, offset + limit)
 }
 
 async function writeRenderFiles(target: string, bytes: Buffer, meta: RenderMetadata): Promise<void> {
@@ -1129,6 +1185,11 @@ export function resolveReplaySource(sessionDir: string, spec: string): RenderInf
     throw new Error(
       `${source} is an upscaled render (${factor}${info.width}x${info.height}), not a generation. ` +
         `Upscale its source with comfy_upscale, or replay_from the original render.`,
+    )
+  }
+  if (info.kind === "edit") {
+    throw new Error(
+      `${source} is an edit, not a generation. Edit its source again (comfy_edit), or replay_from the source render.`,
     )
   }
   if (!info.prompt?.trim()) {
@@ -1277,12 +1338,12 @@ export function pickUpscaler(cfg: ComfyConfig, requested: string | undefined, fa
   return available.find((name) => preferred.test(name)) ?? available[0]
 }
 
-export function resolveUpscaleSource(sessionDir: string, spec: string): string {
+export function resolveImageSource(sessionDir: string, spec: string, what = "image"): string {
   let path: string
   if (spec === "last") {
     const dir = join(sessionDir, "art", "comfy")
     const [latest] = listRenders(dir, 1)
-    if (!latest) throw new Error(`No renders in ${dir} to upscale.`)
+    if (!latest) throw new Error(`No renders in ${dir} to ${what}.`)
     path = latest.path
   } else {
     path = isAbsolute(spec) ? spec : resolve(sessionDir, spec)
@@ -1290,9 +1351,32 @@ export function resolveUpscaleSource(sessionDir: string, spec: string): string {
 
   // Accepting the sidecar is friendly; the pixels live next door.
   if (/\.json$/i.test(path)) path = path.replace(/\.json$/i, "")
-  if (!existsSync(path)) throw new Error(`upscale source not found: ${path}`)
+  if (!existsSync(path)) throw new Error(`${what} source not found: ${path}`)
   if (!pngSize(readFileSync(path))) throw new Error(`Not a PNG: ${path}`)
   return path
+}
+
+export function resolveUpscaleSource(sessionDir: string, spec: string): string {
+  return resolveImageSource(sessionDir, spec, "upscale")
+}
+
+/** Clamp a mask box to the image, preserving its intent rather than skewing it. */
+export function clampMaskBox(
+  box: { x: number; y: number; width: number; height: number },
+  width: number,
+  height: number,
+): { x: number; y: number; width: number; height: number } {
+  if (![box.x, box.y, box.width, box.height].every((value) => Number.isFinite(value))) {
+    throw new Error("mask_box needs numeric x, y, width and height")
+  }
+  if (box.width <= 0 || box.height <= 0) throw new Error("mask_box width/height must be positive")
+
+  const x = Math.max(0, Math.round(box.x))
+  const y = Math.max(0, Math.round(box.y))
+  const right = Math.min(width, Math.round(box.x + box.width))
+  const bottom = Math.min(height, Math.round(box.y + box.height))
+  if (right <= x || bottom <= y) throw new Error(`mask_box is outside the ${width}x${height} image`)
+  return { x, y, width: right - x, height: bottom - y }
 }
 
 async function uploadImage(
@@ -1326,11 +1410,310 @@ function buildUpscaleGraph(loadedName: string, modelName: string): Graph {
   }
 }
 
+interface EditGraphOptions {
+  /** Uploaded image name inside ComfyUI's input directory. */
+  image: string
+  mask?:
+    | { kind: "file"; name: string; invert: boolean }
+    | { kind: "box"; x: number; y: number; width: number; height: number; invert: boolean }
+  prompt: string
+  negativePrompt: string
+  width: number
+  height: number
+  steps: number
+  seed: number
+  strength: number
+  grow?: number
+  feather?: number
+}
+
+/**
+ * img2img graph, with an optional per-pixel mask. The image is encoded to a
+ * latent, re-noised, and sampled at `strength`; with a mask only the white
+ * part of the latent is noised, so the rest survives untouched.
+ */
+export function buildEditGraph(cfg: ComfyConfig, model: string, opts: EditGraphOptions): Graph {
+  const spec = MODELS[model]
+  if (!spec) throw new Error(`Unknown model "${model}". Available: ${Object.keys(MODELS).join(", ")}`)
+
+  const nodes: Graph = {}
+  let counter = 0
+  const add = (class_type: string, inputs: Record<string, unknown>): string => {
+    const id = String(++counter)
+    nodes[id] = { class_type, inputs }
+    return id
+  }
+
+  let modelRef: [string, number]
+  let vaeRef: [string, number]
+  let positive: string
+  let negative: string
+
+  if (model === "z-image-turbo") {
+    const unet = add("UNETLoader", {
+      unet_name: pickFile(cfg, spec.unetDir, process.env.COMFYUI_ZIMAGE_UNET || spec.unet, spec.unetPattern),
+      weight_dtype: "default",
+    })
+    const clip = add("CLIPLoader", {
+      clip_name: pickFile(cfg, spec.clipDir, process.env.COMFYUI_ZIMAGE_CLIP || spec.clip, spec.clipPattern),
+      type: spec.clipType,
+      device: "default",
+    })
+    const vae = add("VAELoader", {
+      vae_name: pickFile(cfg, spec.vaeDir, process.env.COMFYUI_ZIMAGE_VAE || spec.vae, spec.vaePattern),
+    })
+    positive = add("CLIPTextEncode", { clip: [clip, 0], text: opts.prompt })
+    negative = add("ConditioningZeroOut", { conditioning: [positive, 0] })
+    modelRef = [add("ModelSamplingAuraFlow", { model: [unet, 0], shift: spec.shift ?? 3 }), 0]
+    vaeRef = [vae, 0]
+  } else {
+    const ckpt = add("CheckpointLoaderSimple", {
+      ckpt_name: pickFile(cfg, spec.unetDir, process.env.COMFYUI_SDXL_CKPT || spec.unet, spec.unetPattern),
+    })
+    positive = add("CLIPTextEncode", { clip: [ckpt, 1], text: opts.prompt })
+    negative = add("CLIPTextEncode", { clip: [ckpt, 1], text: opts.negativePrompt })
+    modelRef = [ckpt, 0]
+    vaeRef = [ckpt, 2]
+  }
+
+  const image = add("LoadImage", { image: opts.image })
+  const encoded = add("VAEEncode", { pixels: [image, 0], vae: vaeRef })
+  let latent: [string, number] = [encoded, 0]
+
+  if (opts.mask) {
+    let maskId: string
+    if (opts.mask.kind === "file") {
+      maskId = add("LoadImageMask", { image: opts.mask.name, channel: "red" })
+    } else {
+      const destination = add("SolidMask", { value: 0, width: opts.width, height: opts.height })
+      const source = add("SolidMask", {
+        value: 1,
+        width: opts.mask.width,
+        height: opts.mask.height,
+      })
+      maskId = add("MaskComposite", {
+        destination: [destination, 0],
+        source: [source, 0],
+        x: opts.mask.x,
+        y: opts.mask.y,
+        operation: "add",
+      })
+    }
+    if (opts.mask.invert) maskId = add("InvertMask", { mask: [maskId, 0] })
+    if ((opts.grow ?? 0) > 0) {
+      maskId = add("GrowMask", { mask: [maskId, 0], expand: opts.grow, tapered_corners: true })
+    }
+    if ((opts.feather ?? 0) > 0) {
+      maskId = add("FeatherMask", {
+        mask: [maskId, 0],
+        left: opts.feather,
+        top: opts.feather,
+        right: opts.feather,
+        bottom: opts.feather,
+      })
+    }
+    latent = [add("SetLatentNoiseMask", { samples: [encoded, 0], mask: [maskId, 0] }), 0]
+  }
+
+  const sampler = add("KSampler", {
+    model: modelRef,
+    positive: [positive, 0],
+    negative: [negative, 0],
+    latent_image: latent,
+    seed: opts.seed,
+    steps: opts.steps,
+    cfg: spec.cfg,
+    sampler_name: spec.sampler,
+    scheduler: spec.scheduler,
+    denoise: opts.strength,
+  })
+  const decoded = add("VAEDecode", { samples: [sampler, 0], vae: vaeRef })
+  add("SaveImage", { images: [decoded, 0], filename_prefix: "opencode_edit" })
+
+  return nodes
+}
+
+/**
+ * Edit an existing render: img2img, optionally restricted to a mask. The
+ * prompt defaults to the recorded one, so "polish this" needs no repetition.
+ */
+export async function edit(
+  cfg: ComfyConfig,
+  sessionDir: string,
+  input: EditInput,
+  onProgress?: Progress,
+): Promise<EditResult> {
+  const started = Date.now()
+  const sourcePath = resolveImageSource(sessionDir, input.from, "edit")
+  const size = pngSize(readFileSync(sourcePath))
+  if (!size) throw new Error(`Not a PNG: ${sourcePath}`)
+  const recorded = readRenderInfo(sourcePath)
+
+  if (input.mask && input.maskBox) throw new Error("Pass either mask or mask_box, not both.")
+
+  const model =
+    input.model && MODELS[input.model]
+      ? input.model
+      : recorded?.model && MODELS[recorded.model]
+        ? recorded.model
+        : "z-image-turbo"
+  const spec = MODELS[model]
+
+  const basePrompt = input.prompt?.trim() ? input.prompt : recorded?.prompt
+  if (!basePrompt?.trim()) {
+    throw new Error("A prompt is required (the source has no prompt recorded).")
+  }
+  let prompt = basePrompt
+  let negativePrompt = input.negativePrompt ?? recorded?.negativePrompt ?? ""
+  let style: string | undefined
+  if (input.style) {
+    const styled = applyStyle(input.style, model, prompt, negativePrompt)
+    prompt = styled.prompt
+    negativePrompt = styled.negativePrompt
+    style = styled.style
+  }
+
+  const steps = Math.min(Math.max(Math.round(input.steps ?? spec.steps), 1), 60)
+  const strength = Math.min(Math.max(Number(input.strength ?? 0.35), 0.05), 0.95)
+
+  let seed: number
+  let seedFrom: string | undefined
+  if (Number.isFinite(input.seed)) {
+    seed = Math.trunc(input.seed as number)
+  } else if (input.seedFrom) {
+    const reused = resolveSeedFrom(sessionDir, input.seedFrom)
+    seed = reused.seed
+    seedFrom = reused.file
+  } else if (recorded?.seed !== undefined) {
+    seed = recorded.seed
+  } else {
+    seed = Math.floor(Math.random() * 2 ** 32)
+  }
+
+  let maskSpec: EditGraphOptions["mask"]
+  let maskPath: string | undefined
+  if (input.mask) {
+    maskPath = resolveImageSource(sessionDir, input.mask, "mask")
+    const maskSize = pngSize(readFileSync(maskPath))
+    if (maskSize?.width !== size.width || maskSize?.height !== size.height) {
+      throw new Error(
+        `Mask is ${maskSize?.width ?? "?"}x${maskSize?.height ?? "?"} but the source is ${size.width}x${size.height}.`,
+      )
+    }
+    maskSpec = { kind: "file", name: "", invert: input.maskInvert === true }
+  } else if (input.maskBox) {
+    const box = clampMaskBox(input.maskBox, size.width, size.height)
+    maskSpec = { kind: "box", ...box, invert: input.maskInvert === true }
+  }
+  const grow = Math.max(0, Math.round(input.maskGrow ?? 0))
+  const feather = Math.max(0, Math.round(input.maskFeather ?? (input.maskBox ? 12 : 0)))
+
+  await ensureServer(cfg, input.autoStart, onProgress)
+  const sourceUpload = await uploadImage(cfg, sourcePath)
+  const maskUpload = maskPath ? await uploadImage(cfg, maskPath) : undefined
+  const uploads = [sourceUpload, maskUpload].filter(
+    (upload): upload is NonNullable<typeof maskUpload> => Boolean(upload),
+  )
+  const uploadedName = (upload: { name: string; subfolder: string }) =>
+    upload.subfolder ? `${upload.subfolder}/${upload.name}` : upload.name
+  if (maskSpec?.kind === "file" && maskUpload) {
+    maskSpec = { ...maskSpec, name: uploadedName(maskUpload) }
+  }
+
+  try {
+    const graph = buildEditGraph(cfg, model, {
+      image: uploadedName(sourceUpload),
+      mask: maskSpec,
+      prompt,
+      negativePrompt,
+      width: size.width,
+      height: size.height,
+      steps,
+      seed,
+      strength,
+      grow,
+      feather,
+    })
+
+    await onProgress?.(
+      `Editing ${size.width}x${size.height} with ${spec.label} at strength ${strength}`,
+    )
+    const { promptId, entry } = await submitAndWait(cfg, graph, started, onProgress)
+
+    const image = firstImage(entry)
+    if (!image) throw new Error("ComfyUI finished but returned no image.")
+    const bytes = await downloadImage(cfg, image)
+
+    const ext = extname(image.filename) || ".png"
+    const target = input.path
+      ? isAbsolute(input.path)
+        ? input.path
+        : resolve(sessionDir, input.path)
+      : join(sessionDir, "art", "comfy", `${Date.now()}-${seed}-edit${ext}`)
+    const finalPath = extname(target) ? target : `${target}${ext}`
+    await mkdir(join(finalPath, ".."), { recursive: true })
+
+    const metadata: RenderMetadata = {
+      version: 1,
+      createdAt: Date.now(),
+      file: basename(finalPath),
+      prompt,
+      negativePrompt,
+      model,
+      modelLabel: spec.label,
+      basePrompt: basePrompt !== prompt ? basePrompt : undefined,
+      style,
+      seed,
+      width: size.width,
+      height: size.height,
+      steps,
+      sampler: spec.sampler,
+      scheduler: spec.scheduler,
+      promptId,
+      durationMs: Date.now() - started,
+      kind: "edit",
+      edit: {
+        from: sourcePath,
+        strength,
+        ...(maskSpec?.kind === "file"
+          ? { mask: { kind: "file" as const, path: maskPath! } }
+          : maskSpec?.kind === "box"
+            ? { mask: { kind: "box" as const, x: maskSpec.x, y: maskSpec.y, width: maskSpec.width, height: maskSpec.height } }
+            : {}),
+        ...(input.maskInvert ? { invert: true } : {}),
+        ...(grow ? { grow } : {}),
+        ...(feather ? { feather } : {}),
+      },
+    }
+    await writeRenderFiles(finalPath, bytes, metadata)
+    await removeComfyDuplicate(cfg, image)
+
+    return {
+      path: finalPath,
+      from: sourcePath,
+      model: spec.label,
+      promptId,
+      seed,
+      width: size.width,
+      height: size.height,
+      steps,
+      strength,
+      masked: Boolean(maskSpec),
+      durationMs: Date.now() - started,
+      ...(style ? { style } : {}),
+      ...(seedFrom ? { seedFrom } : {}),
+    }
+  } finally {
+    for (const upload of uploads) {
+      await unlink(upload.inputPath).catch(() => {})
+    }
+  }
+}
+
 /**
  * Resample an existing render with a local upscale model. Composition is
  * preserved because the prompt never runs again: this is not a re-generation.
- */
-export async function upscale(
+ */export async function upscale(
   cfg: ComfyConfig,
   sessionDir: string,
   input: UpscaleInput,
