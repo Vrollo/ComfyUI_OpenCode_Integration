@@ -39,8 +39,25 @@ Options: `negative_prompt` (SDXL only), `model` (`z-image-turbo` default or
 `sdxl`), `width`/`height` (256–4096 requested; the model caps the long side at
 2048 and scales both proportionally), `steps` (1–60), `seed`,
 `seed_from` (PNG path, its `.png.json`, or `"last"`), `replay_from` (same inputs;
-repeats prompt/model/size/steps/seed, explicit fields override), `path`,
+repeats prompt/model/size/steps/seed, explicit fields override), `aspect`
+(`square`, `portrait`, `landscape`, `phone`, `wallpaper`, `wide` 3:1, `banner`
+1920×432), `style` (`photoreal`, `cinematic`, `illustration`, `anime`, `3d`,
+`product`, `graphic`), `count` (1–4 variations in one pass), `path`,
 `auto_start`.
+
+Skip `style` when the prompt already names the style. Style placement is per
+model: Z-Image gets a natural-language lead-in, SDXL a keyword suffix plus style
+negatives merged with yours.
+
+## Website banners
+
+- Use `aspect: "banner"` (1920×432) or `"wide"` (1536×512); override `width`
+  to fit the site (`{ aspect: "banner", width: 1600 }` → 1600×360).
+- Both models stay coherent up to ~4.5:1. Mangling usually means a ratio beyond
+  ~5:1, or a prompt built around one centred subject stretched panoramic.
+- Photoreal landscape/product: `z-image-turbo`. Illustration/anime or when
+  negatives matter: `sdxl`.
+- If one still mangles: generate 2:1, crop the middle band, then `comfy_upscale`.
 
 `comfy_upscale({ from, scale, model?, path?, auto_start? })` uses
 `RealESRGAN_x2plus`/`x4plus` from ComfyUI's `models/upscale_models`. It never
@@ -141,9 +158,8 @@ model recommendations:
 
 Read it when the user asks about enhancements, per-project output directories,
 licences, or which models to add next. Top planned items: image-to-image/edit
-tool, model profiles + style presets, FLUX 3 Klein graph, batch renders,
-LoRA/sampler overrides, latent upscale for 4K, and a per-project output
-directory (`.opencode/comfy.json`).
+tool, FLUX 3 Klein graph, LoRA/sampler overrides, prompt enhancement, tiled
+upscale for 4K, and a per-project output directory (`.opencode/comfy.json`).
 
 ## Source
 

@@ -30,6 +30,8 @@ export interface ComfyConfig {
   startTimeoutMs: number
   /** How long to wait for one generation. */
   generationTimeoutMs: number
+  /** Keep ComfyUI's own duplicate of each render in its output/ folder. */
+  keepOutput: boolean
   /** Where `home` came from. */
   source: ConfigSource
   /** Set when the optional comfy.json exists but could not be read. */
@@ -49,6 +51,12 @@ export interface GenerateInput {
   seedFrom?: string
   /** Re-render a previous image from its recorded settings; explicit fields win. */
   replayFrom?: string
+  /** Aspect preset (square, portrait, landscape, phone, wallpaper, wide, banner). */
+  aspect?: string
+  /** Style preset applied to the prompt (see STYLES). */
+  style?: string
+  /** Number of images to render in one pass (1–4). */
+  count?: number
   /** Output path; absolute, or relative to `sessionDir`. */
   path?: string
   autoStart?: boolean
@@ -69,6 +77,13 @@ export interface GenerateResult {
   replayFrom?: string
   /** True when a replay asked for a different size than the recorded render. */
   replayResized?: boolean
+  /** Style preset applied to this render. */
+  style?: string
+  /** Aspect preset used to choose the size. */
+  aspect?: string
+  /** 1-based index and total when `count` produced several images. */
+  batchIndex?: number
+  batchCount?: number
 }
 
 export interface UpscaleInput {
@@ -104,6 +119,14 @@ export interface RenderMetadata {
   negativePrompt: string
   model: string
   modelLabel: string
+  /** User prompt before style tokens were applied. */
+  basePrompt?: string
+  /** Aspect and style presets used for this render. */
+  aspect?: string
+  style?: string
+  /** 1-based index and total when one call produced several images. */
+  batchIndex?: number
+  batchCount?: number
   seed: number
   width: number
   height: number
@@ -130,6 +153,9 @@ export interface RenderInfo {
   width?: number
   height?: number
   steps?: number
+  /** Style/aspect presets recorded with the render. */
+  style?: string
+  aspect?: string
   /** Present on upscaled files; absent means a generated render. */
   kind?: "generate" | "upscale"
   /** Present on upscaled files: what produced them. */
@@ -164,6 +190,7 @@ interface UserConfig {
   log?: string
   startTimeoutMs?: number
   generationTimeoutMs?: number
+  keepComfyOutput?: boolean
 }
 
 export function opencodeConfigDir(): string {
@@ -234,6 +261,11 @@ export function loadConfig(): ComfyConfig {
       ? expandHome(config.python)
       : detectPython(home)
 
+  const keepEnv = env.COMFYUI_KEEP_OUTPUT
+  const keepOutput = keepEnv
+    ? /^(1|true|yes|on)$/i.test(keepEnv)
+    : (config.keepComfyOutput ?? false)
+
   return {
     home,
     python,
@@ -243,6 +275,7 @@ export function loadConfig(): ComfyConfig {
     generationTimeoutMs: Number(
       env.COMFYUI_GENERATION_TIMEOUT_MS || config.generationTimeoutMs || 900_000,
     ),
+    keepOutput,
     source,
     configError: error,
   }
@@ -312,6 +345,172 @@ const MODELS: Record<string, ModelSpec> = {
   },
 }
 
+/** Aspect presets: a name instead of remembering the right multiple of 16. */
+export const ASPECTS = {
+  square: { width: 1024, height: 1024, label: "Square 1:1" },
+  portrait: { width: 832, height: 1216, label: "Portrait 2:3" },
+  landscape: { width: 1216, height: 832, label: "Landscape 3:2" },
+  phone: { width: 768, height: 1344, label: "Phone 9:16" },
+  wallpaper: { width: 1344, height: 768, label: "Wallpaper 16:9" },
+  wide: { width: 1536, height: 512, label: "Wide 3:1" },
+  banner: { width: 1920, height: 432, label: "Website banner ~4.4:1" },
+} as const
+
+export type AspectId = keyof typeof ASPECTS
+
+export function aspectIds(): AspectId[] {
+  return Object.keys(ASPECTS) as AspectId[]
+}
+
+/** Style presets. Tokens are placed differently per model (see applyStyle). */
+export interface StylePreset {
+  label: string
+  description: string
+  /** Natural-language lead-in for Z-Image (it follows sentences). */
+  leadIn?: string
+  /** Keyword suffix for SDXL. */
+  keywords?: string
+  /** Extra negatives for SDXL, merged with the caller's. */
+  negatives?: string
+}
+
+export const STYLES: Record<string, StylePreset> = {
+  photoreal: {
+    label: "Photoreal",
+    description: "Photographic realism: natural light, sharp focus, real materials.",
+    leadIn: "A photorealistic photograph of",
+    keywords: "photorealistic, natural lighting, sharp focus, realistic materials, 35mm photo",
+    negatives: "illustration, painting, cartoon, 3d render, cgi",
+  },
+  cinematic: {
+    label: "Cinematic",
+    description: "Film-still lighting and framing: contrast, atmosphere, lens character.",
+    leadIn: "A cinematic film still of",
+    keywords: "cinematic lighting, dramatic composition, film grain, anamorphic lens, movie still",
+    negatives: "flat lighting, cartoon, illustration",
+  },
+  illustration: {
+    label: "Illustration",
+    description: "Drawn artwork: bold linework, flat colour, graphic shapes.",
+    leadIn: "A detailed illustration of",
+    keywords: "illustration, thick ink outlines, flat colour, detailed linework, graphic shapes",
+    negatives: "photo, photorealistic, 3d render",
+  },
+  anime: {
+    label: "Anime",
+    description: "Anime cel shading with clean line art and vivid colour.",
+    leadIn: "An anime-style illustration of",
+    keywords: "anime, cel shading, clean line art, vibrant colours, detailed background art",
+    negatives: "photo, photorealistic, 3d render",
+  },
+  "3d": {
+    label: "3D render",
+    description: "CGI look: soft studio light, clean surfaces, render-engine finish.",
+    leadIn: "A 3D render of",
+    keywords: "3d render, octane render, soft studio lighting, subsurface scattering, clean geometry",
+    negatives: "photo, illustration, 2d, flat",
+  },
+  product: {
+    label: "Product",
+    description: "Studio product photography: seamless background, controlled light.",
+    leadIn: "A product photograph of",
+    keywords: "product photography, studio lighting, seamless background, sharp focus, commercial",
+    negatives: "cluttered background, illustration, cartoon",
+  },
+  graphic: {
+    label: "Graphic",
+    description: "Flat vector-style design: bold shapes, limited palette, poster feel.",
+    leadIn: "A flat graphic design of",
+    keywords: "graphic design, vector art, bold shapes, flat colour, poster, minimal",
+    negatives: "photo, 3d render, texture noise",
+  },
+}
+
+function mergeNegatives(base: string, extra: string): string {
+  const parts = `${base},${extra}`
+    .split(",")
+    .map((part) => part.trim())
+    .filter(Boolean)
+  return [...new Set(parts)].join(", ")
+}
+
+/**
+ * Decorate the user's prompt with a style preset. The caller's negative prompt
+ * is preserved and extended on SDXL; Z-Image has no negative branch (CFG 1).
+ */
+export function applyStyle(
+  style: string,
+  model: string,
+  prompt: string,
+  negativePrompt: string,
+): { prompt: string; negativePrompt: string; style: string } {
+  const preset = STYLES[style]
+  if (!preset) {
+    throw new Error(`Unknown style "${style}". Available: ${Object.keys(STYLES).join(", ")}`)
+  }
+
+  if (model === "z-image-turbo") {
+    return {
+      prompt: preset.leadIn ? `${preset.leadIn} ${prompt}` : prompt,
+      negativePrompt,
+      style,
+    }
+  }
+
+  const trimmed = prompt.replace(/[,\s]+$/, "")
+  return {
+    prompt: preset.keywords ? `${trimmed}, ${preset.keywords}` : trimmed,
+    negativePrompt: mergeNegatives(negativePrompt, preset.negatives ?? ""),
+    style,
+  }
+}
+
+/** Aspect preset + optional explicit width/height -> a model-safe size. */
+export function resolveSize(
+  request: { aspect?: string; width?: number; height?: number },
+  multiple: number,
+  maxSide: number,
+): { width: number; height: number } {
+  let width = Number.isFinite(request.width) ? Number(request.width) : undefined
+  let height = Number.isFinite(request.height) ? Number(request.height) : undefined
+
+  if ((width === undefined || height === undefined) && request.aspect) {
+    const preset = ASPECTS[request.aspect as AspectId]
+    if (!preset) {
+      throw new Error(`Unknown aspect "${request.aspect}". Available: ${aspectIds().join(", ")}`)
+    }
+    if (width === undefined && height === undefined) {
+      width = preset.width
+      height = preset.height
+    } else if (width !== undefined) {
+      height = Math.round((width * preset.height) / preset.width)
+    } else {
+      width = Math.round((height! * preset.width) / preset.height)
+    }
+  }
+
+  return fitSize(width ?? 1024, height ?? 1024, multiple, maxSide)
+}
+
+/** File name for one image of a batch; the suffix is only added when count > 1. */
+export function outputPathFor(
+  requestedPath: string | undefined,
+  defaultDir: string,
+  seed: number,
+  ext: string,
+  index: number,
+  total: number,
+  stamp = Date.now(),
+): string {
+  const suffix = total > 1 ? `-${String(index + 1).padStart(2, "0")}` : ""
+  if (!requestedPath) return join(defaultDir, `${stamp}-${seed}${suffix}${ext}`)
+
+  const target = extname(requestedPath) ? requestedPath : `${requestedPath}${ext}`
+  if (!suffix) return target
+  const extension = extname(target)
+  return `${target.slice(0, -extension.length)}${suffix}${extension}`
+}
+
 function listModelFiles(cfg: ComfyConfig, dir: string, pattern: RegExp): string[] {
   if (!dir) return []
   try {
@@ -339,6 +538,7 @@ function buildGraph(
   input: Required<
     Pick<GenerateInput, "prompt" | "negativePrompt" | "width" | "height" | "steps" | "seed">
   >,
+  batchSize = 1,
 ): Graph {
   const spec = MODELS[model]
   if (!spec) throw new Error(`Unknown model "${model}". Available: ${Object.keys(MODELS).join(", ")}`)
@@ -358,7 +558,7 @@ function buildGraph(
       "5": { class_type: "ConditioningZeroOut", inputs: { conditioning: ["4", 0] } },
       "6": {
         class_type: "EmptySD3LatentImage",
-        inputs: { width: input.width, height: input.height, batch_size: 1 },
+        inputs: { width: input.width, height: input.height, batch_size: batchSize },
       },
       "7": { class_type: "ModelSamplingAuraFlow", inputs: { model: ["1", 0], shift: spec.shift ?? 3 } },
       "8": {
@@ -388,7 +588,7 @@ function buildGraph(
     "3": { class_type: "CLIPTextEncode", inputs: { clip: ["1", 1], text: input.negativePrompt } },
     "4": {
       class_type: "EmptyLatentImage",
-      inputs: { width: input.width, height: input.height, batch_size: 1 },
+      inputs: { width: input.width, height: input.height, batch_size: batchSize },
     },
     "5": {
       class_type: "KSampler",
@@ -633,12 +833,16 @@ interface SavedImage {
   type: string
 }
 
-function firstImage(entry: any): SavedImage | undefined {
+function allImages(entry: any): SavedImage[] {
+  const images: SavedImage[] = []
   for (const output of Object.values(entry?.outputs ?? {}) as any[]) {
-    const images = output?.images
-    if (Array.isArray(images) && images.length > 0) return images[0]
+    if (Array.isArray(output?.images)) images.push(...output.images)
   }
-  return undefined
+  return images
+}
+
+function firstImage(entry: any): SavedImage | undefined {
+  return allImages(entry)[0]
 }
 
 /* ------------------------------------------------------------------ */
@@ -765,6 +969,8 @@ function pickMetadata(meta: Partial<RenderMetadata>): Partial<RenderInfo> {
     "width",
     "height",
     "steps",
+    "style",
+    "aspect",
     "kind",
     "upscale",
   ] as const) {
@@ -985,6 +1191,7 @@ async function submitAndWait(
   const deadline = started + cfg.generationTimeoutMs
   let entry: any
   let lastStatus = ""
+  let failures = 0
   while (Date.now() < deadline) {
     await sleep(700)
     try {
@@ -992,6 +1199,7 @@ async function submitAndWait(
       entry = history?.[promptId]
       if (entry) break
       const queue = await getJson(`${cfg.baseUrl}/queue`, 5000)
+      failures = 0
       const running = [...(queue?.queue_running ?? []), ...(queue?.queue_pending ?? [])].some(
         (job: any[]) => job?.[1] === promptId,
       )
@@ -1001,7 +1209,14 @@ async function submitAndWait(
         await onProgress?.(status)
       }
     } catch {
-      // Server briefly unavailable mid-run; keep polling until the deadline.
+      // A few missed polls are normal while the server swaps models; a long
+      // run of them means it died, and waiting for the 15-minute deadline
+      // would just look like a hang.
+      if (++failures >= 5) {
+        throw new Error(
+          `ComfyUI stopped responding during the render (it may have crashed). Check ${cfg.logFile}, then retry.`,
+        )
+      }
     }
   }
 
@@ -1183,6 +1398,7 @@ export async function upscale(
     upscale: { model: modelName, from: sourcePath, factor },
   }
   await writeRenderFiles(finalPath, bytes, metadata)
+  await removeComfyDuplicate(cfg, image)
 
   return {
     path: finalPath,
@@ -1202,25 +1418,43 @@ export async function generate(
   sessionDir: string,
   input: GenerateInput,
   onProgress?: Progress,
-): Promise<GenerateResult> {
+): Promise<GenerateResult[]> {
   const replay = input.replayFrom ? resolveReplaySource(sessionDir, input.replayFrom) : undefined
   const requested = mergeReplayInput(input, replay)
   const model = requested.model ?? "z-image-turbo"
   const spec = MODELS[model]
   if (!spec) throw new Error(`Unknown model "${model}". Available: ${Object.keys(MODELS).join(", ")}`)
-  const prompt = requested.prompt
+
+  let prompt = requested.prompt
   if (!prompt?.trim()) {
     throw new Error("A non-empty prompt is required (or replay_from a render that recorded one).")
   }
+  let negativePrompt = requested.negativePrompt ?? ""
+  let style: string | undefined
+  if (input.style) {
+    if (!input.prompt?.trim()) {
+      throw new Error(
+        "style applies to a prompt, and replay_from already restores the recorded one. Pass prompt to restyle the replay.",
+      )
+    }
+    const styled = applyStyle(input.style, model, prompt, negativePrompt)
+    prompt = styled.prompt
+    negativePrompt = styled.negativePrompt
+    style = styled.style
+  }
 
   const started = Date.now()
-  const { width, height } = fitSize(
-    requested.width ?? 1024,
-    requested.height ?? 1024,
+  const aspectOnly = input.aspect && input.width === undefined && input.height === undefined
+  const { width, height } = resolveSize(
+    aspectOnly
+      ? { aspect: input.aspect }
+      : { aspect: input.aspect, width: requested.width, height: requested.height },
     spec.snap,
     spec.maxSide,
   )
   const steps = Math.min(Math.max(Math.round(requested.steps ?? spec.steps), 1), 60)
+  const count = Math.min(Math.max(Math.round(Number(input.count) || 1), 1), 4)
+
   let seed: number
   let seedFrom: string | undefined
   if (Number.isFinite(input.seed)) {
@@ -1237,65 +1471,89 @@ export async function generate(
 
   await ensureServer(cfg, input.autoStart, onProgress)
 
-  const graph = buildGraph(cfg, model, {
-    prompt,
-    negativePrompt: requested.negativePrompt ?? "",
-    width,
-    height,
-    steps,
-    seed,
-  })
+  const graph = buildGraph(
+    cfg,
+    model,
+    { prompt, negativePrompt, width, height, steps, seed },
+    count,
+  )
 
-  await onProgress?.(`Queued ${spec.label}: ${width}x${height}, ${steps} steps`)
+  const batchNote = count > 1 ? ` x${count}` : ""
+  await onProgress?.(`Queued ${spec.label}: ${width}x${height}, ${steps} steps${batchNote}`)
   const { promptId, entry } = await submitAndWait(cfg, graph, started, onProgress)
 
-  const image = firstImage(entry)
-  if (!image) throw new Error("ComfyUI finished but returned no image.")
-  const bytes = await downloadImage(cfg, image)
-
-  const ext = extname(image.filename) || ".png"
-  const target = input.path
+  const images = allImages(entry)
+  if (images.length === 0) throw new Error("ComfyUI finished but returned no image.")
+  const total = images.length
+  const ext = extname(images[0].filename) || ".png"
+  const stamp = Date.now()
+  const requestedPath = input.path
     ? isAbsolute(input.path)
       ? input.path
       : resolve(sessionDir, input.path)
-    : join(sessionDir, "art", "comfy", `${Date.now()}-${seed}${ext}`)
-  const finalPath = extname(target) ? target : `${target}${ext}`
-  await mkdir(join(finalPath, ".."), { recursive: true })
+    : undefined
+  const defaultDir = join(sessionDir, "art", "comfy")
 
-  const metadata: RenderMetadata = {
-    version: 1,
-    createdAt: Date.now(),
-    file: basename(finalPath),
-    prompt,
-    negativePrompt: requested.negativePrompt ?? "",
-    model,
-    modelLabel: spec.label,
-    seed,
-    width,
-    height,
-    steps,
-    sampler: spec.sampler,
-    scheduler: spec.scheduler,
-    promptId,
-    durationMs: Date.now() - started,
-  }
-  await writeRenderFiles(finalPath, bytes, metadata)
+  const results: GenerateResult[] = []
+  for (let index = 0; index < total; index++) {
+    const image = images[index]
+    const bytes = await downloadImage(cfg, image)
+    const finalPath = outputPathFor(requestedPath, defaultDir, seed, ext, index, total, stamp)
+    await mkdir(join(finalPath, ".."), { recursive: true })
 
-  return {
-    path: finalPath,
-    model: spec.label,
-    promptId,
-    seed,
-    width,
-    height,
-    steps,
-    durationMs: Date.now() - started,
-    ...(seedFrom ? { seedFrom } : {}),
-    ...(replay ? { replayFrom: replay.path } : {}),
-    ...(replay && (replay.width !== width || replay.height !== height)
-      ? { replayResized: true }
-      : {}),
+    const metadata: RenderMetadata = {
+      version: 1,
+      createdAt: Date.now(),
+      file: basename(finalPath),
+      prompt,
+      negativePrompt,
+      model,
+      modelLabel: spec.label,
+      basePrompt: requested.prompt !== prompt ? requested.prompt : undefined,
+      aspect: input.aspect,
+      style,
+      batchIndex: total > 1 ? index + 1 : undefined,
+      batchCount: total > 1 ? total : undefined,
+      seed,
+      width,
+      height,
+      steps,
+      sampler: spec.sampler,
+      scheduler: spec.scheduler,
+      promptId,
+      durationMs: Date.now() - started,
+    }
+    await writeRenderFiles(finalPath, bytes, metadata)
+    await removeComfyDuplicate(cfg, image)
+
+    results.push({
+      path: finalPath,
+      model: spec.label,
+      promptId,
+      seed,
+      width,
+      height,
+      steps,
+      durationMs: Date.now() - started,
+      ...(seedFrom ? { seedFrom } : {}),
+      ...(style ? { style } : {}),
+      ...(input.aspect ? { aspect: input.aspect } : {}),
+      ...(total > 1 ? { batchIndex: index + 1, batchCount: total } : {}),
+      ...(replay ? { replayFrom: replay.path } : {}),
+      ...(replay && (replay.width !== width || replay.height !== height)
+        ? { replayResized: true }
+        : {}),
+    })
   }
+
+  return results
+}
+
+/** Best-effort removal of ComfyUI's own copy, so a render is not stored twice. */
+async function removeComfyDuplicate(cfg: ComfyConfig, image: SavedImage): Promise<void> {
+  if (cfg.keepOutput || !image.filename.startsWith("opencode")) return
+  const path = join(cfg.home, "output", image.subfolder ?? "", image.filename)
+  await unlink(path).catch(() => {})
 }
 
 export function describeConfig(cfg: ComfyConfig, sessionDir?: string) {
@@ -1325,6 +1583,18 @@ export function describeConfig(cfg: ComfyConfig, sessionDir?: string) {
       defaults: { steps: spec.steps, sampler: spec.sampler, scheduler: spec.scheduler },
     })),
     upscalers: listUpscalers(cfg),
+    styles: Object.entries(STYLES).map(([id, style]) => ({
+      id,
+      label: style.label,
+      description: style.description,
+    })),
+    aspects: Object.entries(ASPECTS).map(([id, aspect]) => ({
+      id,
+      label: aspect.label,
+      width: aspect.width,
+      height: aspect.height,
+    })),
+    keepComfyOutput: cfg.keepOutput,
   }
 }
 

@@ -85,10 +85,12 @@ auto-detection fails. Supported keys:
 | `log` | `/tmp/opencode-comfyui.log` | Log for plugin-started servers. |
 | `startTimeoutMs` | `180000` | Boot timeout. |
 | `generationTimeoutMs` | `900000` | Per-image timeout. |
+| `keepComfyOutput` | `false` | Keep ComfyUI's own `output/opencode_*` copy. |
 
 Environment variables of the same name win over the file:
 `COMFYUI_HOME`, `COMFYUI_PYTHON`, `COMFYUI_URL`, `COMFYUI_LOG`,
-`COMFYUI_START_TIMEOUT_MS`, `COMFYUI_GENERATION_TIMEOUT_MS`.
+`COMFYUI_START_TIMEOUT_MS`, `COMFYUI_GENERATION_TIMEOUT_MS`,
+`COMFYUI_KEEP_OUTPUT`.
 
 `comfy_status` reports which source was used, whether the paths exist, and any
 parse error in `comfy.json`.
@@ -114,6 +116,14 @@ await tools.comfy_generate({ replay_from: "art/comfy/helmet.png" })
 // Concept at 512, then production at 2048 without re-dreaming the scene
 await tools.comfy_generate({ prompt: "a red apple, product photo", width: 512, height: 512, steps: 4 })
 await tools.comfy_upscale({ from: "last", scale: 4 })
+
+// Style + aspect presets, with a few variations in one pass
+await tools.comfy_generate({
+  prompt: "misty mountain ridges at dawn, layered peaks, wide panorama",
+  aspect: "banner", // 1920x432 website hero
+  style: "photoreal",
+  count: 3,
+})
 
 await tools.comfy_stop_server() // free the GPU when done
 ```
@@ -144,7 +154,8 @@ renders; `comfy_generate` restarts it when needed.
 | Product, food, macro, portraits, interiors, soft light | `z-image-turbo` (default) |
 | Illustration, cartoon/comic, concept art, 3D/isometric | `sdxl` |
 | Short text in the image | `z-image-turbo`, then check the spelling |
-| Many quick variations | `z-image-turbo` |
+| Many quick variations | `z-image-turbo`, `count: 4` |
+| A website hero banner (3:1–4.5:1) | `z-image-turbo` for photoreal, `sdxl` for illustration |
 | A larger version of a render you liked | `comfy_upscale` (keeps the composition) |
 | Negative prompts | `sdxl` |
 

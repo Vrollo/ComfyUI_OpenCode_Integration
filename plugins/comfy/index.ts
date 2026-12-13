@@ -15,7 +15,17 @@
  */
 import { Plugin } from "@opencode/plugin"
 import { basename, resolve } from "node:path"
-import { describeConfig, generate, isRunning, listRenders, loadConfig, stopServer, upscale } from "./core.ts"
+import {
+  ASPECTS,
+  STYLES,
+  describeConfig,
+  generate,
+  isRunning,
+  listRenders,
+  loadConfig,
+  stopServer,
+  upscale,
+} from "./core.ts"
 
 const IMAGE_SCHEMA = {
   type: "object",
@@ -53,6 +63,25 @@ const IMAGE_SCHEMA = {
       minimum: 1,
       maximum: 60,
       description: "Sampling steps. Defaults to the model's sweet spot (8 for Z-Image Turbo).",
+    },
+    aspect: {
+      type: "string",
+      enum: Object.keys(ASPECTS),
+      description:
+        "Aspect preset for common sizes (square, portrait, landscape, phone, wallpaper, wide 3:1, banner ~4.4:1). Used when width/height are omitted; one explicit side scales the other to match.",
+    },
+    style: {
+      type: "string",
+      enum: Object.keys(STYLES),
+      description:
+        "Style preset. Z-Image gets a natural-language lead-in; SDXL gets a keyword suffix and style negatives merged with yours. Skip it when the prompt already names the style.",
+    },
+    count: {
+      type: "integer",
+      minimum: 1,
+      maximum: 4,
+      description:
+        "Render several variations in one pass (different noise per image, same prompt and seed). Default 1.",
     },
     seed: {
       type: "integer",
@@ -94,12 +123,12 @@ export default Plugin.define({
     await ctx.tool.transform((editor) => {
       editor.add({
         name: "comfy_generate",
-        description: `Generate an image on the local GPU through ComfyUI (free, offline, no uploads). Models: ${models}. Slow on the first call because the model must load. Saves prompt/seed metadata with every render (PNG chunk + .json sidecar). Returns the saved PNG path; use comfy_list to browse earlier renders.`,
+        description: `Generate an image on the local GPU through ComfyUI (free, offline, no uploads). Models: ${models}. Slow on the first call because the model must load. Supports style presets, aspect presets (including website banners) and batches of up to four variations. Saves prompt/seed metadata with every render (PNG chunk + .json sidecar). Returns the saved PNG path; use comfy_list to browse earlier renders.`,
         input: IMAGE_SCHEMA as unknown as Record<string, unknown>,
         options: { codemode: true },
         execute: async (raw, context) => {
           const input = raw as Record<string, unknown>
-          const result = await generate(
+          const results = await generate(
             cfg,
             sessionDir,
             {
@@ -112,21 +141,46 @@ export default Plugin.define({
               seed: typeof input.seed === "number" ? input.seed : undefined,
               seedFrom: input.seed_from ? String(input.seed_from) : undefined,
               replayFrom: input.replay_from ? String(input.replay_from) : undefined,
+              aspect: input.aspect ? String(input.aspect) : undefined,
+              style: input.style ? String(input.style) : undefined,
+              count: typeof input.count === "number" ? input.count : undefined,
               path: input.path ? String(input.path) : undefined,
               autoStart: input.auto_start === false ? false : true,
             },
             (status) => context.progress({ status }),
           )
 
-          const seconds = (result.durationMs / 1000).toFixed(1)
-          const seedNote = result.seedFrom ? ` (reused from ${result.seedFrom})` : ""
+          const first = results[0]
+          const seconds = (first.durationMs / 1000).toFixed(1)
+          const seedNote = first.seedFrom ? ` (reused from ${first.seedFrom})` : ""
+          const head =
+            results.length === 1
+              ? `Generated ${first.width}x${first.height} with ${first.model} in ${seconds}s.`
+              : `Generated ${results.length} images at ${first.width}x${first.height} with ${first.model} in ${seconds}s.`
           const lines = [
-            `Generated ${result.width}x${result.height} with ${result.model} in ${seconds}s.`,
-            `Seed: ${result.seed}${seedNote} | Steps: ${result.steps} | Prompt id: ${result.promptId}`,
-            `Saved to: ${result.path}`,
+            head,
+            `Seed: ${first.seed}${seedNote} | Steps: ${first.steps} | Prompt id: ${first.promptId}`,
           ]
-          if (result.replayFrom) lines.push(`Replayed from: ${result.replayFrom}`)
-          if (result.replayResized) {
+          if (first.style || first.aspect) {
+            lines.push(
+              [
+                first.style ? `Style: ${first.style}` : "",
+                first.aspect ? `Aspect: ${first.aspect}` : "",
+              ]
+                .filter(Boolean)
+                .join(" | "),
+            )
+          }
+          if (results.length === 1) {
+            lines.push(`Saved to: ${first.path}`)
+          } else {
+            lines.push("Saved to:")
+            for (const result of results) {
+              lines.push(`  ${result.path} (${result.batchIndex}/${result.batchCount})`)
+            }
+          }
+          if (first.replayFrom) lines.push(`Replayed from: ${first.replayFrom}`)
+          if (first.replayResized) {
             lines.push(
               "Note: the size differs from the recorded render, so this is a new generation, not the same image larger. Use comfy_upscale to keep the composition and gain resolution.",
             )
@@ -189,7 +243,7 @@ export default Plugin.define({
           for (const render of renders) {
             const model = render.model ?? "unknown model"
             const size = `${render.width ?? "?"}x${render.height ?? "?"}`
-            const steps = render.steps ? `${render.steps} steps` : "? steps"
+            const steps = `${render.steps ? `${render.steps} steps` : "? steps"}${render.style ? `, ${render.style}` : ""}`
             const detail =
               render.kind === "upscale"
                 ? `UPSCALE ${render.upscale?.factor ?? "?"}x from ${render.upscale?.from ? basename(render.upscale.from) : "?"}`

@@ -9,6 +9,7 @@ import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import {
+  applyStyle,
   fitSize,
   injectPngText,
   listRenders,
@@ -16,8 +17,10 @@ import {
   pickUpscaler,
   pngSize,
   readPngText,
+  outputPathFor,
   readRenderInfo,
   resolveReplaySource,
+  resolveSize,
   resolveUpscaleSource,
 } from "../core.ts"
 import type { ComfyConfig, RenderInfo } from "../core.ts"
@@ -340,4 +343,48 @@ test("fitSize keeps the aspect ratio when a request exceeds the model cap", () =
 
   // Never below the 256 floor.
   assert.deepEqual(fitSize(64, 64, 8, 2048), { width: 256, height: 256 })
+})
+
+test("applyStyle prepends for Z-Image and appends for SDXL", () => {
+  const z = applyStyle("anime", "z-image-turbo", "a motorcycle at night", "blurry")
+  assert.equal(z.prompt, "An anime-style illustration of a motorcycle at night")
+  assert.equal(z.negativePrompt, "blurry")
+  assert.equal(z.style, "anime")
+
+  const x = applyStyle("anime", "sdxl", "a motorcycle at night, ", "blurry, watermark")
+  assert.match(x.prompt, /^a motorcycle at night, anime, cel shading/)
+  assert.match(x.negativePrompt, /^blurry, watermark, photo, photorealistic, 3d render$/)
+  assert.equal(x.style, "anime")
+
+  assert.throws(() => applyStyle("nope", "sdxl", "x", ""), /Unknown style/)
+})
+
+test("applyStyle merges negatives without dropping or duplicating the user's", () => {
+  const result = applyStyle("photoreal", "sdxl", "a cabin", "cartoon, blurry")
+  assert.equal(result.negativePrompt, "cartoon, blurry, illustration, painting, 3d render, cgi")
+})
+
+test("resolveSize uses aspect presets, scales one side, and prefers explicit sizes", () => {
+  assert.deepEqual(resolveSize({ aspect: "banner" }, 16, 2048), { width: 1920, height: 432 })
+  assert.deepEqual(resolveSize({ aspect: "wide" }, 16, 2048), { width: 1536, height: 512 })
+
+  const scaled = resolveSize({ aspect: "portrait", width: 1024 }, 16, 2048)
+  assert.equal(scaled.width, 1024)
+  assert.ok(scaled.height > 1024)
+
+  assert.deepEqual(resolveSize({ aspect: "banner", width: 800, height: 600 }, 8, 2048), {
+    width: 800,
+    height: 600,
+  })
+  assert.throws(() => resolveSize({ aspect: "nope" }, 8, 2048), /Unknown aspect/)
+})
+
+test("outputPathFor adds a batch suffix only when there are several images", () => {
+  assert.equal(outputPathFor(undefined, "/art", 7, ".png", 0, 1, 1000), "/art/1000-7.png")
+  assert.equal(outputPathFor(undefined, "/art", 7, ".png", 0, 3, 1000), "/art/1000-7-01.png")
+  assert.equal(outputPathFor(undefined, "/art", 7, ".png", 2, 3, 1000), "/art/1000-7-03.png")
+
+  assert.equal(outputPathFor("out/foo.png", "/art", 7, ".png", 0, 1), "out/foo.png")
+  assert.equal(outputPathFor("out/foo.png", "/art", 7, ".png", 1, 2), "out/foo-02.png")
+  assert.equal(outputPathFor("out/foo", "/art", 7, ".png", 0, 2), "out/foo-01.png")
 })

@@ -18,7 +18,7 @@ opencode service restart
 
 | Tool | Purpose |
 | --- | --- |
-| `comfy_generate` | Text-to-image. Renders, saves a PNG plus metadata, returns its absolute path. |
+| `comfy_generate` | Text-to-image with style/aspect presets and 1–4 variations. Saves a PNG plus metadata, returns its absolute path(s). |
 | `comfy_upscale` | Resample an existing render with a local ESRGAN model; keeps the composition. |
 | `comfy_list` | Recent renders, newest first, with prompt/seed/model/size. |
 | `comfy_status` | Server state, installed models and upscalers, config, output directory. |
@@ -70,6 +70,7 @@ Suggested routing:
 | 3D render, isometric, low-poly, toy/vinyl look | `sdxl` | CFG 7 + style keywords handle "render" aesthetics better than the turbo model. |
 | Poster/flyer with a short headline | `z-image-turbo` | Better text than SDXL, but check spelling on every render. |
 | Many quick variations of one idea | `z-image-turbo` | 15 s per 1024² image; SDXL costs ~2–3× the steps. |
+| Website hero banner (3:1–4.5:1) | `z-image-turbo` for photoreal, `sdxl` for illustration/anime | Both stay coherent at 4.4:1; prompt a panorama, not a centred subject. |
 | Needs a reference image, mask or pose lock | neither, yet | Editing is not wired (roadmap 1). |
 
 ## Seeds and editing
@@ -142,6 +143,14 @@ await tools.comfy_upscale({ from: "last", scale: 4 }) // 512 -> 2048
 // What did I render earlier? (prompt, seed, model, size, steps)
 await tools.comfy_list({ limit: 10 })
 
+// Style and aspect presets instead of hand-written tokens and multiples of 16
+await tools.comfy_generate({
+  prompt: "misty mountain ridges at dawn, layered peaks, wide panorama",
+  aspect: "banner", // 1920x432, a website hero
+  style: "photoreal",
+  count: 3, // three variations in one pass
+})
+
 // Slower, more traditional model with a negative prompt
 await tools.comfy_generate({
   prompt: "A lighthouse in a storm, cinematic",
@@ -160,6 +169,9 @@ await tools.comfy_stop_server()
 | `model` | `z-image-turbo` | `z-image-turbo` or `sdxl`. |
 | `width` / `height` | 1024 | 256–4096 requested; a model caps the long side at 2048 and scales both sides proportionally (4096×2048 → 2048×1024). |
 | `steps` | model default | 1–60. |
+| `aspect` | — | `square`, `portrait`, `landscape`, `phone`, `wallpaper`, `wide` (3:1), `banner` (1920×432). Fills missing width/height; one explicit side scales the other. |
+| `style` | — | `photoreal`, `cinematic`, `illustration`, `anime`, `3d`, `product`, `graphic`. Placed per model; skip it if the prompt already names the style. |
+| `count` | 1 | 1–4 variations in one pass, each with different noise. |
 | `seed` | random | Reuse to reproduce. Wins over `seed_from`. |
 | `seed_from` | — | PNG path, its `.png.json` sidecar, or `"last"`; resolved from the sidecar, PNG metadata or ComfyUI's workflow chunk. |
 | `replay_from` | — | PNG/sidecar path or `"last"`; re-renders with the recorded prompt, model, size, steps and seed. Explicit arguments win per field. |
@@ -175,6 +187,88 @@ await tools.comfy_stop_server()
 | `model` | auto | Exact file name in `models/upscale_models`, e.g. `RealESRGAN_x4plus.pth`. |
 | `path` | `<source>-<factor>x.png` | Absolute, or relative to the session directory. |
 | `auto_start` | `true` | Start ComfyUI if the API is unreachable. |
+
+## Styles and aspect presets
+
+### Style presets
+
+A fixed enum for now; project-file overrides are a later addition.
+
+| `style` | Look |
+| --- | --- |
+| `photoreal` | Natural light, sharp focus, real materials. |
+| `cinematic` | Film still: contrast, atmosphere, lens character. |
+| `illustration` | Bold linework, flat colour, graphic shapes. |
+| `anime` | Cel shading, clean line art, vivid colour, detailed backgrounds. |
+| `3d` | CGI finish: soft studio light, clean geometry, subsurface scattering. |
+| `product` | Studio product shot: seamless background, controlled light. |
+| `graphic` | Flat vector/poster design: bold shapes, limited palette. |
+
+Placement follows the model, not the preset: Z-Image gets a natural-language
+lead-in ("A cinematic film still of …"), SDXL gets a keyword suffix ("…,
+illustration, thick ink outlines") plus style negatives merged with the caller's
+own. The user prompt always keeps the subject. The applied id is recorded in the
+metadata (`style`), and `comfy_status` lists the presets.
+
+If the prompt already names a style, skip the preset — stacking "anime,
+cel shading" onto "a photorealistic photo" gives mush.
+
+### Aspect presets
+
+| `aspect` | Size | Ratio |
+| --- | --- | --- |
+| `square` | 1024×1024 | 1:1 |
+| `portrait` | 832×1216 | 2:3 |
+| `landscape` | 1216×832 | 3:2 |
+| `phone` | 768×1344 | 9:16 |
+| `wallpaper` | 1344×768 | 16:9 |
+| `wide` | 1536×512 | 3:1 |
+| `banner` | 1920×432 | ~4.4:1 |
+
+`aspect` only fills dimensions you did not pass: `{ aspect: "portrait", width: 1024 }`
+gives 1024×1496; passing both `width` and `height` wins and the preset is
+ignored. On a replay, the recorded size is used only when no `aspect` is given,
+so `{ replay_from: "last", aspect: "banner" }` re-renders at the banner size
+(a re-generation, as always). The model cap still applies (long side 2048,
+proportional scale-down).
+
+### Batches
+
+`count: 1–4` renders that many images in one ComfyUI pass — one prompt, one seed,
+different noise per image. Files get a `-01`, `-02`… suffix when `count > 1`,
+and the metadata records `batchIndex`/`batchCount`. Use it for the normal
+"give me four ideas" loop instead of four round trips. Batch size multiplies
+VRAM use, hence the cap.
+
+### Website banners
+
+Tested with the same seed at 3:1, 4:1 and 1920×432 (4.44:1), landscape and a car:
+
+| Model | 1536×512 | 2048×512 | 1920×432 |
+| --- | --- | --- | --- |
+| Z-Image Turbo | coherent | coherent, ~8 s warm | coherent, ~8 s warm |
+| SDXL | coherent | coherent, ~7 s warm | coherent, ~6 s warm |
+
+**Neither model mangles 4.4:1.** All six banners were usable: no duplicated
+subjects, no stretching. What breaks wide images is not the ratio alone but:
+
+- **Very extreme ratios** (beyond ~5:1) — the composition runs out of vertical room.
+- **A single centred subject** asked for at panoramic size — models often duplicate
+  it or squash it to fill the width.
+- **A non-panoramic prompt** ("a portrait of …") stretched to 4:1.
+
+Recommended:
+
+- **Photoreal landscape/product banners** → `z-image-turbo`: more natural detail
+  and a cleaner horizon at wide ratios; no negatives needed.
+- **Anime/illustration banners, or when negatives matter** → `sdxl`: better style
+  control, slightly more painterly at 4:1.
+- Prompt the panorama explicitly: "layered ridges, horizon, wide shot, panoramic".
+- Use `aspect: "banner"` or `"wide"`, then override `width` for the site
+  (`{ aspect: "banner", width: 1600 }` → 1600×360).
+- If a specific banner still mangles, render at **2:1** (2048×1024), crop the
+  middle band to the site ratio, then upscale 2x. You lose some sky/foreground
+  but keep a coherent composition.
 
 ## Metadata and seed reuse
 
@@ -405,7 +499,8 @@ Resolution order: **environment > `comfy.json` > auto-detection**.
   {
     "home": "/srv/ComfyUI",
     "python": "/srv/ComfyUI/venv/bin/python",
-    "url": "http://127.0.0.1:8188"
+    "url": "http://127.0.0.1:8188",
+    "keepComfyOutput": false
   }
   ```
 
@@ -427,6 +522,7 @@ environment (`opencode service set env NAME value`). They override the file:
 | `COMFYUI_LOG` | `/tmp/opencode-comfyui.log` | Auto-start log. |
 | `COMFYUI_START_TIMEOUT_MS` | `180000` | Server boot timeout. |
 | `COMFYUI_GENERATION_TIMEOUT_MS` | `900000` | Per-image timeout. |
+| `COMFYUI_KEEP_OUTPUT` | unset (delete) | Keep ComfyUI's own `output/opencode_*` duplicate. |
 
 `comfy_status` reports the resolved `home`, `python`, `configSource`
 (`env`/`config`/`auto`), `configFile`, and whether the paths exist.
@@ -447,8 +543,17 @@ environment (`opencode service set env NAME value`). They override the file:
   ~15 s, so this is rarely a problem.
 - **Upscaling uploads, then cleans up.** The source PNG is posted to ComfyUI's
   `input/` for the pass and deleted once the graph finishes, so `input/` does
-  not fill with copies. ComfyUI still leaves its own output copy
-  (`output/opencode_upscale_*.png`), like every other render.
+  not fill with copies. Its output copy is removed like any other render.
+- **Renders are stored once, not twice.** After downloading and saving a PNG, the
+  plugin deletes ComfyUI's own `output/opencode_*` copy (best effort, and only
+  files it created). Set `keepComfyOutput: true` in `comfy.json` or
+  `COMFYUI_KEEP_OUTPUT=1` to keep both. Files from before this behaviour can be
+  pruned with `rm "$COMFYUI_HOME"/output/opencode_*.png`.
+- **A dead server fails fast.** If ComfyUI crashes mid-render, the call aborts
+  after a few missed polls with a pointer to `COMFYUI_LOG` instead of waiting
+  for the 15-minute generation timeout. On this ROCm setup, switching directly
+  from Z-Image to SDXL once caused a GPU memory-access fault while loading the
+  checkpoint; stopping the server between model families avoids it.
 - **Plugin edits reload automatically.** Loading a brand-new plugin directory
   needed a one-time `opencode service restart`; subsequent edits are watched
   (`~/.config/opencode/plugins/comfy/{index,core}.ts`).
@@ -471,7 +576,8 @@ environment (`opencode service set env NAME value`). They override the file:
 
 - **Only Z-Image Turbo and SDXL are wired.** FLUX 3 Klein and MiniMax H3 are on
   disk but need their own graphs (see recommendations).
-- **One image per call.** No batch option yet.
+- **Batches are capped at four images per call.** Enough for drafting, safe for
+  24 GB of VRAM; larger batches need more memory than the cap allows.
 - **No image-to-image or editing.** The tool is text-to-image only. `/upload/image`
   is used solely by `comfy_upscale`, which resamples an existing PNG and never
   runs the prompt or sampler.
@@ -492,7 +598,7 @@ not necessarily lower value — they are newer asks.
 | --- | --- | --- | --- |
 | 1 | **Image-to-image / edit tool** (`comfy_edit`) | Takes an existing PNG plus an instruction: `POST /upload/image`, `LoadImage`, a denoise/strength knob for img2img, an optional mask for inpainting, a ControlNet branch to lock structure, and `seed_from` to reuse the original seed. This is the real fix for "edit the image I just made" — seed reuse alone only fixes the noise (see [Seeds and editing](#seeds-and-editing)). | M–L |
 | 2 | **FLUX 3 Klein graph** | Best quality per second among the files already installed; no download needed. | S |
-| 3 | **Batch size + multi-return** | Four draft variations per prompt is the normal way to work; saves four round trips. | S |
+| 3 | **Batch size + multi-return** | *Done.* `count: 1–4` renders variations in one pass via the model's native batch; files get `-01…` suffixes and metadata records the index. | S |
 | 4 | **Dynamic model discovery** | Read `UNETLoader` / `CheckpointLoaderSimple` options from `/object_info` instead of hard-coding specs; makes new checkpoints self-registering. | M |
 | 5 | **Sampler/scheduler/CFG/LoRA overrides** | Lets you tune quality without editing `core.ts`; LoRA support unlocks the SDXL ecosystem. | S–M |
 | 6 | **Second-pass upscale** | *Done.* `comfy_upscale` runs `UpscaleModelLoader` + `ImageUpscaleWithModel` on an existing render (RealESRGAN 2x/4x), preserving composition; measured 512² → 2048² in 2.8 s. A latent/tiled upscale pass for 4K–8K output remains open. | S |
@@ -504,18 +610,18 @@ not necessarily lower value — they are newer asks.
 | 12 | **JSON config file** | *Done.* `~/.config/opencode/comfy.json` with env overrides, auto-detection, and validation surfaced in `comfy_status`. | S |
 | 13 | **Per-project output directory** | Lets each repo choose where art lands (committed `assets/`, ignored `art/comfy/`, or an external drive) instead of one global default. Design below. | M |
 | 14 | **Recent-render list** (`comfy_list`) | *Done.* Newest-first list with prompt, seed, model, size and steps; uses the same metadata chain, so pre-feature renders show up without sidecars. | S |
-| 15 | **Model profiles + style presets** | Declare `strengths`, `weaknesses`, native size and style tokens per model, surfaced in `comfy_status` and the tool description; add a fixed `style` enum (`photoreal`, `cinematic`, `illustration`, `anime`, `3d`, `product`, `graphic`) whose tokens are placed per model — natural-language lead-in for Z-Image, keyword suffix + negatives for SDXL. Project-file overrides come later. Design below. | S–M |
-| 16 | **Aspect-ratio presets** | `aspect: square \| portrait \| landscape \| phone \| wallpaper \| wide` mapping to model-native sizes (1024², 832×1216, 1216×832, 864×1536…) so nobody has to remember multiples of 16. | S |
+| 15 | **Model profiles + style presets** | *Done (fixed enum).* `style` offers photoreal, cinematic, illustration, anime, 3d, product and graphic; tokens are placed per model (Z-Image lead-in, SDXL suffix + negatives) and the id is recorded. Project-file overrides remain open. | S–M |
+| 16 | **Aspect-ratio presets** | *Done.* `square`, `portrait`, `landscape`, `phone`, `wallpaper`, `wide` (3:1) and `banner` (1920×432); one explicit side scales the other. | S |
 | 17 | **Prompt enhancement** | Optional `enhance_prompt: true` through the installed `qwen3.5_9b_flux3_prompt_upsampler_w4a8` and `Prompt Enhance` blueprint. Biggest win for Z-Image, which rewards description over keyword piles. | S |
-| 18 | **Output hygiene** | Start ComfyUI with `--output-directory` on a temp dir, or delete the `/view`-downloaded duplicate after saving, so each render is not stored twice (repo copy + `ComfyUI/output`). | S |
+| 18 | **Output hygiene** | *Done.* The plugin deletes ComfyUI's `output/opencode_*` duplicate after saving; `keepComfyOutput`/`COMFYUI_KEEP_OUTPUT` opts out. Upscale uploads were already cleaned. | S |
 | 19 | **Portability (Windows/macOS)** | `findServerPids` is Linux-only (`/proc`, `ps -eo`); venv path assumes `bin/python`; log defaults to `/tmp`. Add `Scripts/python.exe`, `tasklist`, `os.tmpdir()`, and document the alternative. Also what makes this repo installable by anyone else. | M |
 | 20 | **Graph regression tests** | Snapshot tests per model graph plus one golden render at a fixed seed (hash or perceptual diff), run against a stub HTTP server. Protects the JSON wiring from refactors and gives the repo real CI. | M |
 | 21 | **Queue awareness** | Report ComfyUI queue depth/position in `comfy_status` and progress; serialize concurrent calls from two sessions instead of silently interleaving. | S–M |
 | 22 | **Replay from metadata** (`replay_from`) | *Done.* Re-renders with the recorded prompt, model, size, steps and seed, with explicit arguments overriding per field. Pixel-identical on the same setup; useful as a baseline before `comfy_edit` variations. | S |
 | 23 | **Tiled or latent upscale for 4K–8K** | `comfy_upscale` resamples the whole image in one pass, so 2048² → 4x (8192²) will not fit in 24 GB. Tile the ESRGAN pass (with overlap to hide seams) or add a latent upscale model for large prints. | M |
 
-Quick wins are 2, 3, 5, 9, 16, 17 and 18 — all contained in `core.ts` or a
-small companion module.
+Quick wins left are 2, 5, 9 and 17 — all contained in `core.ts` or a small
+companion module.
 
 ### Per-project output directory (planned)
 
@@ -552,15 +658,15 @@ The implementation is small: a `readProjectConfig(sessionDir)` helper in
 `core.ts`, one branch in the output-path resolution, and a couple of fields in
 `comfy_status`.
 
-### Style presets (decided, planned)
+### Style presets (implemented)
 
-Decisions taken for item 15:
+Implemented as item 15; the notes below document the decisions.
 
 - **Source: a fixed enum now.** `photoreal`, `cinematic`, `illustration`,
   `anime`, `3d`, `product`, `graphic`, defined in `core.ts`. A project-level
-  override (`.opencode/comfy.json` extending or replacing entries) is a later
-  addition; the lookup should be structured so that can be added without
-  changing call sites.
+  override (`.opencode/comfy.json` extending or replacing entries) is still a
+  later addition; the lookup is structured so it can be added without changing
+  call sites.
 - **Token placement is per model, not global.**
   - `z-image-turbo`: the preset becomes a natural-language lead-in
     ("A cinematic photograph of …"), because the model follows sentences better
