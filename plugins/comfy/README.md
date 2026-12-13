@@ -106,7 +106,7 @@ Suggested routing:
 | Cartoon, anime, comic panel, sticker | `sdxl` + an anime fine-tune/LoRA | Base SDXL is a draft; tuned weights make the look dependable. |
 | Watercolor, gouache, ink, printmaking | `sdxl` + a matching LoRA | Prompt-only is approximate; a LoRA commits the medium. |
 | Pixel art, retro game sprites | `sdxl` + a pixel-art checkpoint/LoRA | Prompt-only pixel structure is inconsistent; nearest-neighbour post helps. |
-| Vintage film, editorial photography | `z-image-turbo`, `flux3` for the final | A photographic look works prompt-only; no dedicated preset yet (roadmap 26). |
+| Vintage film, editorial photography | style `vintage`; `flux3` for the final | Prompt preset works now; a project style pack can bind a film LoRA. |
 | Blueprints, maps, diagrams, technical line art | not reliable yet | Clean geometry and legible labels need ControlNet or a line-art add-on (roadmap 27). |
 | Logo-like graphic (draft) | `sdxl` or `flux3` | A model makes a logo-*like* image, not an editable vector logo; check lettering and layout by hand. |
 | 3D render, isometric, low-poly, toy/vinyl look | `sdxl` | CFG 7 + style keywords handle "render" aesthetics better than the turbo model. |
@@ -235,6 +235,7 @@ await tools.comfy_stop_server()
 | `aspect` | — | `square`, `portrait`, `landscape`, `phone`, `wallpaper`, `wide` (3:1), `banner` (1920×432). Fills missing width/height; one explicit side scales the other. |
 | `style` | — | `photoreal`, `cinematic`, `illustration`, `anime`, `3d`, `product`, `graphic`. Placed per model; skip it if the prompt already names the style. |
 | `negative_preset` | — | `clean-textures`: merges dithering/grid negatives (SDXL/FLUX3 only; FLUX2 runs at CFG 1). |
+| `lora` | — | LoRA chain: `[{name, strength, strength_clip}]`, SDXL only; applied after any style pack. |
 | `count` | 1 | 1–4 variations in one pass, each with different noise. |
 | `seed` | random | Reuse to reproduce. Wins over `seed_from`. |
 | `seed_from` | — | PNG path, its `.png.json` sidecar, or `"last"`; resolved from the sidecar, PNG metadata or ComfyUI's workflow chunk. |
@@ -268,6 +269,7 @@ await tools.comfy_stop_server()
 | `mask_grow` | 0 | Expand the mask (px) to cover fringes. |
 | `mask_feather` | 12 (box), 0 (PNG) | Soften the mask edge (px) to hide the seam. |
 | `style` | — | Optional style preset for the edit prompt. |
+| `lora` | — | LoRA chain for the edit, SDXL only. |
 | `seed` | source's seed | Reproducible edits by default. |
 | `seed_from` | — | Another render's seed, or `"last"`. |
 | `path` | resolved output dir as `<epoch-ms>-<seed>-edit.png` | Absolute or session-relative. |
@@ -373,6 +375,12 @@ A fixed enum for now; project-file overrides are a later addition.
 | `3d` | CGI finish: soft studio light, clean geometry, subsurface scattering. |
 | `product` | Studio product shot: seamless background, controlled light. |
 | `graphic` | Flat vector/poster design: bold shapes, limited palette. |
+| `watercolor` | Translucent washes, paper texture, soft edges. |
+| `ink` | Ink drawing/wash: brush strokes, high contrast, paper. |
+| `manga` | Black-and-white manga: line art, screentone, hatching. |
+| `pixel` | Pixel-art sprite: limited palette, crisp pixels, no smoothing. |
+| `vintage` | Vintage/editorial film: grain, faded colour, soft contrast. |
+| `blueprint` | White line work on blue, orthographic, grid. |
 
 Placement follows the model, not the preset: Z-Image and FLUX 2/3 get a
 natural-language lead-in ("A cinematic film still of …"), SDXL gets a keyword
@@ -382,6 +390,37 @@ recorded in the metadata (`style`), and `comfy_status` lists the presets.
 
 If the prompt already names a style, skip the preset — stacking "anime,
 cel shading" onto "a photorealistic photo" gives mush.
+
+### Style packs (LoRA)
+
+A project can bind a LoRA to a style id in `.opencode/comfy.json`:
+
+```json
+{
+  "stylePacks": {
+    "pixel": {
+      "lora": "pixel-art-xl.safetensors",
+      "strength": 0.9,
+      "strengthClip": 0.9
+    }
+  }
+}
+```
+
+Selecting `style: "pixel"` then applies the prompt tokens **and** the LoRA.
+`.opencode/comfy.local.json` overrides the shared file. The LoRA must exist in
+ComfyUI's `models/loras`; a missing file fails with the installed list.
+
+- **SDXL only for now.** FLUX/Z-Image LoRA support is still open.
+- **Per-call chains:** `lora: [{ name, strength, strength_clip }]` applies after
+  the style pack, so it can extend or neutralise it (`strength: 0`).
+- `comfy_status` lists `loras` and `stylePacks`; `comfy_list` shows `+N lora`.
+- LoRA metadata is recorded and inherited by `replay_from`.
+
+The test LoRA is `pixel-art-xl.safetensors` (CreativeML OpenRAIL-M, ~163 MB);
+check per-asset licences before shipping. Measured: plain "red fox" with the
+pixel LoRA at 1.0 became pixel art; a zero-strength chain reproduced the
+prompt-only result.
 
 ### Negative presets
 
@@ -739,7 +778,8 @@ and reported as `outputError` in `comfy_status`.
 
 This affects `comfy_generate`, `comfy_edit`, `comfy_list` and every `"last"`
 lookup; `comfy_upscale` still writes next to its source, and an explicit `path`
-always wins.
+always wins. The same project file can also hold `stylePacks` (see
+[Style packs](#style-packs-lora)).
 
 `comfy_status` reports the resolved `home`, `python`, `configSource`
 (`env`/`config`/`auto`), `configFile`, plus `outputDir`, `outputSource`
@@ -800,6 +840,9 @@ always wins.
   high zoom). A `negative_prompt: "checkerboard, dithering, pixel grid,
   pixelated noise, halftone"` reduced it ~6× in testing; smoothing in post also
   helps.
+- **LoRAs are SDXL-only.** `lora` and project style packs work on SDXL; FLUX/Z
+  LoRA loading is not wired. The extended media styles are prompt-only until a
+  pack binds a LoRA.
 - **Reference conditioning is FLUX3/FLUX2 only.** `comfy_reference` keeps
   identity across new scenes, but there is no SDXL IP-Adapter/PhotoMaker path
   yet, and references guide rather than pixel-lock the subject.
@@ -810,6 +853,13 @@ always wins.
   than moving pixels; there is no dedicated inpaint checkpoint and no ControlNet
   yet, so a high-strength masked edit can leave a seam or invented detail at the
   mask edge.
+- **Small subjects lose facial detail.** With the 2048 long-side cap, a
+  head-to-toe frame puts the face near 80 px — below what FLUX3 resolves at 30
+  steps, so eyes and expression can come out wrong even when the rest of the
+  frame is clean. `comfy_reference` carries identity but cannot recover detail
+  the latent never had. Framing changes re-roll the face; changing resolution
+  does too. See roadmap 30/31 for the detail pass and the paired-framing
+  workflow.
 - **Fixed sampling recipes.** Sampler, scheduler, CFG and shift come from the
   model spec; there is no per-call override or LoRA chain.
 - **MiniMax `int8_convrot` weights are unverified here.** The 21 GB diffusion
@@ -849,13 +899,15 @@ not necessarily lower value — they are newer asks.
 | 22 | **Replay from metadata** (`replay_from`) | *Done.* Re-renders with the recorded prompt, model, size, steps and seed, with explicit arguments overriding per field. Pixel-identical on the same setup; useful as a baseline before `comfy_edit` variations. | S |
 | 23 | **Tiled or latent upscale for 4K–8K** | `comfy_upscale` resamples the whole image in one pass, so 2048² → 4x (8192²) will not fit in 24 GB. Tile the ESRGAN pass (with overlap to hide seams) or add a latent upscale model for large prints. | M |
 | 24 | **Reference conditioning** (`comfy_reference`) | *Done (FLUX3/FLUX2).* Accepts 1–4 reference PNGs, VAE-encodes them and chains `ReferenceLatent` on positive and negative conditioning; references are recorded and inherited by `replay_from`. The SDXL IP-Adapter/PhotoMaker path remains open. | M–L |
-| 25 | **Style packs** (LoRA/checkpoint-aware styles) | Build on #5: let a `style` bind a LoRA + weight, surface installed LoRAs in `comfy_status`, and allow a per-call LoRA chain. This is what makes anime/manga, watercolor/ink, pixel art and blueprint line art dependable rather than prompt approximations. Downloads and per-asset licences apply. | M |
-| 26 | **Extended prompt-only styles** | Add `watercolor`, `ink`, `vintage` and `manga` as starting points, with a per-model test matrix. `pixel` and `blueprint` stay drafts only until #25/#27; geometry and labels are not reliable from prompt alone. | S |
+| 25 | **Style packs** (LoRA/checkpoint-aware styles) | *Done (SDXL).* Per-call `lora` chains plus project `.opencode/comfy.json` `stylePacks` binding a style id to a LoRA and strengths; `comfy_status` lists installed LoRAs and packs, metadata/list/replay record them. FLUX/Z-Image LoRA loading remains open. | M |
+| 26 | **Extended prompt-only styles** | *Done.* Added `watercolor`, `ink`, `manga`, `pixel`, `vintage` and `blueprint` with lead-ins, SDXL keywords and negatives. `pixel`/`blueprint` are drafts unless #25 binds a LoRA; labels are still unreliable. | S |
 | 27 | **Pose/structure control** | ControlNet Canny/Depth/Pose/lineart branch, usable with or without a mask; completes the remaining half of #1. Needs weights plus a graph option for control images. | M |
 | 28 | **Typography/layout assist** | Prompt enhancement plus a spelling/layout checklist and optional crop/scale helpers for posters and flyers. Docs-first; do not promise editable vector logos. | S |
 | 29 | **FLUX.2 Klein 4B as the optional fast-draft tier** | *Done.* `flux2` model: distilled 4B fp8, Apache-2.0, 4 steps / CFG 1, measured **3.5 s per 1024² warm**; supports references and edits. FLUX3 stays the final-quality model. | S |
+| 30 | **Face/detail pass** | A full-body frame at the 2048 long-side cap leaves the face around 80 px, and the sampler renders eyes at that scale unreliably: a 2026-12-13 beach test produced a clean face at 3/4 crop (`1797168083134`, 1408×2048) but visibly wrong eyes in the head-to-toe frame (`1797168868811`, 1152×2016, subject ~700 px tall). Same run also showed why a mask alone is not enough: a full-face mask at `strength` 0.55 destroyed the face (`1797158645016`), while 0.15–0.30 on a tight eye mask held it. Design: detect the face (or take a user mask), crop the region, upscale it so the face lands at several hundred px, repaint at low strength, composite back. Availability is gated on #1's inpaint checkpoint; region-local detections need a face/eye detector dependency. | M |
+| 31 | **Multi-shot consistency** | One `comfy_reference` call should emit N framings from a single seed family — e.g. a 2:3 full-length plus a tight portrait — so a wide and a tight version are demonstrably the same person instead of two re-rolls. Builds on #24: same reference set and seed, only `aspect`/`width`/`height` and the framing clause differ; record a `frame_set` id plus a per-render label in metadata so `comfy_list` can group siblings. Motivated by the same 2026-12-13 test: the head-to-toe frame lost face detail, the 3/4 crop read cleanly, and pairing them was the only way to have both. | S–M |
 
-Quick wins left are 5, 9, 17 and 26 — all contained in `core.ts` or a small
+Quick wins left are 5, 9, 17 and 31 — all contained in `core.ts` or a small
 companion module.
 
 ### Per-project output directory (implemented)
@@ -888,9 +940,9 @@ Implemented as item 15; the notes below document the decisions.
   the available presets with a one-line description each.
 - **Asking:** with no style cue in the request, the agent asks (photoreal /
   illustration / anime / 3D / product / graphic) instead of picking silently.
-- **Not the same as a style pack.** These are prompt tokens. Watercolor/ink/
-  vintage/manga prompt presets are roadmap 26; dependable anime, pixel-art and
-  blueprint line work need a LoRA/checkpoint binding (roadmap 25).
+- **Not the same as a style pack.** These are prompt tokens. The extended media
+  styles are implemented (#26); dependable anime, pixel-art and blueprint line
+  work still benefit from a LoRA/checkpoint binding (#25).
 
 ## Recommended next models
 
@@ -908,7 +960,7 @@ non-commercial and is not installed here; "flux3" never refers to FLUX.1.
 | 1 | **FLUX 3 Image Klein** (wired) | *Done.* Third model in the plugin: strongest quality-per-second, cleanest masked edits, and reference conditioning via `comfy_reference`. | Graph implemented with `CLIPLoader type=flux3` and the Flux2Scheduler custom sampler; 30 steps / CFG 5, ~35 s per 1024². | FLUX Kommunity (free under $5M revenue) |
 | 2 | **Qwen-Image 2.1** | Best open-weight quality and text rendering; strong editing. FP8 fits 24 GB; GGUF Q8/Q6 if you want headroom. | Download diffusion + Qwen3-VL 8B encoder (~14 GB + ~16 GB); add a `qwen_image` branch (a blueprint already exists). | Qwen Research — **non-commercial** |
 | 3 | **FLUX.2 Klein 4B (distilled, fast-draft tier)** | *Done.* Apache-2.0, 4 steps at CFG 1, measured **3.5 s per 1024² warm**, multi-reference editing; use it for drafts and FLUX3 for finals. The 4B **Base** is the 50-step fine-tuning variant — do not confuse either with the non-commercial 9B. | Model `flux2` wired with `CLIPLoader type=flux2`, `qwen_3_4b` and `flux2-vae`. | Apache-2.0 |
-| 4 | **SDXL add-ons** (LoRAs, ControlNet, IP-Adapter) | Cheapest quality jump you can make: no new base model, huge ecosystem, and your `sdxl` branch already works. | Drop files into `models/loras` and `models/controlnet`; add a LoRA-chain option. | Mostly OpenRAIL / per-LoRA |
+| 4 | **SDXL add-ons** (LoRAs, ControlNet, IP-Adapter) | Cheapest quality jump: no new base model, huge ecosystem, and `sdxl` already works. | *LoRA chain done.* Drop files into `models/loras`; ControlNet/IP-Adapter graphs remain open. | Mostly OpenRAIL / per-LoRA |
 | 5 | **Upscaler** (`Real-ESRGAN x4plus`, `4x-UltraSharp`) | ~64 MB model, makes 1K drafts presentable at 2–4K. Best effort-to-result ratio on the list. | Download one `.pth` into `models/upscale_models`; add an `UpscaleModelLoader` + `ImageUpscaleWithModel` pass. | BSD-style / per-model |
 | 6 | **Z-Image ControlNets** (Canny / Depth / Pose) | Blueprints for all three already ship with ComfyUI 0.46; turns the fast model into a controllable one. | Download the Z-Image-Turbo controlnet weights; add `controlnet_conditioning` input. | Apache-2.0 (verify weights) |
 | 7 | **Qwen-Image-Edit 2511** or **Boogu Image Edit** | If editing, product shots or character consistency matter more than raw text-to-image. Boogu is Apache-2.0 and does t2i + edit in one 10B family. | ~10 GB FP8/Q4 + Qwen3-VL 8B; custom graph. | Qwen Research / Apache-2.0 |

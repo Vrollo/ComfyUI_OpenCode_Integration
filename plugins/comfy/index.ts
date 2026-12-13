@@ -29,6 +29,7 @@ import {
   stopServer,
   upscale,
 } from "./core.ts"
+import type { LoraSpec } from "./core.ts"
 
 const IMAGE_SCHEMA = {
   type: "object",
@@ -84,7 +85,23 @@ const IMAGE_SCHEMA = {
       type: "string",
       enum: Object.keys(NEGATIVE_PRESETS),
       description:
-        "Optional negative preset, merged with negative_prompt. `clean-textures` suppresses checkerboard/dithering on asphalt, concrete and flat surfaces (SDXL/FLUX only).",
+        "Optional negative preset, merged with negative_prompt. `clean-textures` suppresses checkerboard/dithering on asphalt, concrete and flat surfaces (SDXL/FLUX3 only).",
+    },
+    lora: {
+      type: "array",
+      maxItems: 4,
+      items: {
+        type: "object",
+        properties: {
+          name: { type: "string", description: "File name in ComfyUI's models/loras." },
+          strength: { type: "number", description: "Model strength, default 1." },
+          strength_clip: { type: "number", description: "CLIP strength, defaults to strength." },
+        },
+        required: ["name"],
+        additionalProperties: false,
+      },
+      description:
+        "LoRA chain applied in order (SDXL only). A project stylePacks entry can bind a LoRA to a style; explicit loras are applied after it.",
     },
     count: {
       type: "integer",
@@ -121,6 +138,18 @@ const IMAGE_SCHEMA = {
   additionalProperties: false,
 } as const
 
+function parseLoras(raw: unknown): LoraSpec[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined
+  return raw.map((entry) => {
+    const item = entry as Record<string, unknown>
+    return {
+      name: String(item.name ?? ""),
+      strength: typeof item.strength === "number" ? item.strength : undefined,
+      strengthClip: typeof item.strength_clip === "number" ? item.strength_clip : undefined,
+    }
+  })
+}
+
 export default Plugin.define({
   id: "comfy-local",
   async setup(ctx) {
@@ -154,6 +183,7 @@ export default Plugin.define({
               aspect: input.aspect ? String(input.aspect) : undefined,
               style: input.style ? String(input.style) : undefined,
               negativePreset: input.negative_preset ? String(input.negative_preset) : undefined,
+              loras: parseLoras(input.lora),
               count: typeof input.count === "number" ? input.count : undefined,
               path: input.path ? String(input.path) : undefined,
               autoStart: input.auto_start === false ? false : true,
@@ -174,6 +204,9 @@ export default Plugin.define({
           ]
           if (first.references?.length) {
             lines.push(`References: ${first.references.length}`)
+          }
+          if (first.loras?.length) {
+            lines.push(`LoRAs: ${first.loras.map((lora) => `${lora.name}@${lora.strength}`).join(", ")}`)
           }
           if (first.style || first.aspect || first.negativePreset) {
             lines.push(
@@ -358,7 +391,7 @@ export default Plugin.define({
       editor.add({
         name: "comfy_status",
         description:
-          "Report the local ComfyUI setup: whether the server is running, where it lives, which image models and upscalers are installed, and where images are saved.",
+          "Report the local ComfyUI setup: whether the server is running, where it lives, which image models, upscalers and LoRAs are installed, configured style packs, and where images are saved.",
         input: { type: "object", properties: {}, additionalProperties: false },
         options: { codemode: true },
         execute: async () => {
@@ -409,7 +442,7 @@ export default Plugin.define({
           for (const render of renders) {
             const model = render.model ?? "unknown model"
             const size = `${render.width ?? "?"}x${render.height ?? "?"}`
-            const steps = `${render.steps ? `${render.steps} steps` : "? steps"}${render.style ? `, ${render.style}` : ""}${render.negativePreset ? `, ${render.negativePreset}` : ""}${render.reference?.length ? `, ${render.reference.length} ref` : ""}`
+            const steps = `${render.steps ? `${render.steps} steps` : "? steps"}${render.style ? `, ${render.style}` : ""}${render.negativePreset ? `, ${render.negativePreset}` : ""}${render.reference?.length ? `, ${render.reference.length} ref` : ""}${render.lora?.length ? `, +${render.lora.length} lora` : ""}`
             const detail =
               render.kind === "upscale"
                 ? `UPSCALE ${render.upscale?.factor ?? "?"}x from ${render.upscale?.from ? basename(render.upscale.from) : "?"}`
@@ -517,7 +550,22 @@ export default Plugin.define({
               type: "string",
               enum: Object.keys(NEGATIVE_PRESETS),
               description:
-                "Optional negative preset merged with the edit's negative prompt; `clean-textures` reduces dithering on flat surfaces (SDXL/FLUX only).",
+                "Optional negative preset merged with the edit's negative prompt; `clean-textures` reduces dithering on flat surfaces (SDXL/FLUX3 only).",
+            },
+            lora: {
+              type: "array",
+              maxItems: 4,
+              items: {
+                type: "object",
+                properties: {
+                  name: { type: "string" },
+                  strength: { type: "number" },
+                  strength_clip: { type: "number" },
+                },
+                required: ["name"],
+                additionalProperties: false,
+              },
+              description: "LoRA chain for the edit (SDXL only).",
             },
             seed: {
               type: "integer",
@@ -570,6 +618,7 @@ export default Plugin.define({
                 typeof input.mask_feather === "number" ? input.mask_feather : undefined,
               style: input.style ? String(input.style) : undefined,
               negativePreset: input.negative_preset ? String(input.negative_preset) : undefined,
+              loras: parseLoras(input.lora),
               seed: typeof input.seed === "number" ? input.seed : undefined,
               seedFrom: input.seed_from ? String(input.seed_from) : undefined,
               path: input.path ? String(input.path) : undefined,
@@ -587,6 +636,9 @@ export default Plugin.define({
           if (result.style) lines.push(`Style: ${result.style}`)
           if (result.negativePreset) {
             lines.push(`Negative preset: ${result.negativePreset}`)
+          }
+          if (result.loras?.length) {
+            lines.push(`LoRAs: ${result.loras.map((lora) => `${lora.name}@${lora.strength}`).join(", ")}`)
           }
           const maskNote =
             result.mask?.kind === "file"

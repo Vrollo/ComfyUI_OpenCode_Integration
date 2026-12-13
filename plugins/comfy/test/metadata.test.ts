@@ -15,9 +15,13 @@ import {
   buildEditGraph,
   buildGraph,
   clampMaskBox,
+  describeStylePacks,
   findConventionalMask,
   fitSize,
   generate,
+  listLoras,
+  resolveLoras,
+  resolveStylePack,
   injectPngText,
   listRenders,
   mergeReplayInput,
@@ -750,4 +754,99 @@ test("buildGraph emits the FLUX 2 fast-draft graph", () => {
     2,
     "one reference applies to positive and negative",
   )
+})
+
+test("resolveStylePack reads project packs with local precedence", () => {
+  const session = mkdtempSync(join(tmpdir(), "comfy-stylepack-"))
+  try {
+    const dir = join(session, ".opencode")
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(
+      join(dir, "comfy.json"),
+      JSON.stringify({
+        stylePacks: { pixel: { lora: "pixel-art-xl.safetensors", strength: 0.9 } },
+      }),
+    )
+    const pack = resolveStylePack(session, "pixel")
+    assert.equal(pack?.lora, "pixel-art-xl.safetensors")
+    assert.equal(pack?.strength, 0.9)
+    assert.equal(pack?.strengthClip, 0.9)
+    assert.equal(pack?.source, "project")
+
+    writeFileSync(
+      join(dir, "comfy.local.json"),
+      JSON.stringify({ stylePacks: { pixel: { lora: "local.safetensors", strength: 0.5 } } }),
+    )
+    const local = resolveStylePack(session, "pixel")
+    assert.equal(local?.lora, "local.safetensors")
+    assert.equal(local?.source, "project-local")
+    assert.equal(describeStylePacks(session)[0]?.source, "project-local")
+
+    rmSync(join(dir, "comfy.local.json"))
+    writeFileSync(join(dir, "comfy.json"), JSON.stringify({ stylePacks: { pixel: {} } }))
+    assert.throws(() => resolveStylePack(session, "pixel"), /lora must be a file name/)
+    assert.match(describeStylePacks(session)[0]?.error ?? "", /lora must be a file name/)
+  } finally {
+    rmSync(session, { recursive: true, force: true })
+  }
+})
+
+test("resolveLoras validates installed files and keeps the last strength", () => {
+  const home = mkdtempSync(join(tmpdir(), "comfy-loras-"))
+  try {
+    const dir = join(home, "models", "loras")
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, "pixel-art-xl.safetensors"), "")
+    writeFileSync(join(dir, "notes.txt"), "")
+    const cfg = { home } as ComfyConfig
+
+    assert.deepEqual(listLoras(cfg), ["pixel-art-xl.safetensors"])
+    assert.deepEqual(resolveLoras(cfg, [{ name: "PIXEL-ART-XL.safetensors" }]), [
+      { name: "pixel-art-xl.safetensors", strength: 1, strengthClip: 1 },
+    ])
+    assert.deepEqual(
+      resolveLoras(cfg, [
+        { name: "pixel-art-xl.safetensors", strength: 0.6 },
+        { name: "pixel-art-xl.safetensors", strength: 0.9, strengthClip: 0.7 },
+      ]),
+      [{ name: "pixel-art-xl.safetensors", strength: 0.9, strengthClip: 0.7 }],
+    )
+    assert.throws(() => resolveLoras(cfg, [{ name: "missing.safetensors" }]), /Unknown LoRA/)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("buildGraph inserts an SDXL LoRA chain and rewires consumers", () => {
+  const cfg = { home: "/nonexistent" } as ComfyConfig
+  const graph = buildGraph(
+    cfg,
+    "sdxl",
+    {
+      prompt: "a fox",
+      negativePrompt: "blurry",
+      width: 1024,
+      height: 1024,
+      steps: 25,
+      seed: 3,
+      loras: [
+        { name: "pixel-art-xl.safetensors", strength: 0.9, strengthClip: 0.8 },
+      ],
+    },
+    1,
+  )
+  const nodes = Object.entries(graph)
+  const loader = nodes.find(([, n]) => n.class_type === "LoraLoader")!
+  assert.equal(loader[1].inputs.lora_name, "pixel-art-xl.safetensors")
+  assert.equal(loader[1].inputs.strength_model, 0.9)
+  assert.equal(loader[1].inputs.strength_clip, 0.8)
+  assert.deepEqual(graph["2"].inputs.clip, [loader[0], 1])
+  assert.deepEqual(graph["5"].inputs.model, [loader[0], 0])
+})
+
+test("extended style presets produce prompt tokens", () => {
+  const pixel = applyStyle("pixel", "sdxl", "a fox", "blurry")
+  assert.match(pixel.prompt, /^a fox, pixel art, 16-bit/)
+  assert.match(pixel.negativePrompt, /blurry, photo, 3d render/)
+  assert.equal(applyStyle("watercolor", "flux3", "a fox", "").prompt, "A watercolor painting of a fox")
 })

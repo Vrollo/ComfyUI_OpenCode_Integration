@@ -67,6 +67,8 @@ export interface GenerateInput {
   style?: string
   /** Negative-prompt preset (see NEGATIVE_PRESETS). */
   negativePreset?: string
+  /** LoRA chain, applied in order (SDXL). */
+  loras?: LoraSpec[]
   /** Number of images to render in one pass (1–4). */
   count?: number
   /** Reference images for identity/product consistency (FLUX3 only). */
@@ -95,6 +97,8 @@ export interface GenerateResult {
   style?: string
   /** Negative-prompt preset applied to this render. */
   negativePreset?: string
+  /** LoRA chain applied to this render. */
+  loras?: ResolvedLora[]
   /** Aspect preset used to choose the size. */
   aspect?: string
   /** 1-based index and total when `count` produced several images. */
@@ -147,6 +151,7 @@ export interface EditInput {
   maskFeather?: number
   style?: string
   negativePreset?: string
+  loras?: LoraSpec[]
   seed?: number
   seedFrom?: string
   path?: string
@@ -167,6 +172,7 @@ export interface EditResult {
   durationMs: number
   style?: string
   negativePreset?: string
+  loras?: ResolvedLora[]
   seedFrom?: string
   /** Which mask was used, if any. `auto` means found by filename convention. */
   mask?:
@@ -189,6 +195,8 @@ export interface RenderMetadata {
   aspect?: string
   style?: string
   negativePreset?: string
+  /** LoRA chain used for this render. */
+  lora?: ResolvedLora[]
   /** 1-based index and total when one call produced several images. */
   batchIndex?: number
   batchCount?: number
@@ -233,6 +241,8 @@ export interface RenderInfo {
   style?: string
   aspect?: string
   negativePreset?: string
+  /** LoRA chain recorded with the render. */
+  lora?: ResolvedLora[]
   /** Reference images recorded with the render. */
   reference?: string[]
   /** Present on upscaled files; absent means a generated render. */
@@ -374,14 +384,43 @@ export interface OutputConfig {
   error?: string
 }
 
-interface ProjectOutputConfig {
-  outputDir?: string
+export interface StylePackConfig {
+  /** LoRA file name inside ComfyUI's models/loras. */
+  lora?: string
+  strength?: number
+  strengthClip?: number
 }
 
-function readProjectConfig(path: string): { config?: ProjectOutputConfig; error?: string } {
+export interface ResolvedStylePack {
+  style: string
+  lora: string
+  strength: number
+  strengthClip: number
+  file: string
+  source: "project-local" | "project"
+}
+
+export interface LoraSpec {
+  name: string
+  strength?: number
+  strengthClip?: number
+}
+
+export interface ResolvedLora {
+  name: string
+  strength: number
+  strengthClip: number
+}
+
+interface ProjectConfig {
+  outputDir?: string
+  stylePacks?: Record<string, StylePackConfig>
+}
+
+function readProjectConfig(path: string): { config?: ProjectConfig; error?: string } {
   if (!existsSync(path)) return {}
   try {
-    const parsed = JSON.parse(readFileSync(path, "utf8")) as ProjectOutputConfig | null
+    const parsed = JSON.parse(readFileSync(path, "utf8")) as ProjectConfig | null
     if (!parsed || typeof parsed !== "object") {
       return { error: `${path}: expected a JSON object` }
     }
@@ -393,7 +432,7 @@ function readProjectConfig(path: string): { config?: ProjectOutputConfig; error?
 
 function outputDirFrom(
   file: string,
-  parsed: ProjectOutputConfig | undefined,
+  parsed: ProjectConfig | undefined,
 ): { dir?: string; error?: string } {
   if (!parsed || parsed.outputDir === undefined) return {}
   if (typeof parsed.outputDir !== "string" || !parsed.outputDir.trim()) {
@@ -453,6 +492,158 @@ export function ensureOutputDir(dir: string): string {
     throw new Error(`Output directory ${dir} is not usable: ${(error as Error).message}`)
   }
   return dir
+}
+
+/** LoRA files installed in ComfyUI's models/loras. */
+export function listLoras(cfg: ComfyConfig): string[] {
+  try {
+    return readdirSync(join(cfg.home, "models", "loras"))
+      .filter((name) => /\.(safetensors|pt|ckpt)$/i.test(name))
+      .sort()
+  } catch {
+    return []
+  }
+}
+
+function normalizeStylePack(
+  style: string,
+  raw: unknown,
+  file: string,
+  source: "project-local" | "project",
+): { pack?: ResolvedStylePack; error?: string } {
+  if (!raw || typeof raw !== "object") {
+    return { error: `${file}: stylePacks.${style} must be an object` }
+  }
+  const entry = raw as StylePackConfig
+  if (typeof entry.lora !== "string" || !entry.lora.trim()) {
+    return { error: `${file}: stylePacks.${style}.lora must be a file name` }
+  }
+  const strength = Number(entry.strength ?? 1)
+  const strengthClip = Number(entry.strengthClip ?? strength)
+  if (!Number.isFinite(strength) || !Number.isFinite(strengthClip)) {
+    return { error: `${file}: stylePacks.${style} strengths must be numbers` }
+  }
+  return {
+    pack: {
+      style,
+      lora: entry.lora.trim(),
+      strength: Math.min(2, Math.max(-2, strength)),
+      strengthClip: Math.min(2, Math.max(-2, strengthClip)),
+      file,
+      source,
+    },
+  }
+}
+
+function readStylePacks(sessionDir: string): {
+  shared?: ProjectConfig["stylePacks"]
+  local?: ProjectConfig["stylePacks"]
+  sharedFile: string
+  localFile: string
+  errors: string[]
+} {
+  const sharedFile = join(sessionDir, ".opencode", "comfy.json")
+  const localFile = join(sessionDir, ".opencode", "comfy.local.json")
+  const shared = readProjectConfig(sharedFile)
+  const local = readProjectConfig(localFile)
+  const errors = [shared.error, local.error].filter((entry): entry is string => Boolean(entry))
+  return {
+    shared: shared.config?.stylePacks,
+    local: local.config?.stylePacks,
+    sharedFile,
+    localFile,
+    errors,
+  }
+}
+
+/** Project-local style pack for a style id, if configured. */
+export function resolveStylePack(sessionDir: string, style: string): ResolvedStylePack | undefined {
+  const { shared, local, sharedFile, localFile, errors } = readStylePacks(sessionDir)
+  const localRaw = local?.[style]
+  if (localRaw !== undefined) {
+    const { pack, error } = normalizeStylePack(style, localRaw, localFile, "project-local")
+    if (error) throw new Error(error)
+    return pack
+  }
+  const sharedRaw = shared?.[style]
+  if (sharedRaw !== undefined) {
+    const { pack, error } = normalizeStylePack(style, sharedRaw, sharedFile, "project")
+    if (error) throw new Error(error)
+    return pack
+  }
+  if (errors.length) {
+    // A broken file should not silently disable a pack; surface it when the
+    // style is requested, while status reports it separately.
+    throw new Error(errors.join("; "))
+  }
+  return undefined
+}
+
+export interface StylePackInfo {
+  style: string
+  lora?: string
+  strength?: number
+  strengthClip?: number
+  source: string
+  file: string
+  error?: string
+}
+
+/** Style packs for comfy_status, with validation errors instead of throwing. */
+export function describeStylePacks(sessionDir: string): StylePackInfo[] {
+  const { shared, local, sharedFile, localFile, errors } = readStylePacks(sessionDir)
+  const out: StylePackInfo[] = []
+  const seen = new Set<string>()
+  for (const [style, raw] of Object.entries(local ?? {})) {
+    seen.add(style)
+    const { pack, error } = normalizeStylePack(style, raw, localFile, "project-local")
+    out.push(
+      pack
+        ? { style, lora: pack.lora, strength: pack.strength, strengthClip: pack.strengthClip, source: pack.source, file: localFile }
+        : { style, source: "project-local", file: localFile, error },
+    )
+  }
+  for (const [style, raw] of Object.entries(shared ?? {})) {
+    if (seen.has(style)) continue
+    const { pack, error } = normalizeStylePack(style, raw, sharedFile, "project")
+    out.push(
+      pack
+        ? { style, lora: pack.lora, strength: pack.strength, strengthClip: pack.strengthClip, source: pack.source, file: sharedFile }
+        : { style, source: "project", file: sharedFile, error },
+    )
+  }
+  for (const error of errors) {
+    out.push({ style: "?", source: "config", file: "?", error })
+  }
+  return out
+}
+
+/** Resolve requested LoRAs against installed files; duplicates keep the last strength. */
+export function resolveLoras(cfg: ComfyConfig, specs: LoraSpec[]): ResolvedLora[] {
+  if (specs.length === 0) return []
+  const available = listLoras(cfg)
+  const resolved = new Map<string, ResolvedLora>()
+  for (const spec of specs) {
+    const name =
+      available.find((candidate) => candidate === spec.name) ??
+      available.find((candidate) => candidate.toLowerCase() === spec.name.toLowerCase())
+    if (!name) {
+      throw new Error(
+        `Unknown LoRA "${spec.name}". Installed: ${available.length ? available.join(", ") : "none (put files in models/loras)"}`,
+      )
+    }
+    const strength = Number(spec.strength ?? 1)
+    const strengthClip = Number(spec.strengthClip ?? strength)
+    if (!Number.isFinite(strength) || !Number.isFinite(strengthClip)) {
+      throw new Error(`LoRA "${name}" strengths must be numbers.`)
+    }
+    resolved.set(name, {
+      name,
+      strength: Math.min(2, Math.max(-2, strength)),
+      strengthClip: Math.min(2, Math.max(-2, strengthClip)),
+    })
+  }
+  return [...resolved.values()]
 }
 
 /** Image models this bridge knows how to build graphs for. */
@@ -636,6 +827,48 @@ export const STYLES: Record<string, StylePreset> = {
     keywords: "graphic design, vector art, bold shapes, flat colour, poster, minimal",
     negatives: "photo, 3d render, texture noise",
   },
+  watercolor: {
+    label: "Watercolor",
+    description: "Traditional watercolor: translucent washes, paper texture, soft edges.",
+    leadIn: "A watercolor painting of",
+    keywords: "watercolor, wet-on-wet, paper texture, soft edges, translucent washes",
+    negatives: "photo, 3d render, digital painting, crisp vector",
+  },
+  ink: {
+    label: "Ink",
+    description: "Ink drawing or wash: brush strokes, high contrast, paper.",
+    leadIn: "An ink drawing of",
+    keywords: "ink wash, brush strokes, high contrast, sumi-e, paper texture",
+    negatives: "photo, colour, 3d render",
+  },
+  manga: {
+    label: "Manga",
+    description: "Black-and-white manga panel: line art, screentone, hatching.",
+    leadIn: "A black-and-white manga panel of",
+    keywords: "manga, screentone, ink line art, high contrast, hatching",
+    negatives: "colour, photo, 3d render",
+  },
+  pixel: {
+    label: "Pixel art",
+    description: "Pixel-art sprite look: limited palette, crisp pixels, no smoothing.",
+    leadIn: "A pixel art sprite of",
+    keywords: "pixel art, 16-bit, limited palette, crisp pixels, no anti-aliasing",
+    negatives: "photo, 3d render, blur, smooth gradients",
+  },
+  vintage: {
+    label: "Vintage film",
+    description: "Vintage/editorial film look: grain, faded colour, soft contrast.",
+    leadIn: "A vintage film photograph of",
+    keywords: "35mm film, expired film, grain, faded colours, 1970s, soft contrast",
+    negatives: "digital, modern, oversharpened, hdr",
+  },
+  blueprint: {
+    label: "Blueprint",
+    description: "Technical blueprint: white line work on blue, orthographic, grid.",
+    leadIn: "A technical blueprint of",
+    keywords: "blueprint, white line art on blue paper, orthographic, measurements, grid",
+    negatives: "photo, colour, 3d render, shading",
+  },
 }
 
 /** Negative-prompt presets. Only models with a negative branch use these. */
@@ -786,7 +1019,7 @@ export function buildGraph(
   model: string,
   input: Required<
     Pick<GenerateInput, "prompt" | "negativePrompt" | "width" | "height" | "steps" | "seed">
-  > & { references?: string[] },
+  > & { references?: string[]; loras?: ResolvedLora[] },
   batchSize = 1,
 ): Graph {
   const spec = MODELS[model]
@@ -925,7 +1158,7 @@ export function buildGraph(
   }
 
   const ckpt = pickFile(cfg, spec.unetDir, process.env.COMFYUI_SDXL_CKPT || spec.unet, spec.unetPattern)
-  return {
+  const graph: Graph = {
     "1": { class_type: "CheckpointLoaderSimple", inputs: { ckpt_name: ckpt } },
     "2": { class_type: "CLIPTextEncode", inputs: { clip: ["1", 1], text: input.prompt } },
     "3": { class_type: "CLIPTextEncode", inputs: { clip: ["1", 1], text: input.negativePrompt } },
@@ -951,6 +1184,30 @@ export function buildGraph(
     "6": { class_type: "VAEDecode", inputs: { samples: ["5", 0], vae: ["1", 2] } },
     "7": { class_type: "SaveImage", inputs: { images: ["6", 0], filename_prefix: "opencode" } },
   }
+
+  let modelRef: [string, number] = ["1", 0]
+  let clipRef: [string, number] = ["1", 1]
+  let nextId = 8
+  for (const lora of input.loras ?? []) {
+    const id = String(nextId++)
+    graph[id] = {
+      class_type: "LoraLoader",
+      inputs: {
+        model: modelRef,
+        clip: clipRef,
+        lora_name: lora.name,
+        strength_model: lora.strength,
+        strength_clip: lora.strengthClip,
+      },
+    }
+    modelRef = [id, 0]
+    clipRef = [id, 1]
+  }
+  graph["2"].inputs.clip = clipRef
+  graph["3"].inputs.clip = clipRef
+  graph["5"].inputs.model = modelRef
+
+  return graph
 }
 
 /**
@@ -1316,6 +1573,7 @@ function pickMetadata(meta: Partial<RenderMetadata>): Partial<RenderInfo> {
     "aspect",
     "negativePreset",
     "reference",
+    "lora",
     "kind",
     "upscale",
     "edit",
@@ -1731,6 +1989,7 @@ interface EditGraphOptions {
   strength: number
   grow?: number
   feather?: number
+  loras?: ResolvedLora[]
 }
 
 /**
@@ -1809,9 +2068,21 @@ export function buildEditGraph(cfg: ComfyConfig, model: string, opts: EditGraphO
     const ckpt = add("CheckpointLoaderSimple", {
       ckpt_name: pickFile(cfg, spec.unetDir, process.env.COMFYUI_SDXL_CKPT || spec.unet, spec.unetPattern),
     })
-    positive = add("CLIPTextEncode", { clip: [ckpt, 1], text: opts.prompt })
-    negative = add("CLIPTextEncode", { clip: [ckpt, 1], text: opts.negativePrompt })
+    let clipRef: [string, number] = [ckpt, 1]
     modelRef = [ckpt, 0]
+    for (const lora of opts.loras ?? []) {
+      const id = add("LoraLoader", {
+        model: modelRef,
+        clip: clipRef,
+        lora_name: lora.name,
+        strength_model: lora.strength,
+        strength_clip: lora.strengthClip,
+      })
+      modelRef = [id, 0]
+      clipRef = [id, 1]
+    }
+    positive = add("CLIPTextEncode", { clip: clipRef, text: opts.prompt })
+    negative = add("CLIPTextEncode", { clip: clipRef, text: opts.negativePrompt })
     vaeRef = [ckpt, 2]
   }
 
@@ -1917,6 +2188,23 @@ export async function edit(
     negativePreset = input.negativePreset
   }
 
+  const stylePack = input.style ? resolveStylePack(sessionDir, input.style) : undefined
+  const resolvedLoras = resolveLoras(cfg, [
+    ...(stylePack
+      ? [
+          {
+            name: stylePack.lora,
+            strength: stylePack.strength,
+            strengthClip: stylePack.strengthClip,
+          },
+        ]
+      : []),
+    ...(input.loras ?? []),
+  ])
+  if (resolvedLoras.length > 0 && model !== "sdxl") {
+    throw new Error("LoRA chains are wired for sdxl only; FLUX/Z-Image LoRA support is still open.")
+  }
+
   const steps = Math.min(Math.max(Math.round(input.steps ?? spec.steps), 1), 60)
   const strength = Math.min(Math.max(Number(input.strength ?? 0.35), 0.05), 0.95)
 
@@ -1996,6 +2284,7 @@ export async function edit(
       strength,
       grow,
       feather,
+      ...(resolvedLoras.length ? { loras: resolvedLoras } : {}),
     })
 
     await onProgress?.(
@@ -2027,6 +2316,7 @@ export async function edit(
       basePrompt: basePrompt !== prompt ? basePrompt : undefined,
       style,
       negativePreset,
+      lora: resolvedLoras.length ? resolvedLoras : undefined,
       seed,
       width: size.width,
       height: size.height,
@@ -2072,6 +2362,7 @@ export async function edit(
       durationMs: Date.now() - started,
       ...(style ? { style } : {}),
       ...(negativePreset ? { negativePreset } : {}),
+      ...(resolvedLoras.length ? { loras: resolvedLoras } : {}),
       ...(seedFrom ? { seedFrom } : {}),
       ...(maskSpec?.kind === "file"
         ? { mask: { kind: "file" as const, path: maskPath!, auto: maskAuto } }
@@ -2228,6 +2519,24 @@ export async function generate(
     negativePreset = input.negativePreset
   }
 
+  const stylePack = input.style ? resolveStylePack(sessionDir, input.style) : undefined
+  const requestedLoras: LoraSpec[] = input.loras?.length ? input.loras : (replay?.lora ?? [])
+  const resolvedLoras = resolveLoras(cfg, [
+    ...(stylePack
+      ? [
+          {
+            name: stylePack.lora,
+            strength: stylePack.strength,
+            strengthClip: stylePack.strengthClip,
+          },
+        ]
+      : []),
+    ...requestedLoras,
+  ])
+  if (resolvedLoras.length > 0 && model !== "sdxl") {
+    throw new Error("LoRA chains are wired for sdxl only; FLUX/Z-Image LoRA support is still open.")
+  }
+
   const started = Date.now()
   const aspectOnly = input.aspect && input.width === undefined && input.height === undefined
   const { width, height } = resolveSize(
@@ -2283,6 +2592,7 @@ export async function generate(
       steps,
       seed,
       ...(referenceNames.length ? { references: referenceNames } : {}),
+      ...(resolvedLoras.length ? { loras: resolvedLoras } : {}),
     },
     count,
   )
@@ -2320,6 +2630,7 @@ export async function generate(
       style,
       negativePreset,
       reference: referencePaths.length ? referencePaths : undefined,
+      lora: resolvedLoras.length ? resolvedLoras : undefined,
       batchIndex: total > 1 ? index + 1 : undefined,
       batchCount: total > 1 ? total : undefined,
       seed,
@@ -2349,6 +2660,7 @@ export async function generate(
       ...(input.aspect ? { aspect: input.aspect } : {}),
       ...(total > 1 ? { batchIndex: index + 1, batchCount: total } : {}),
       ...(referencePaths.length ? { references: referencePaths } : {}),
+      ...(resolvedLoras.length ? { loras: resolvedLoras } : {}),
       ...(replay ? { replayFrom: replay.path } : {}),
       ...(replay && (replay.width !== width || replay.height !== height)
         ? { replayResized: true }
@@ -2403,6 +2715,8 @@ export function describeConfig(cfg: ComfyConfig, sessionDir?: string) {
       defaults: { steps: spec.steps, sampler: spec.sampler, scheduler: spec.scheduler },
     })),
     upscalers: listUpscalers(cfg),
+    loras: listLoras(cfg),
+    stylePacks: describeStylePacks(sessionDir ?? process.cwd()),
     styles: Object.entries(STYLES).map(([id, style]) => ({
       id,
       label: style.label,

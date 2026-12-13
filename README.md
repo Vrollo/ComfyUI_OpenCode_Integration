@@ -39,6 +39,7 @@ node --experimental-strip-types --test plugins/comfy/test/metadata.test.ts
 - Optional: an upscale model in `models/upscale_models` for `comfy_upscale`
   (`RealESRGAN_x4plus.pth` / `x2plus.pth`, BSD-3-Clause). See
   [Installing an upscaler](plugins/comfy/README.md#installing-an-upscaler).
+- Optional: LoRAs in `models/loras` for SDXL style packs (per-asset licences).
 - OpenCode with a config dir at `~/.config/opencode` (or `OPENCODE_CONFIG_DIR`).
 
 Verified on ComfyUI 0.46.0, Python 3.14, torch 2.13.0+rocm7.1, ROCm 7.1,
@@ -113,6 +114,14 @@ relative to the project root, read per call, and the directory is created when
 missing. `comfy_status` reports `outputDir`, `outputSource` and any
 `outputError`; `comfy_list` and `"last"` follow the same directory.
 
+The same file can bind a LoRA to a style:
+
+```json
+{ "stylePacks": { "pixel": { "lora": "pixel-art-xl.safetensors", "strength": 0.9 } } }
+```
+
+SDXL only; LoRAs go in `models/loras`, and `comfy_status` lists what is installed.
+
 ## Usage
 
 ```js
@@ -142,6 +151,9 @@ await tools.comfy_generate({
   style: "photoreal",
   count: 3,
 })
+
+// LoRA-backed style: bind pixel-art-xl in .opencode/comfy.json, then:
+await tools.comfy_generate({ prompt: "a red fox in a forest", model: "sdxl", style: "pixel" })
 
 // Local edit: change one object, keep the rest of the frame.
 // A file named base-b_mask.png next to the image (or in art/masks/) is used

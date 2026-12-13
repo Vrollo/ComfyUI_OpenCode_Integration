@@ -1,3 +1,6 @@
 comfy-session-export.json
 art/
 .opencode/comfy.local.json
+
+# Local-only session notes (not for publication)
+docs/replicate-in-comfyui.md

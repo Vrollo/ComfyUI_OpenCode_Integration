@@ -45,12 +45,25 @@ requested; the model caps the long side at 2048 and scales both proportionally),
 repeats prompt/model/size/steps/seed, explicit fields override), `aspect`
 (`square`, `portrait`, `landscape`, `phone`, `wallpaper`, `wide` 3:1, `banner`
 1920×432), `style` (`photoreal`, `cinematic`, `illustration`, `anime`, `3d`,
-`product`, `graphic`), `negative_preset` (`clean-textures`, SDXL/FLUX only),
-`count` (1–4 variations in one pass), `path`, `auto_start`.
+`product`, `graphic`, `watercolor`, `ink`, `manga`, `pixel`, `vintage`,
+`blueprint`), `negative_preset` (`clean-textures`, SDXL/FLUX3 only), `lora`
+(`[{name, strength, strength_clip}]`, SDXL only), `count` (1–4 variations),
+`path`, `auto_start`.
 
 Skip `style` when the prompt already names the style. Style placement is per
-model: Z-Image gets a natural-language lead-in, SDXL a keyword suffix plus style
-negatives merged with yours.
+model: Z-Image/FLUX get a natural-language lead-in, SDXL a keyword suffix plus
+style negatives merged with yours.
+
+For dependable media/pixel looks, bind a LoRA to a style in
+`.opencode/comfy.json`:
+
+```json
+{ "stylePacks": { "pixel": { "lora": "pixel-art-xl.safetensors", "strength": 0.9 } } }
+```
+
+`style: "pixel"` then applies tokens + LoRA. Per-call `lora` chains apply after
+the pack. LoRAs are SDXL-only for now; `comfy_status` lists installed files and
+packs, and `replay_from` inherits the chain.
 
 ## Website banners
 
@@ -136,7 +149,9 @@ Full routing table: `~/.config/opencode/plugins/comfy/README.md`, section
 Limits to state plainly:
 
 - Anime/manga, watercolor/ink and pixel art are SDXL **fine-tune/LoRA**
-  territory; bare SDXL is a draft. No LoRAs are installed yet.
+  territory; bare SDXL is a draft. LoRA chains/style packs work on SDXL; only
+  the pixel test LoRA is installed, so other media styles need their own LoRA.
+  FLUX/Z-Image LoRA loading is not wired.
 - Blueprints, maps and technical diagrams are not reliable, especially labels;
   they need ControlNet or a line-art add-on.
 - Logos and dense typography are drafts; models do not produce editable vectors,
@@ -218,12 +233,13 @@ model recommendations:
 ```
 
 Read it when the user asks about enhancements, per-project output directories,
-licences, or which models to add next. Top planned items: an SDXL
-IP-Adapter/PhotoMaker identity path, LoRA-backed style packs, ControlNet
-pose/structure control, extended prompt-only styles, prompt enhancement, tiled
-4K upscale, and — after reference work — the optional FLUX.2 Klein 4B fast-draft
-tier (Apache-2.0, 4 steps, ~3–5 s) with FLUX3 kept for finals. Per-project output
-directories are implemented.
+licences, or which models to add next. Top planned items: FLUX/Z-Image LoRA loading, an SDXL
+IP-Adapter/PhotoMaker identity path, ControlNet pose/structure control, extended prompt-only styles, prompt enhancement, tiled
+4K upscale, a face/detail pass (small-subject faces lose their eyes at the 2048
+cap; needs the inpaint checkpoint), and paired framings from one reference call
+so a full-body and a tight portrait stay the same person. Implemented: project
+output directories, the FLUX.2 Klein 4B fast-draft tier (Apache-2.0, 4 steps,
+~3–5 s) with FLUX3 kept for finals.
 
 ## Source
 
