@@ -124,6 +124,19 @@ it.
 Full routing table: `~/.config/opencode/plugins/comfy/README.md`, section
 "Model profiles".
 
+Limits to state plainly:
+
+- Anime/manga, watercolor/ink and pixel art are SDXL **fine-tune/LoRA**
+  territory; bare SDXL is a draft. No LoRAs are installed yet.
+- Blueprints, maps and technical diagrams are not reliable, especially labels;
+  they need ControlNet or a line-art add-on.
+- Logos and dense typography are drafts; models do not produce editable vectors,
+  and every lettering pass needs checking.
+- The same character/product across images is **not** supported yet (reference
+  conditioning, roadmap 24).
+- A pose/composition lock is **not** supported yet (ControlNet, roadmap 27).
+  Masked edits are supported via `comfy_edit`.
+
 Wired but not yet enabled: MiniMax H3 (files on disk, no graph).
 
 ## Iterating on a render
@@ -195,10 +208,10 @@ model recommendations:
 ```
 
 Read it when the user asks about enhancements, per-project output directories,
-licences, or which models to add next. Top planned items: ControlNet structure
-locking and a dedicated inpaint checkpoint, LoRA/sampler overrides, prompt
-enhancement, tiled upscale for 4K, and a per-project output directory
-(`.opencode/comfy.json`).
+licences, or which models to add next. Top planned items: reference conditioning
+for character/product consistency, LoRA-backed style packs, ControlNet
+pose/structure control, extended prompt-only styles, prompt enhancement and
+tiled 4K upscale. Per-project output directories are implemented.
 
 ## Source
 

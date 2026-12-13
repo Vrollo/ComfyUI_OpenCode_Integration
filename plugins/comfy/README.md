@@ -95,14 +95,20 @@ Suggested routing:
 | You want | Try first | Why |
 | --- | --- | --- |
 | Product shot, food, macro, portrait, real-estate interior | `z-image-turbo` | Best realism per second; soft light is its home turf. |
-| Cartoon, anime, comic panel, sticker, logo-ish graphic | `sdxl` (base today, LoRA later) | Style comes from checkpoints/LoRAs; base 1.0 is the weakest link. |
+| The best-looking still, product/portrait/hero banner | `flux3` | Highest detail and prompt adherence; ~35 s per 1024² at 30 steps. |
+| Cartoon, anime, comic panel, sticker | `sdxl` + an anime fine-tune/LoRA | Base SDXL is a draft; tuned weights make the look dependable. |
+| Watercolor, gouache, ink, printmaking | `sdxl` + a matching LoRA | Prompt-only is approximate; a LoRA commits the medium. |
+| Pixel art, retro game sprites | `sdxl` + a pixel-art checkpoint/LoRA | Prompt-only pixel structure is inconsistent; nearest-neighbour post helps. |
+| Vintage film, editorial photography | `z-image-turbo`, `flux3` for the final | A photographic look works prompt-only; no dedicated preset yet (roadmap 26). |
+| Blueprints, maps, diagrams, technical line art | not reliable yet | Clean geometry and legible labels need ControlNet or a line-art add-on (roadmap 27). |
+| Logo-like graphic (draft) | `sdxl` or `flux3` | A model makes a logo-*like* image, not an editable vector logo; check lettering and layout by hand. |
 | 3D render, isometric, low-poly, toy/vinyl look | `sdxl` | CFG 7 + style keywords handle "render" aesthetics better than the turbo model. |
 | Poster/flyer with a short headline | `z-image-turbo` | Better text than SDXL, but check spelling on every render. |
 | Many quick variations of one idea | `z-image-turbo` | 15 s per 1024² image; SDXL costs ~2–3× the steps. |
-| The best-looking still, product/portrait/hero banner | `flux3` | Highest detail and prompt adherence; ~35 s per 1024² at 30 steps. |
 | Recolour or edit one object, keep the frame | `flux3` (best) or `sdxl` (faster) | `comfy_edit` with a mask; FLUX3 masks blend cleanly. |
 | Website hero banner (3:1–4.5:1) | `z-image-turbo` for speed, `flux3` for the final | Z/SDXL stay coherent; FLUX3 adds detail. |
-| Needs a reference image, mask or pose lock | neither, yet | Editing is not wired (roadmap 1). |
+| Same character or product across images | gap (roadmap 24) | No identity/reference conditioning is wired yet; FLUX3 reference latents are the plan. |
+| Pose or composition lock | gap (ControlNet, roadmap 27) | Masks are supported; structural control needs ControlNet weights and a graph branch. |
 
 ## Seeds and editing
 
@@ -783,8 +789,13 @@ not necessarily lower value — they are newer asks.
 | 21 | **Queue awareness** | Report ComfyUI queue depth/position in `comfy_status` and progress; serialize concurrent calls from two sessions instead of silently interleaving. | S–M |
 | 22 | **Replay from metadata** (`replay_from`) | *Done.* Re-renders with the recorded prompt, model, size, steps and seed, with explicit arguments overriding per field. Pixel-identical on the same setup; useful as a baseline before `comfy_edit` variations. | S |
 | 23 | **Tiled or latent upscale for 4K–8K** | `comfy_upscale` resamples the whole image in one pass, so 2048² → 4x (8192²) will not fit in 24 GB. Tile the ESRGAN pass (with overlap to hide seams) or add a latent upscale model for large prints. | M |
+| 24 | **Reference conditioning** (`comfy_reference`) | Accept 1–N reference PNGs, VAE-encode them and chain `ReferenceLatent` onto FLUX3's conditioning; later an SDXL IP-Adapter/PhotoMaker path. This is character/product consistency — the capability gap that prompt-only styles cannot close. No new weights for the FLUX3 path. | M–L |
+| 25 | **Style packs** (LoRA/checkpoint-aware styles) | Build on #5: let a `style` bind a LoRA + weight, surface installed LoRAs in `comfy_status`, and allow a per-call LoRA chain. This is what makes anime/manga, watercolor/ink, pixel art and blueprint line art dependable rather than prompt approximations. Downloads and per-asset licences apply. | M |
+| 26 | **Extended prompt-only styles** | Add `watercolor`, `ink`, `vintage` and `manga` as starting points, with a per-model test matrix. `pixel` and `blueprint` stay drafts only until #25/#27; geometry and labels are not reliable from prompt alone. | S |
+| 27 | **Pose/structure control** | ControlNet Canny/Depth/Pose/lineart branch, usable with or without a mask; completes the remaining half of #1. Needs weights plus a graph option for control images. | M |
+| 28 | **Typography/layout assist** | Prompt enhancement plus a spelling/layout checklist and optional crop/scale helpers for posters and flyers. Docs-first; do not promise editable vector logos. | S |
 
-Quick wins left are 5, 9 and 17 — all contained in `core.ts` or a small
+Quick wins left are 5, 9, 17 and 26 — all contained in `core.ts` or a small
 companion module.
 
 ### Per-project output directory (implemented)
@@ -817,6 +828,9 @@ Implemented as item 15; the notes below document the decisions.
   the available presets with a one-line description each.
 - **Asking:** with no style cue in the request, the agent asks (photoreal /
   illustration / anime / 3D / product / graphic) instead of picking silently.
+- **Not the same as a style pack.** These are prompt tokens. Watercolor/ink/
+  vintage/manga prompt presets are roadmap 26; dependable anime, pixel-art and
+  blueprint line work need a LoRA/checkpoint binding (roadmap 25).
 
 ## Recommended next models
 
@@ -824,11 +838,16 @@ Ranked for a 24 GB gfx1100 card that already has these files. Licences matter:
 "commercial" below means small-team commercial use is allowed without a
 separate deal; verify the exact terms on the model card before shipping.
 
+Exact labels, so they do not blur together: **FLUX 3 Klein** is under the FLUX
+Kommunity License (free commercial use for individuals/companies under $5M
+annual revenue). **FLUX.2 Klein 4B** is Apache-2.0. **FLUX.1 dev** is
+non-commercial and is not installed here; "flux3" never refers to FLUX.1.
+
 | Rank | Model | Why | What's needed | Licence |
 | --- | --- | --- | --- | --- |
-| 1 | **FLUX 3 Image Klein** (wired) | *Done.* Third model in the plugin: strongest quality-per-second and the cleanest masked edits. | Graph implemented with `CLIPLoader type=flux3` and the Flux2Scheduler custom sampler; 20 steps / CFG 5 measured well (~20 s per 1024²). | FLUX Kommunity (free under $5M revenue) |
+| 1 | **FLUX 3 Image Klein** (wired) | *Done.* Third model in the plugin: strongest quality-per-second and the cleanest masked edits. | Graph implemented with `CLIPLoader type=flux3` and the Flux2Scheduler custom sampler; 30 steps / CFG 5, ~35 s per 1024². Reference latents are supported by ComfyUI but not wired yet (#24). | FLUX Kommunity (free under $5M revenue) |
 | 2 | **Qwen-Image 2.1** | Best open-weight quality and text rendering; strong editing. FP8 fits 24 GB; GGUF Q8/Q6 if you want headroom. | Download diffusion + Qwen3-VL 8B encoder (~14 GB + ~16 GB); add a `qwen_image` branch (a blueprint already exists). | Qwen Research — **non-commercial** |
-| 3 | **FLUX.2 Klein 4B** | Apache-2.0, ~8 GB, 4-step drafting, and a ready-made editing blueprint. Best commercially safe "fast" model. | Download `flux-2-klein-base-4b-fp8` (you already have `flux2-vae` and `qwen_3_4b`). | Apache-2.0 |
+| 3 | **FLUX.2 Klein 4B (distilled)** | Apache-2.0, 4 steps at CFG 1, ~2–4 s per 1024² on 24 GB, multi-reference editing; the best commercial-safe fast model. The 4B **Base** is the 50-step fine-tuning variant — do not confuse either with the non-commercial 9B. | Download `flux-2-klein-4b-fp8` (~4 GB); `qwen_3_4b` and `flux2-vae` are already installed. Add a `flux2` branch (similar to `flux3`, S effort). | Apache-2.0 |
 | 4 | **SDXL add-ons** (LoRAs, ControlNet, IP-Adapter) | Cheapest quality jump you can make: no new base model, huge ecosystem, and your `sdxl` branch already works. | Drop files into `models/loras` and `models/controlnet`; add a LoRA-chain option. | Mostly OpenRAIL / per-LoRA |
 | 5 | **Upscaler** (`Real-ESRGAN x4plus`, `4x-UltraSharp`) | ~64 MB model, makes 1K drafts presentable at 2–4K. Best effort-to-result ratio on the list. | Download one `.pth` into `models/upscale_models`; add an `UpscaleModelLoader` + `ImageUpscaleWithModel` pass. | BSD-style / per-model |
 | 6 | **Z-Image ControlNets** (Canny / Depth / Pose) | Blueprints for all three already ship with ComfyUI 0.46; turns the fast model into a controllable one. | Download the Z-Image-Turbo controlnet weights; add `controlnet_conditioning` input. | Apache-2.0 (verify weights) |
@@ -844,8 +863,8 @@ ones before rendering, which helps Z-Image more than most models.
 
 - **MiniMax H3 Image** — 48 GB of weights and the `int8_convrot` variant; will
   offload heavily on a 24 GB card and needs a black-frame smoke test first.
-- **FLUX.1 dev** — superseded by FLUX 3/FLUX.2 here; only worth adding if you
-  specifically need an old FLUX.1 LoRA or ControlNet.
+- **FLUX.1 dev** — non-commercial licence and superseded by FLUX 3/FLUX.2 here;
+  only worth adding if you specifically need an old FLUX.1 LoRA or ControlNet.
 - **SD 1.5** — smaller and faster, but visibly behind Z-Image at the same
   resolution; no reason to start there.
 
