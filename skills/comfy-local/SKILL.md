@@ -21,7 +21,7 @@ nothing after setup.
 | --- | --- |
 | `comfy_generate` | Text-to-image; returns the saved PNG path. |
 | `comfy_edit` | img2img edit of an existing render, optionally masked; keeps size/prompt/seed. |
-| `comfy_reference` | Generate on FLUX3 from 1–4 reference images; identity/product consistency. |
+| `comfy_reference` | Generate on FLUX3/FLUX2 from 1–4 reference images; identity/product consistency. |
 | `comfy_upscale` | Resample an existing render (2x/4x ESRGAN); same image, more pixels. |
 | `comfy_list` | Recent renders with prompt, seed, model and size. |
 | `comfy_status` | Server state, installed models, resolved output dir. |
@@ -38,7 +38,7 @@ await tools.comfy_generate({
 ```
 
 Options: `negative_prompt` (SDXL/FLUX; ignored by Z-Image), `model`
-(`z-image-turbo` default, `sdxl`, `flux3`), `width`/`height` (256–4096
+(`z-image-turbo` default, `sdxl`, `flux3`, `flux2`), `width`/`height` (256–4096
 requested; the model caps the long side at 2048 and scales both proportionally),
 `steps` (1–60), `seed`,
 `seed_from` (PNG path, its `.png.json`, or `"last"`), `replay_from` (same inputs;
@@ -76,7 +76,8 @@ automatically. `mask_feather` defaults to 12 px for boxes. Edited files are
 labelled `EDIT …` and rejected by `replay_from` — edit the source again instead.
 
 `comfy_reference({ reference: ["a.png", "b.png"], prompt, ... })` generates a
-new scene on FLUX3 while keeping a character/product consistent. 1–4 references;
+new scene on FLUX3 (quality) or FLUX2 (fast drafts) while keeping a
+character/product consistent. 1–4 references;
 size comes from `aspect`/`width`/`height`. It guides identity, not a pixel copy.
 Metadata records the references and `replay_from` inherits them.
 
@@ -116,6 +117,7 @@ Metadata records the references and `replay_from` inherits them.
 | --- | --- | --- |
 | `z-image-turbo` (default) | Photoreal product, food, macro, portraits, architecture, soft light, short readable text; ~15 s per 1024². | Heavy illustration/anime styling, negative prompts, strict multi-subject composition. |
 | `sdxl` | Illustration, cartoon/comic, concept art, 3D/isometric, negatives, LoRA/ControlNet ecosystem. | Photoreal detail, text, hands; the base checkpoint alone is dated. |
+| `flux2` | Fast drafts: 4 steps, ~3.5 s per 1024², Apache-2.0, references and edits; good prompt following for 4B. | Lower detail than FLUX3; negatives are a no-op at CFG 1; distilled, less steerable. |
 | `flux3` | Best overall: photoreal detail, materials, lighting, prompt following, local edits; clean wide banners. | ~35 s per 1024² at 30 steps; fine textures carry single-pixel grain even at 30 (20 adds a 4 px grid); no LoRA/ControlNet ecosystem yet. |
 
 Describe photographs as photographs (subject, material, light, lens). Describe
@@ -123,7 +125,8 @@ stylised work with style keywords and a `negative_prompt` on SDXL. When the
 request is bare ("a fox"), ask for a style first — photoreal, cinematic,
 illustration, anime, 3D render, product, graphic/poster — instead of assuming.
 FLUX 3 defaults to 30 steps; 20 leaves a 4 px lattice on fine textures, and even
-at 30 asphalt carries single-pixel grain. If the user objects to the grain, add
+at 30 asphalt carries single-pixel grain. FLUX 2 is 4 steps at CFG 1, so its
+negative prompt does nothing; use FLUX3 when negatives or a final render matter. If the user objects to the grain, add
 `negative_preset: "clean-textures"` (measured ~6× less grain) rather than raising
 steps to 40 — that cost 54 s for little gain. Post-blur or upscaling also hides
 it.
@@ -138,7 +141,7 @@ Limits to state plainly:
   they need ControlNet or a line-art add-on.
 - Logos and dense typography are drafts; models do not produce editable vectors,
   and every lettering pass needs checking.
-- The same character/product across images works on FLUX3 via
+- The same character/product across images works on FLUX3/FLUX2 via
   `comfy_reference` (1–4 refs, identity guidance). There is no SDXL
   IP-Adapter/PhotoMaker path yet; references are not a pixel/face lock.
 - A pose/composition lock is **not** supported yet (ControlNet, roadmap 27).

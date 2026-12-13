@@ -536,6 +536,25 @@ const MODELS: Record<string, ModelSpec> = {
     snap: 16,
     maxSide: 2048,
   },
+  flux2: {
+    label: "FLUX 2 Klein 4B",
+    unet: "flux-2-klein-4b-fp8.safetensors",
+    unetDir: "diffusion_models",
+    unetPattern: /^flux-2-klein.*\.safetensors$/i,
+    clip: "qwen_3_4b.safetensors",
+    clipDir: "text_encoders",
+    clipPattern: /^qwen_3_4b.*\.safetensors$/i,
+    clipType: "flux2",
+    vae: "flux2-vae.safetensors",
+    vaeDir: "vae",
+    vaePattern: /^flux2-vae.*\.safetensors$/i,
+    steps: 4,
+    cfg: 1,
+    sampler: "euler",
+    scheduler: "flux2",
+    snap: 16,
+    maxSide: 2048,
+  },
 }
 
 /** Aspect presets: a name instead of remembering the right multiple of 16. */
@@ -655,9 +674,9 @@ export function applyNegativePreset(
       `Unknown negative_preset "${preset}". Available: ${Object.keys(NEGATIVE_PRESETS).join(", ")}`,
     )
   }
-  if (model === "z-image-turbo") {
+  if (model === "z-image-turbo" || model === "flux2") {
     throw new Error(
-      `negative_preset "${preset}" needs a model with a negative branch (sdxl or flux3); Z-Image ignores negatives.`,
+      `negative_preset "${preset}" needs a model with an effective negative branch (sdxl or flux3); ${model} runs at CFG 1, so negatives have no effect.`,
     )
   }
   return mergeNegatives(negativePrompt, entry.negatives)
@@ -811,10 +830,26 @@ export function buildGraph(
     }
   }
 
-  if (model === "flux3") {
-    const unet = pickFile(cfg, spec.unetDir, process.env.COMFYUI_FLUX3_UNET || spec.unet, spec.unetPattern)
-    const clip = pickFile(cfg, spec.clipDir, process.env.COMFYUI_FLUX3_CLIP || spec.clip, spec.clipPattern)
-    const vae = pickFile(cfg, spec.vaeDir, process.env.COMFYUI_FLUX3_VAE || spec.vae, spec.vaePattern)
+  if (model === "flux3" || model === "flux2") {
+    const envPrefix = model === "flux3" ? "FLUX3" : "FLUX2"
+    const unet = pickFile(
+      cfg,
+      spec.unetDir,
+      process.env[`COMFYUI_${envPrefix}_UNET`] || spec.unet,
+      spec.unetPattern,
+    )
+    const clip = pickFile(
+      cfg,
+      spec.clipDir,
+      process.env[`COMFYUI_${envPrefix}_CLIP`] || spec.clip,
+      spec.clipPattern,
+    )
+    const vae = pickFile(
+      cfg,
+      spec.vaeDir,
+      process.env[`COMFYUI_${envPrefix}_VAE`] || spec.vae,
+      spec.vaePattern,
+    )
     const graph: Graph = {
       "1": { class_type: "UNETLoader", inputs: { unet_name: unet, weight_dtype: "default" } },
       "2": {
@@ -1737,18 +1772,34 @@ export function buildEditGraph(cfg: ComfyConfig, model: string, opts: EditGraphO
     negative = add("ConditioningZeroOut", { conditioning: [positive, 0] })
     modelRef = [add("ModelSamplingAuraFlow", { model: [unet, 0], shift: spec.shift ?? 3 }), 0]
     vaeRef = [vae, 0]
-  } else if (model === "flux3") {
+  } else if (model === "flux3" || model === "flux2") {
+    const envPrefix = model === "flux3" ? "FLUX3" : "FLUX2"
     const unet = add("UNETLoader", {
-      unet_name: pickFile(cfg, spec.unetDir, process.env.COMFYUI_FLUX3_UNET || spec.unet, spec.unetPattern),
+      unet_name: pickFile(
+        cfg,
+        spec.unetDir,
+        process.env[`COMFYUI_${envPrefix}_UNET`] || spec.unet,
+        spec.unetPattern,
+      ),
       weight_dtype: "default",
     })
     const clip = add("CLIPLoader", {
-      clip_name: pickFile(cfg, spec.clipDir, process.env.COMFYUI_FLUX3_CLIP || spec.clip, spec.clipPattern),
+      clip_name: pickFile(
+        cfg,
+        spec.clipDir,
+        process.env[`COMFYUI_${envPrefix}_CLIP`] || spec.clip,
+        spec.clipPattern,
+      ),
       type: spec.clipType,
       device: "default",
     })
     const vae = add("VAELoader", {
-      vae_name: pickFile(cfg, spec.vaeDir, process.env.COMFYUI_FLUX3_VAE || spec.vae, spec.vaePattern),
+      vae_name: pickFile(
+        cfg,
+        spec.vaeDir,
+        process.env[`COMFYUI_${envPrefix}_VAE`] || spec.vae,
+        spec.vaePattern,
+      ),
     })
     positive = add("CLIPTextEncode", { clip: [clip, 0], text: opts.prompt })
     negative = add("CLIPTextEncode", { clip: [clip, 0], text: opts.negativePrompt })
@@ -1812,7 +1863,7 @@ export function buildEditGraph(cfg: ComfyConfig, model: string, opts: EditGraphO
     steps: opts.steps,
     cfg: spec.cfg,
     sampler_name: spec.sampler,
-    scheduler: model === "flux3" ? "simple" : spec.scheduler,
+    scheduler: spec.scheduler === "flux2" ? "simple" : spec.scheduler,
     denoise: opts.strength,
   })
   const decoded = add("VAEDecode", { samples: [sampler, 0], vae: vaeRef })
@@ -2145,9 +2196,9 @@ export async function generate(
   if (requestedReferences.length > 4) {
     throw new Error("At most four reference images are supported.")
   }
-  if (requestedReferences.length > 0 && model !== "flux3") {
+  if (requestedReferences.length > 0 && model !== "flux3" && model !== "flux2") {
     throw new Error(
-      "Reference conditioning is wired for flux3 only. Use model: \"flux3\" for comfy_reference.",
+      "Reference conditioning is wired for flux2/flux3 only. Use model: \"flux3\" or \"flux2\" for comfy_reference.",
     )
   }
   const referencePaths = requestedReferences.map((path) =>

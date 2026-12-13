@@ -35,6 +35,7 @@ node --experimental-strip-types --test plugins/comfy/test/metadata.test.ts
   - `z-image-turbo` (default): `models/diffusion_models/z_image_turbo_bf16`, `models/text_encoders/qwen_3_4b`, `models/vae/ae`
   - `sdxl`: `models/checkpoints/sd_xl_base_1.0`
   - `flux3` (highest quality): `models/diffusion_models/flux3-image-klein-base-int8-convrot`, `models/text_encoders/qwen3vl_4b_int8_convrot`, `models/vae/flux2-vae`
+  - `flux2` (fast drafts): `models/diffusion_models/flux-2-klein-4b-fp8`, `models/text_encoders/qwen_3_4b`, `models/vae/flux2-vae`
 - Optional: an upscale model in `models/upscale_models` for `comfy_upscale`
   (`RealESRGAN_x4plus.pth` / `x2plus.pth`, BSD-3-Clause). See
   [Installing an upscaler](plugins/comfy/README.md#installing-an-upscaler).
@@ -190,9 +191,9 @@ renders; `comfy_generate` restarts it when needed.
 | Illustration, cartoon/comic, concept art, 3D/isometric | `sdxl` |
 | Anime/manga, watercolor/ink, pixel art | `sdxl` + a style checkpoint/LoRA (draft with base) |
 | Highest quality, best prompt following, editing | `flux3` (~35 s per 1024², 30 steps) |
-| Same character or product across images | `comfy_reference` on `flux3` (1–4 references) |
+| Same character or product across images | `comfy_reference` on `flux3`/`flux2` (1–4 references) |
 | Short text in the image | `z-image-turbo`, then check the spelling |
-| Many quick variations | `z-image-turbo`, `count: 4` |
+| Many quick variations / fast drafts | `flux2` (~3.5 s per 1024², 4 steps) |
 | A website hero banner (3:1–4.5:1) | `z-image-turbo` for photoreal, `sdxl` for illustration |
 | A larger version of a render you liked | `comfy_upscale` (keeps the composition) |
 | Negative prompts | `sdxl` |

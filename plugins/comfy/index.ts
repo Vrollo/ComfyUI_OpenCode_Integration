@@ -44,9 +44,9 @@ const IMAGE_SCHEMA = {
     },
     model: {
       type: "string",
-      enum: ["z-image-turbo", "sdxl", "flux3"],
+      enum: ["z-image-turbo", "sdxl", "flux3", "flux2"],
       description:
-        "Local model family. z-image-turbo is fastest, sdxl has the strongest LoRA/ControlNet ecosystem, flux3 is the highest quality (~35 s per 1024² at 30 steps). Defaults to z-image-turbo.",
+        "Local model family. z-image-turbo is fastest, sdxl has the strongest LoRA/ControlNet ecosystem, flux3 is the highest quality (~35 s per 1024² at 30 steps), flux2 is the 4-step fast-draft FLUX (~3–5 s). Defaults to z-image-turbo.",
     },
     width: {
       type: "integer",
@@ -207,7 +207,7 @@ export default Plugin.define({
       editor.add({
         name: "comfy_reference",
         description:
-          "Generate a new image guided by one to four reference images on FLUX3, for keeping a character or product consistent across scenes. References guide identity/style, not pixel-perfect copying. Supports style/aspect presets, batches and metadata; reference uploads are cleaned up.",
+          "Generate a new image guided by one to four reference images on FLUX3 (quality) or FLUX2 (fast drafts), for keeping a character or product consistent across scenes. References guide identity/style, not pixel-perfect copying. Supports style/aspect presets, batches and metadata; reference uploads are cleaned up.",
         input: {
           type: "object",
           properties: {
@@ -226,12 +226,12 @@ export default Plugin.define({
             },
             negative_prompt: {
               type: "string",
-              description: "Things to avoid. FLUX3 uses the negative branch.",
+              description: "Things to avoid. FLUX models use the negative branch.",
             },
             model: {
               type: "string",
-              enum: ["flux3"],
-              description: "Reference conditioning is wired for FLUX3 only.",
+              enum: ["flux3", "flux2"],
+              description: "FLUX3 is the quality path; FLUX2 4B is the fast-draft path. Both support references.",
             },
             width: {
               type: "integer",
@@ -305,7 +305,7 @@ export default Plugin.define({
             {
               prompt: String(input.prompt ?? ""),
               negativePrompt: input.negative_prompt ? String(input.negative_prompt) : undefined,
-              model: "flux3",
+              model: input.model ? String(input.model) : "flux3",
               width: typeof input.width === "number" ? input.width : undefined,
               height: typeof input.height === "number" ? input.height : undefined,
               steps: typeof input.steps === "number" ? input.steps : undefined,
@@ -457,7 +457,7 @@ export default Plugin.define({
             },
             model: {
               type: "string",
-              enum: ["z-image-turbo", "sdxl", "flux3"],
+              enum: ["z-image-turbo", "sdxl", "flux3", "flux2"],
               description: "Defaults to the source's model.",
             },
             strength: {

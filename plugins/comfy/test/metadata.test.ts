@@ -617,7 +617,11 @@ test("applyNegativePreset merges, dedupes and refuses Z-Image", () => {
   assert.throws(() => applyNegativePreset("nope", "flux3", ""), /Unknown negative_preset/)
   assert.throws(
     () => applyNegativePreset("clean-textures", "z-image-turbo", ""),
-    /needs a model with a negative branch/,
+    /needs a model with an effective negative branch/,
+  )
+  assert.throws(
+    () => applyNegativePreset("clean-textures", "flux2", ""),
+    /CFG 1/,
   )
 })
 
@@ -715,5 +719,35 @@ test("reference conditioning is rejected outside FLUX3", async () => {
       references: ["ref.png"],
     }),
     /flux3 only/,
+  )
+})
+
+test("buildGraph emits the FLUX 2 fast-draft graph", () => {
+  const cfg = { home: "/nonexistent" } as ComfyConfig
+  const graph = buildGraph(
+    cfg,
+    "flux2",
+    {
+      prompt: "a red fox",
+      negativePrompt: "",
+      width: 1024,
+      height: 1024,
+      steps: 4,
+      seed: 11,
+      references: ["ref.png"],
+    },
+    1,
+  )
+  const nodes = Object.entries(graph)
+  const clip = nodes.find(([, n]) => n.class_type === "CLIPLoader")!
+  assert.equal(clip[1].inputs.type, "flux2")
+  const scheduler = nodes.find(([, n]) => n.class_type === "Flux2Scheduler")!
+  assert.equal(scheduler[1].inputs.steps, 4)
+  const guider = nodes.find(([, n]) => n.class_type === "CFGGuider")!
+  assert.equal(guider[1].inputs.cfg, 1)
+  assert.equal(
+    nodes.filter(([, n]) => n.class_type === "ReferenceLatent").length,
+    2,
+    "one reference applies to positive and negative",
   )
 })
