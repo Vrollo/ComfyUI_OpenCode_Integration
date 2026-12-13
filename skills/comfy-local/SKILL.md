@@ -98,9 +98,10 @@ Wired but not yet enabled: FLUX 3 Klein and MiniMax H3 (files on disk, no graph)
 - For an exact re-render, use `replay_from` (PNG, `.png.json` or `"last"`); it
   repeats prompt, model, size, steps and seed, and explicit fields override the
   recorded ones.
-- Local edits (eyes, clothes, expression, background, light) usually hold the
-  subject; identity-bearing words (age, ethnicity, face description) re-cast it
-  even at a fixed seed.
+- Local edits (eyes, clothes, expression, background, light, colours) usually
+  hold the subject at the **same size**; identity-bearing words (age, ethnicity,
+  face description) re-cast it even at a fixed seed. Colour words are global, so
+  "violet sky" tints the whole scene, not just the sky.
 - Subject-preserving *image* edits need image-to-image, inpainting or ControlNet,
   which are not implemented yet (plugin roadmap item 1). Offer to add them rather
   than re-rolling seeds and hoping.

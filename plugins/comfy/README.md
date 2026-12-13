@@ -318,6 +318,25 @@ the scene** — there is no "small nudge" resolution step. Edge correlation near
 zero means no structure survives; only the palette and general style do, because
 those come from the prompt. The prompt was not the problem: the noise field is.
 
+### Same size, changed colours (the controlled case)
+
+The contrast: a **same-size** replay with an edited prompt keeps the frame.
+Measured on the anime motorcycle render (SDXL, 1024×512, seed `880012`):
+
+| Edit, same size + seed | Global MAD | Edge corr. | Bike-region MAD |
+| --- | --- | --- | --- |
+| White bike + red lights → matte black + cyan | 0.093 | 0.47 | 0.144 |
+| Night sky → deep violet sky | 0.070 | 0.57 | 0.116 |
+| Both changes | 0.099 | 0.48 | 0.144 |
+| *2x replay of the same base (reference)* | *0.252* | *0.04* | — |
+
+Rider pose, bike position and angle, skyline, sign placement and reflections all
+stay put; the requested colour changes, plus small incidental drift (visor tint,
+one traffic light, reflection hues). Two caveats: colour words are **global** —
+"violet sky" also tinted the bike and the wet road — and any prompt edit can
+redraw small props. Use a same-size replay for colour/style variations; never a
+size change.
+
 At 100% zoom the two 4x models differ in character: `anime_6B` keeps the flat
 colour and clean outlines and smooths the neon signs, while `x4plus` adds
 photographic grain and edge ringing that looks wrong on line art. For
