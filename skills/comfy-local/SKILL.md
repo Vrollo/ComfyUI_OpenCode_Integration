@@ -117,9 +117,11 @@ expect the same picture:
   for thumbnails.
 - Replaying at a different `width`/`height` is a **new generation**: the seed
   does not produce the same noise at another resolution, so the subject moves
-  and new details appear. Say so instead of implying a zoom. A "4x replay" is
-  impossible — the model caps the long side at 2048, so 4096×2048 renders as
-  2048×1024, pixel-identical to the 2x replay.
+  and new details appear. Say so instead of implying a zoom. Even a 1.25x change
+  re-rolls the scene, and a more specific prompt does not help — measured drift
+  is the same as a new seed. A "4x replay" is impossible anyway: the model caps
+  the long side at 2048, so 4096×2048 renders as 2048×1024, pixel-identical to
+  the 2x replay.
 - Production: `comfy_upscale({ from: "<chosen file>", scale: 4 })` keeps the
   composition and adds texture (512² → 2048² in ~3 s). It cannot add objects or
   fix faces; 4x from 256² looks soft, so draft at 512² when the final is large.

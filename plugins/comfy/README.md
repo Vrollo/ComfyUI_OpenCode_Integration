@@ -294,6 +294,24 @@ replay" is not a 4096 image at all. It is also a completely different city from
 the base — skyline, signage and car placement all change (MAD 0.245, the same
 order as a different seed), while both upscales stay recognisably the same frame.
 
+### Does a more specific prompt help?
+
+No. Same seed, same 1024×512 start, but a much more specific prompt (red
+hatchback on the left, tall pink sign on the right, umbrellas ahead, low camera
+angle, 35 mm lens), replayed at three sizes:
+
+| Replay target | MAD vs its base | Edge correlation | Palette similarity |
+| --- | --- | --- | --- |
+| 1280×640 (1.25x) | 0.267 | 0.04 | 0.83 |
+| 1536×768 (1.5x) | 0.242 | 0.04 | 0.80 |
+| 2048×1024 (2x) | 0.236 | 0.06 | 0.72 |
+| *Same size, new seed* | *0.287* | *0.01* | *0.84* |
+
+Every replay is as different as a new seed, and **even a 1.25x change re-rolls
+the scene** — there is no "small nudge" resolution step. Edge correlation near
+zero means no structure survives; only the palette and general style do, because
+those come from the prompt. The prompt was not the problem: the noise field is.
+
 At 100% zoom the two 4x models differ in character: `anime_6B` keeps the flat
 colour and clean outlines and smooths the neon signs, while `x4plus` adds
 photographic grain and edge ringing that looks wrong on line art. For
