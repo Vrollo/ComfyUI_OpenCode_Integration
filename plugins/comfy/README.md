@@ -230,6 +230,10 @@ operations, and the difference is measurable:
 | The same image, **larger** | `comfy_upscale` | Composition preserved; texture and sharpness are synthesized |
 | A **new** render at a new size | `replay_from` + `width`/`height` | The scene drifts — this is a re-generation |
 
+The rule: **draft at the smallest size that will still survive the upscale,
+improve it at that size, then upscale once.** Never replay to a larger size and
+expect the same frame.
+
 Why `width`/`height` is not a zoom knob: the seed seeds a noise tensor shaped by
 the latent grid, so 256² and 1024² do not receive the same noise. Replaying the
 apple render at 1024² (same prompt, same 4 steps, same seed) produced a similar
@@ -255,7 +259,9 @@ droplet that was not there. Re-generating, by contrast, redraws the scene.
 
 1. **Concept** — 512² at 4 steps (~7 s warm) is the sweet spot: fast enough to
    iterate, enough pixels that the upscale looks clean. Use 256² only for
-   thumbnails or composition checks.
+   thumbnails or composition checks. If the draft looks undercooked, replay it
+   at the **same** size with more steps first — that keeps the noise field and
+   usually the layout — then upscale the better version.
 2. **Choose and iterate** — `comfy_list` to find the one, `seed_from` for
    variations, `replay_from` to re-run it exactly.
 3. **Production** — `comfy_upscale({ from: "<that file>", scale: 4 })`. A 512²
