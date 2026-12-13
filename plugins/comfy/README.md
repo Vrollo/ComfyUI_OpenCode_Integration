@@ -49,6 +49,55 @@ so renaming or upgrading a checkpoint usually needs no code change. Override a
 specific file with `COMFYUI_ZIMAGE_UNET`, `COMFYUI_ZIMAGE_CLIP`,
 `COMFYUI_ZIMAGE_VAE` or `COMFYUI_SDXL_CKPT`.
 
+## Model profiles
+
+Rule-of-thumb strengths on this setup. Treat them as routing hints, not
+guarantees: a `/16` is worth spending before believing any of it.
+
+| Model | Strong at | Weaker at | Prompt language that works |
+| --- | --- | --- | --- |
+| `z-image-turbo` | Photoreal product, food, macro, portraits, architecture; soft/overcast light; short readable text; clean 1024² renders in ~15 s. | Heavy stylisation (anime, comic) without a LoRA; strong negative-prompt control; fine-grained multi-subject composition; very large scenes. CFG 1 and 8 steps leave little room to steer. | Describe the photograph: subject, material, lighting, lens, mood. "50mm photo, overcast window light, shallow depth of field" beats "masterpiece, 8k". |
+| `sdxl` | Stylised illustration, cartoon/comic, concept art, 3D/isometric render, and anything with community LoRAs or ControlNet; negatives actually work; CFG 7 follows long prompts more literally. | Photoreal detail and skin at 1024²; text rendering; hands and small faces; the base checkpoint alone is dated against Z-Image. | Pile on style keywords and negatives ("illustration, thick ink outlines, flat colour, no gradients"); use `negative_prompt` for what to remove. |
+
+Suggested routing:
+
+| You want | Try first | Why |
+| --- | --- | --- |
+| Product shot, food, macro, portrait, real-estate interior | `z-image-turbo` | Best realism per second; soft light is its home turf. |
+| Cartoon, anime, comic panel, sticker, logo-ish graphic | `sdxl` (base today, LoRA later) | Style comes from checkpoints/LoRAs; base 1.0 is the weakest link. |
+| 3D render, isometric, low-poly, toy/vinyl look | `sdxl` | CFG 7 + style keywords handle "render" aesthetics better than the turbo model. |
+| Poster/flyer with a short headline | `z-image-turbo` | Better text than SDXL, but check spelling on every render. |
+| Many quick variations of one idea | `z-image-turbo` | 15 s per 1024² image; SDXL costs ~2–3× the steps. |
+| Needs a reference image, mask or pose lock | neither, yet | Editing is not wired (roadmap 1). |
+
+## Seeds and editing
+
+The seed is printed by `comfy_generate` and embedded in the default filename
+(`art/comfy/<epoch-ms>-<seed>.png`), so it is always recoverable. What it does
+and does not buy you:
+
+- **Same seed + identical prompt/model/size/steps = the same image.** Determinism
+  holds on the same hardware and ComfyUI build; driver or ComfyUI updates can
+  shift it.
+- **Same seed + edited prompt = similar noise, not a similar subject.** The seed
+  fixes the initial noise field. Text conditioning is recomputed from the new
+  prompt, so the subject can drift or change entirely — especially with
+  `z-image-turbo`, where 8 steps at CFG 1 give the prompt little inertia. This
+  is the behaviour you saw when testing edits.
+- **What actually preserves a subject** (none of it is wired yet):
+  1. Reuse the seed with a *small* prompt delta — cheap, keeps palette, layout
+     and often the subject class, but not identity.
+  2. Image-to-image from the existing PNG at `denoise` ≈ 0.3–0.5 — keeps
+     composition and subject, changes style/detail.
+  3. Inpainting with a mask — everything outside the mask stays pixel-identical.
+  4. ControlNet (canny/depth/pose) — locks structure while the prompt restyles.
+  5. A reference/IP-Adapter latent — locks an object or character across renders.
+
+So the fix is not "hold the seed harder", it is conditioning on the image. That
+is roadmap item 1 (`comfy_edit`), together with the metadata plumbing in item 10
+and the render list in item 14.
+
+
 ## Usage
 
 ```js
@@ -171,11 +220,12 @@ environment (`opencode service set env NAME value`). They override the file:
 
 ## Suggested enhancements
 
-Roughly in value order for this setup:
+Roughly in value order for this setup. Numbering is stable, so later rows are
+not necessarily lower value — they are newer asks.
 
 | # | Enhancement | Why it matters | Effort |
 | --- | --- | --- | --- |
-| 1 | **Image-to-image / edit tool** (`comfy_edit`) | Uploads a reference via `POST /upload/image`, builds a `LoadImage` graph and a denoise/strength knob. Covers the main gap versus hosted `generate_image`. | M |
+| 1 | **Image-to-image / edit tool** (`comfy_edit`) | Takes an existing PNG plus an instruction: `POST /upload/image`, `LoadImage`, a denoise/strength knob for img2img, an optional mask for inpainting, a ControlNet branch to lock structure, and `seed_from` to reuse the original seed. This is the real fix for "edit the image I just made" — seed reuse alone only fixes the noise (see [Seeds and editing](#seeds-and-editing)). | M–L |
 | 2 | **FLUX 3 Klein graph** | Best quality per second among the files already installed; no download needed. | S |
 | 3 | **Batch size + multi-return** | Four draft variations per prompt is the normal way to work; saves four round trips. | S |
 | 4 | **Dynamic model discovery** | Read `UNETLoader` / `CheckpointLoaderSimple` options from `/object_info` instead of hard-coding specs; makes new checkpoints self-registering. | M |
@@ -184,12 +234,21 @@ Roughly in value order for this setup:
 | 7 | **Idle shutdown** | `comfy_stop_server` covers manual stops; automatically releasing VRAM after N minutes idle is still missing. | S |
 | 8 | **Per-step progress over WebSocket** | `/ws?clientId=…` gives `progress` events; nicer than polling, and lets long renders show a real bar. | M |
 | 9 | **Cancellation** | Wire `context.signal` to `POST /interrupt` so stopping the session stops the GPU job. | S |
-| 10 | **Metadata sidecar + output cache** | Write `{prompt, seed, model, steps}` next to each PNG, and reuse identical requests. Makes results reproducible/shareable. | S |
+| 10 | **PNG metadata + sidecar + seed reuse** | Write `{prompt, negative, seed, model, steps, sampler, size}` into PNG `tEXt` chunks (survives file moves, readable by ComfyUI/A1111 tooling) plus a JSON sidecar; add `seed_from: "<png>"` and reuse identical requests instead of re-rendering. Without this, the only record of a render is its filename. | S |
 | 11 | **Return the image as file content** | TUI/desktop can render a thumbnail instead of only printing a path. | S |
-| 12 | **JSON config file** | `~/.config/opencode/comfy.json` is friendlier than six environment variables, and survives service restarts. | S |
+| 12 | **JSON config file** | *Done.* `~/.config/opencode/comfy.json` with env overrides, auto-detection, and validation surfaced in `comfy_status`. | S |
 | 13 | **Per-project output directory** | Lets each repo choose where art lands (committed `assets/`, ignored `art/comfy/`, or an external drive) instead of one global default. Design below. | M |
+| 14 | **Recent-render list** (`comfy_list`) | Lists recent PNGs with prompt/seed/model (from #10), so "the one I liked" is a tool call rather than `ls art/comfy`. Natural companion to `seed_from` and `comfy_edit`. | S |
+| 15 | **Model profiles + style presets** | Declare `strengths`, `weaknesses`, native size and style tokens per model, surfaced in `comfy_status` and the tool description; add `style: photoreal \| cinematic \| illustration \| anime \| 3d \| product \| graphic` that expands to per-model prompt (and SDXL negative) tokens. The agent asks for a style when the request is bare. Turns the tables above into data instead of prose. | S–M |
+| 16 | **Aspect-ratio presets** | `aspect: square \| portrait \| landscape \| phone \| wallpaper \| wide` mapping to model-native sizes (1024², 832×1216, 1216×832, 864×1536…) so nobody has to remember multiples of 16. | S |
+| 17 | **Prompt enhancement** | Optional `enhance_prompt: true` through the installed `qwen3.5_9b_flux3_prompt_upsampler_w4a8` and `Prompt Enhance` blueprint. Biggest win for Z-Image, which rewards description over keyword piles. | S |
+| 18 | **Output hygiene** | Start ComfyUI with `--output-directory` on a temp dir, or delete the `/view`-downloaded duplicate after saving, so each render is not stored twice (repo copy + `ComfyUI/output`). | S |
+| 19 | **Portability (Windows/macOS)** | `findServerPids` is Linux-only (`/proc`, `ps -eo`); venv path assumes `bin/python`; log defaults to `/tmp`. Add `Scripts/python.exe`, `tasklist`, `os.tmpdir()`, and document the alternative. Also what makes this repo installable by anyone else. | M |
+| 20 | **Graph regression tests** | Snapshot tests per model graph plus one golden render at a fixed seed (hash or perceptual diff), run against a stub HTTP server. Protects the JSON wiring from refactors and gives the repo real CI. | M |
+| 21 | **Queue awareness** | Report ComfyUI queue depth/position in `comfy_status` and progress; serialize concurrent calls from two sessions instead of silently interleaving. | S–M |
 
-Quick wins are 2, 3, 5 and 9 — all contained in `core.ts`.
+Quick wins are 2, 3, 5, 9, 14, 16, 17 and 18 — all contained in `core.ts` or a
+small companion module.
 
 ### Per-project output directory (planned)
 

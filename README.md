@@ -99,6 +99,27 @@ want renders tracked. ComfyUI also keeps its own copy under its `output/` folder
 The plugin starts ComfyUI on demand and is happy to leave it stopped between
 renders; `comfy_generate` restarts it when needed.
 
+## Which model?
+
+| You want | Use |
+| --- | --- |
+| Product, food, macro, portraits, interiors, soft light | `z-image-turbo` (default) |
+| Illustration, cartoon/comic, concept art, 3D/isometric | `sdxl` |
+| Short text in the image | `z-image-turbo`, then check the spelling |
+| Many quick variations | `z-image-turbo` |
+| Negative prompts | `sdxl` |
+
+Full strengths/weaknesses table: [Model profiles](plugins/comfy/README.md#model-profiles).
+
+## Reproducing a render
+
+`comfy_generate` returns the seed, and the default filename ends in it
+(`<epoch-ms>-<seed>.png`). Passing the same `seed` keeps the noise field, so
+small prompt tweaks tend to stay close in palette and layout — but a changed
+prompt still recomputes the text conditioning, so the subject can drift. Editing
+a specific image needs image-to-image or inpainting, which is still on the
+roadmap; see [Seeds and editing](plugins/comfy/README.md#seeds-and-editing).
+
 ## Docs
 
 - [plugins/comfy/README.md](plugins/comfy/README.md) — options, verified timings,

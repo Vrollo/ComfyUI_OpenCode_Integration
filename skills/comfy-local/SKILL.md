@@ -60,14 +60,34 @@ Options: `negative_prompt` (SDXL only), `model` (`z-image-turbo` default or
   `~/.config/opencode/comfy.json`, then auto-detected checkout under `$HOME`.
   `comfy_status` reports which source won.
 
-## Models
+## Picking a model and style
 
-| ID | Notes |
-| --- | --- |
-| `z-image-turbo` (default) | 6B, 8 steps, Apache-2.0, fast, ignores negative prompts. |
-| `sdxl` | 25 steps, CFG 7, supports negative prompts; only base checkpoint installed. |
+| ID | Strong at | Weaker at |
+| --- | --- | --- |
+| `z-image-turbo` (default) | Photoreal product, food, macro, portraits, architecture, soft light, short readable text; ~15 s per 1024². | Heavy illustration/anime styling, negative prompts, strict multi-subject composition. |
+| `sdxl` | Illustration, cartoon/comic, concept art, 3D/isometric, negatives, LoRA/ControlNet ecosystem. | Photoreal detail, text, hands; the base checkpoint alone is dated. |
+
+Describe photographs as photographs (subject, material, light, lens). Describe
+stylised work with style keywords and a `negative_prompt` on SDXL. When the
+request is bare ("a fox"), ask for a style first — photoreal, cinematic,
+illustration, anime, 3D render, product, graphic/poster — instead of assuming.
+Full routing table: `~/.config/opencode/plugins/comfy/README.md`, section
+"Model profiles".
 
 Wired but not yet enabled: FLUX 3 Klein and MiniMax H3 (files on disk, no graph).
+
+## Iterating on a render
+
+- Reuse the `seed` for small prompt tweaks: it keeps the noise field, so palette
+  and layout often stay close.
+- Do **not** promise the subject will stay the same. Changing the prompt
+  recomputes conditioning; the seed only fixes noise. Say so plainly.
+- Subject-preserving edits need image-to-image, inpainting or ControlNet, which
+  are not implemented yet (plugin roadmap item 1). Offer to add them rather than
+  re-rolling seeds and hoping.
+- Quote the seed that `comfy_generate` returned; never invent one. The seed is
+  also the filename suffix in `art/comfy/`.
+
 
 ## Reference
 
@@ -80,8 +100,9 @@ model recommendations:
 
 Read it when the user asks about enhancements, per-project output directories,
 licences, or which models to add next. Top planned items: image-to-image/edit
-tool, FLUX 3 Klein graph, batch renders, LoRA/sampler overrides, upscaling, and
-a per-project output directory (`.opencode/comfy.json`).
+tool, model profiles + style presets, recent-render list with seed reuse, FLUX 3
+Klein graph, batch renders, LoRA/sampler overrides, upscaling, and a per-project
+output directory (`.opencode/comfy.json`).
 
 ## Source
 
