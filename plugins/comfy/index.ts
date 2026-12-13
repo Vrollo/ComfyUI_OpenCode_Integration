@@ -14,7 +14,7 @@
  *   COMFYUI_LOG, COMFYUI_START_TIMEOUT_MS, COMFYUI_GENERATION_TIMEOUT_MS
  */
 import { Plugin } from "@opencode/plugin"
-import { basename, resolve } from "node:path"
+import { basename, extname, resolve } from "node:path"
 import {
   ASPECTS,
   NEGATIVE_PRESETS,
@@ -104,6 +104,22 @@ const IMAGE_SCHEMA = {
       description:
         "LoRA chain applied in order (SDXL only). A project stylePacks entry can bind a LoRA to a style; explicit loras are applied after it.",
     },
+    control_image: {
+      type: "string",
+      description:
+        "ControlNet guide image (SDXL): a line drawing, sketch or edge map. Relative to the session directory. Locks structure; useful for blueprints and layouts.",
+    },
+    control_strength: {
+      type: "number",
+      minimum: 0,
+      maximum: 2,
+      description: "ControlNet strength. Default 1.",
+    },
+    control_model: {
+      type: "string",
+      description:
+        "Exact ControlNet file in models/controlnet. Defaults to a scribble/lineart/canny model.",
+    },
     count: {
       type: "integer",
       minimum: 1,
@@ -185,6 +201,10 @@ export default Plugin.define({
               style: input.style ? String(input.style) : undefined,
               negativePreset: input.negative_preset ? String(input.negative_preset) : undefined,
               loras: parseLoras(input.lora),
+              controlImage: input.control_image ? String(input.control_image) : undefined,
+              controlStrength:
+                typeof input.control_strength === "number" ? input.control_strength : undefined,
+              controlModel: input.control_model ? String(input.control_model) : undefined,
               count: typeof input.count === "number" ? input.count : undefined,
               path: input.path ? String(input.path) : undefined,
               autoStart: input.auto_start === false ? false : true,
@@ -208,6 +228,9 @@ export default Plugin.define({
           }
           if (first.loras?.length) {
             lines.push(`LoRAs: ${first.loras.map((lora) => `${lora.name}@${lora.strength}`).join(", ")}`)
+          }
+          if (first.control) {
+            lines.push(`ControlNet: ${first.control.model}@${first.control.strength}`)
           }
           if (first.style || first.aspect || first.negativePreset) {
             lines.push(
@@ -252,6 +275,14 @@ export default Plugin.define({
               maxItems: 4,
               description:
                 "Reference PNG paths (relative to the session directory) or .png.json sidecars. 1–4 images; all are uploaded and removed after the render.",
+            },
+            views: {
+              type: "array",
+              items: { type: "string" },
+              minItems: 1,
+              maxItems: 4,
+              description:
+                "Optional multi-view concept sheet: one image per label (e.g. \"front view\", \"side view\", \"top view\"), all with the same seed and references. Recorded as a frameSet.",
             },
             prompt: {
               type: "string",
@@ -333,28 +364,84 @@ export default Plugin.define({
           const reference = Array.isArray(input.reference)
             ? input.reference.map((path) => String(path))
             : []
-          const results = await generate(
-            cfg,
-            sessionDir,
-            {
-              prompt: String(input.prompt ?? ""),
-              negativePrompt: input.negative_prompt ? String(input.negative_prompt) : undefined,
-              model: input.model ? String(input.model) : "flux3",
-              width: typeof input.width === "number" ? input.width : undefined,
-              height: typeof input.height === "number" ? input.height : undefined,
-              steps: typeof input.steps === "number" ? input.steps : undefined,
-              seed: typeof input.seed === "number" ? input.seed : undefined,
-              seedFrom: input.seed_from ? String(input.seed_from) : undefined,
-              aspect: input.aspect ? String(input.aspect) : undefined,
-              style: input.style ? String(input.style) : undefined,
-              negativePreset: input.negative_preset ? String(input.negative_preset) : undefined,
-              count: typeof input.count === "number" ? input.count : undefined,
-              references: reference,
-              path: input.path ? String(input.path) : undefined,
-              autoStart: input.auto_start === false ? false : true,
-            },
-            (status) => context.progress({ status }),
-          )
+          const views = Array.isArray(input.views)
+            ? input.views.map((view) => String(view).trim()).filter(Boolean).slice(0, 4)
+            : []
+          const basePrompt = String(input.prompt ?? "")
+          const common = {
+            negativePrompt: input.negative_prompt ? String(input.negative_prompt) : undefined,
+            model: input.model ? String(input.model) : "flux3",
+            width: typeof input.width === "number" ? input.width : undefined,
+            height: typeof input.height === "number" ? input.height : undefined,
+            steps: typeof input.steps === "number" ? input.steps : undefined,
+            seed: typeof input.seed === "number" ? input.seed : undefined,
+            seedFrom: input.seed_from ? String(input.seed_from) : undefined,
+            aspect: input.aspect ? String(input.aspect) : undefined,
+            style: input.style ? String(input.style) : undefined,
+            negativePreset: input.negative_preset ? String(input.negative_preset) : undefined,
+            references: reference,
+            autoStart: input.auto_start === false ? false : true,
+          }
+
+          let results: Awaited<ReturnType<typeof generate>>
+          let frameSet: string | undefined
+          if (views.length === 0) {
+            results = await generate(
+              cfg,
+              sessionDir,
+              {
+                ...common,
+                prompt: basePrompt,
+                count: typeof input.count === "number" ? input.count : undefined,
+                path: input.path ? String(input.path) : undefined,
+              },
+              (status) => context.progress({ status }),
+            )
+          } else {
+            frameSet = `frames-${Date.now().toString(36)}`
+            const sharedSeed =
+              typeof input.seed === "number"
+                ? input.seed
+                : input.seed_from
+                  ? undefined
+                  : Math.floor(Math.random() * 2 ** 32)
+            const stamp = Date.now()
+            const dir = resolveOutputConfig(sessionDir).dir
+            results = []
+            for (const view of views) {
+              const slug =
+                view
+                  .toLowerCase()
+                  .replace(/[^a-z0-9]+/g, "-")
+                  .replace(/^-|-$/g, "") || "view"
+              const path = input.path
+                ? (() => {
+                    const requested = String(input.path)
+                    const ext = extname(requested)
+                    return ext
+                      ? `${requested.slice(0, -ext.length)}-${slug}${ext}`
+                      : `${requested}-${slug}.png`
+                  })()
+                : resolve(dir, `${stamp}-${sharedSeed ?? "seed"}-${slug}.png`)
+              const prompt = `${basePrompt.replace(/[,\s]+$/, "")}, ${view}`
+              results.push(
+                ...(await generate(
+                  cfg,
+                  sessionDir,
+                  {
+                    ...common,
+                    prompt,
+                    seed: sharedSeed,
+                    frameSet,
+                    frameLabel: view,
+                    count: 1,
+                    path,
+                  },
+                  (status) => context.progress({ status }),
+                )),
+              )
+            }
+          }
 
           const first = results[0]
           const seconds = (first.durationMs / 1000).toFixed(1)
@@ -377,12 +464,15 @@ export default Plugin.define({
                 .join(" | "),
             )
           }
+          if (frameSet) lines.push(`Frame set: ${frameSet}`)
           if (results.length === 1) {
             lines.push(`Saved to: ${first.path}`)
           } else {
             lines.push("Saved to:")
             for (const result of results) {
-              lines.push(`  ${result.path} (${result.batchIndex}/${result.batchCount})`)
+              lines.push(
+                `  ${result.path}${result.frameLabel ? ` [${result.frameLabel}]` : result.batchIndex ? ` (${result.batchIndex}/${result.batchCount})` : ""}`,
+              )
             }
           }
           return { content: lines.join("\n") }
@@ -392,7 +482,7 @@ export default Plugin.define({
       editor.add({
         name: "comfy_status",
         description:
-          "Report the local ComfyUI setup: whether the server is running, where it lives, which image models, upscalers and LoRAs are installed, configured style packs, and where images are saved.",
+          "Report the local ComfyUI setup: whether the server is running, where it lives, which image models, upscalers, LoRAs and ControlNets are installed, configured style packs, and where images are saved.",
         input: { type: "object", properties: {}, additionalProperties: false },
         options: { codemode: true },
         execute: async () => {
@@ -443,7 +533,7 @@ export default Plugin.define({
           for (const render of renders) {
             const model = render.model ?? "unknown model"
             const size = `${render.width ?? "?"}x${render.height ?? "?"}`
-            const steps = `${render.steps ? `${render.steps} steps` : "? steps"}${render.style ? `, ${render.style}` : ""}${render.negativePreset ? `, ${render.negativePreset}` : ""}${render.reference?.length ? `, ${render.reference.length} ref` : ""}${render.lora?.length ? `, +${render.lora.length} lora` : ""}`
+            const steps = `${render.steps ? `${render.steps} steps` : "? steps"}${render.style ? `, ${render.style}` : ""}${render.negativePreset ? `, ${render.negativePreset}` : ""}${render.reference?.length ? `, ${render.reference.length} ref` : ""}${render.lora?.length ? `, +${render.lora.length} lora` : ""}${render.control ? ", ctrl" : ""}${render.frameLabel ? `, [${render.frameLabel}]` : ""}`
             const detail =
               render.kind === "upscale"
                 ? `UPSCALE ${render.upscale?.factor ?? "?"}x from ${render.upscale?.from ? basename(render.upscale.from) : "?"}`

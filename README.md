@@ -41,6 +41,7 @@ node --experimental-strip-types --test plugins/comfy/test/metadata.test.ts
   (`RealESRGAN_x4plus.pth` / `x2plus.pth`, BSD-3-Clause). See
   [Installing an upscaler](plugins/comfy/README.md#installing-an-upscaler).
 - Optional: LoRAs in `models/loras` for SDXL style packs (per-asset licences).
+- Optional: a ControlNet in `models/controlnet` for structure/technical layouts.
 - OpenCode with a config dir at `~/.config/opencode` (or `OPENCODE_CONFIG_DIR`).
 
 Verified on ComfyUI 0.46.0, Python 3.14, torch 2.13.0+rocm7.1, ROCm 7.1,
@@ -159,6 +160,22 @@ await tools.comfy_generate({ prompt: "a red fox in a forest", model: "sdxl", sty
 // True pixel grid: logical 128, 64 colours, 8x nearest-neighbour
 await tools.comfy_pixelate({ from: "last", size: 128, colors: 64, scale: 8 })
 
+// Technical layout: blueprint style + a sketch as ControlNet guide
+await tools.comfy_generate({
+  prompt: "a compact mechanical camera, orthographic front view, dimension lines",
+  model: "sdxl",
+  style: "blueprint",
+  control_image: "art/comfy/control-test/sketch.png",
+  control_strength: 0.9,
+})
+
+// Multi-view concept sheet from one reference set
+await tools.comfy_reference({
+  reference: ["art/refs/fisherman.png"],
+  prompt: "the same elderly fisherman",
+  views: ["front view", "three-quarter view", "portrait"],
+})
+
 // Local edit: change one object, keep the rest of the frame.
 // A file named base-b_mask.png next to the image (or in art/masks/) is used
 // automatically; pass mask: "none" to ignore it.
@@ -206,6 +223,7 @@ renders; `comfy_generate` restarts it when needed.
 | Product, food, macro, portraits, interiors, soft light | `z-image-turbo` (default) |
 | Illustration, cartoon/comic, concept art, 3D/isometric | `sdxl` |
 | Watercolor, ink, vintage, blueprint | `sdxl` style presets (LoRA optional) |
+| Technical drawings/layouts | `sdxl` `blueprint` + a ControlNet sketch; labels are decorative |
 | Manga panel | `flux3` style `manga`, or `sdxl` for clean line art |
 | Pixel art | `sdxl` style `pixel` + LoRA, then `comfy_pixelate` |
 | Highest quality, best prompt following, editing | `flux3` (~35 s per 1024², 30 steps) |

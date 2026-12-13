@@ -19,7 +19,9 @@ import {
   findConventionalMask,
   fitSize,
   generate,
+  listControlnets,
   listLoras,
+  pickControlnet,
   resolveLoras,
   resolveStylePack,
   injectPngText,
@@ -871,4 +873,74 @@ test("pixelateDimensions preserves aspect on a logical grid", () => {
     width: 960,
     height: 480,
   })
+})
+
+test("ControlNet listing prefers scribble/lineart", () => {
+  const home = mkdtempSync(join(tmpdir(), "comfy-cn-"))
+  try {
+    const dir = join(home, "models", "controlnet")
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, "canny.pth"), "")
+    writeFileSync(join(dir, "scribble-sdxl.safetensors"), "")
+    const cfg = { home } as ComfyConfig
+    assert.deepEqual(listControlnets(cfg), ["canny.pth", "scribble-sdxl.safetensors"])
+    assert.equal(pickControlnet(cfg), "scribble-sdxl.safetensors")
+    assert.equal(pickControlnet(cfg, "canny.pth"), "canny.pth")
+    assert.throws(() => pickControlnet(cfg, "missing.safetensors"), /Unknown ControlNet/)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("buildGraph wires ControlNet into SDXL conditioning", () => {
+  const cfg = { home: "/nonexistent" } as ComfyConfig
+  const graph = buildGraph(
+    cfg,
+    "sdxl",
+    {
+      prompt: "a technical drawing",
+      negativePrompt: "photo",
+      width: 1024,
+      height: 1024,
+      steps: 25,
+      seed: 4,
+      control: {
+        image: "control.png",
+        model: "scribble-sdxl.safetensors",
+        strength: 0.8,
+      },
+    },
+    1,
+  )
+  const nodes = Object.entries(graph)
+  const loader = nodes.find(([, n]) => n.class_type === "ControlNetLoader")!
+  assert.equal(loader[1].inputs.control_net_name, "scribble-sdxl.safetensors")
+  const apply = nodes.find(([, n]) => n.class_type === "ControlNetApplyAdvanced")!
+  assert.equal(apply[1].inputs.strength, 0.8)
+  assert.deepEqual(graph["5"].inputs.positive, [apply[0], 0])
+  assert.deepEqual(graph["5"].inputs.negative, [apply[0], 1])
+})
+
+test("readRenderInfo exposes frame-set and ControlNet metadata", () => {
+  const dir = mkdtempSync(join(tmpdir(), "comfy-frame-meta-"))
+  try {
+    const png = join(dir, "9000-42-front.png")
+    writeFileSync(png, minimalPng())
+    writeFileSync(
+      `${png}.json`,
+      JSON.stringify({
+        seed: 42,
+        prompt: "same man",
+        frameSet: "frames-abc",
+        frameLabel: "front view",
+        control: { image: "/sketch.png", model: "scribble.safetensors", strength: 0.9 },
+      }),
+    )
+    const info = readRenderInfo(png)
+    assert.equal(info?.frameSet, "frames-abc")
+    assert.equal(info?.frameLabel, "front view")
+    assert.equal(info?.control?.strength, 0.9)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

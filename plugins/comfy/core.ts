@@ -69,6 +69,16 @@ export interface GenerateInput {
   negativePreset?: string
   /** LoRA chain, applied in order (SDXL). */
   loras?: LoraSpec[]
+  /** ControlNet input image (SDXL); locks structure/line art. */
+  controlImage?: string
+  /** ControlNet strength, 0–2. Default 1. */
+  controlStrength?: number
+  /** Exact ControlNet file in models/controlnet; auto-picks lineart/scribble. */
+  controlModel?: string
+  /** Group id for multi-view concept sheets. */
+  frameSet?: string
+  /** Label for this view within a frame set (front, side, top…). */
+  frameLabel?: string
   /** Number of images to render in one pass (1–4). */
   count?: number
   /** Reference images for identity/product consistency (FLUX3 only). */
@@ -99,6 +109,11 @@ export interface GenerateResult {
   negativePreset?: string
   /** LoRA chain applied to this render. */
   loras?: ResolvedLora[]
+  /** ControlNet applied to this render. */
+  control?: { image: string; model: string; strength: number }
+  /** Multi-view frame set and label. */
+  frameSet?: string
+  frameLabel?: string
   /** Aspect preset used to choose the size. */
   aspect?: string
   /** 1-based index and total when `count` produced several images. */
@@ -225,6 +240,11 @@ export interface RenderMetadata {
   negativePreset?: string
   /** LoRA chain used for this render. */
   lora?: ResolvedLora[]
+  /** ControlNet used for this render. */
+  control?: { image: string; model: string; strength: number }
+  /** Multi-view frame set and label. */
+  frameSet?: string
+  frameLabel?: string
   /** 1-based index and total when one call produced several images. */
   batchIndex?: number
   batchCount?: number
@@ -273,6 +293,11 @@ export interface RenderInfo {
   negativePreset?: string
   /** LoRA chain recorded with the render. */
   lora?: ResolvedLora[]
+  /** ControlNet recorded with the render. */
+  control?: { image: string; model: string; strength: number }
+  /** Multi-view frame set and label. */
+  frameSet?: string
+  frameLabel?: string
   /** Reference images recorded with the render. */
   reference?: string[]
   /** Present on upscaled files; absent means a generated render. */
@@ -513,6 +538,40 @@ export function resolveOutputConfig(
     source: "default",
     ...(errors.length ? { error: errors.join("; ") } : {}),
   }
+}
+
+export function listControlnets(cfg: ComfyConfig): string[] {
+  try {
+    return readdirSync(join(cfg.home, "models", "controlnet"))
+      .filter((name) => /\.(safetensors|pth|ckpt)$/i.test(name))
+      .sort()
+  } catch {
+    return []
+  }
+}
+
+/** Pick a ControlNet, preferring line-art/scribble/canny for technical input. */
+export function pickControlnet(cfg: ComfyConfig, requested?: string): string {
+  const available = listControlnets(cfg)
+  if (!available.length) {
+    throw new Error(
+      `No ControlNet models in ${join(cfg.home, "models", "controlnet")}. Download e.g. controlnet-scribble-sdxl-1.0.safetensors.`,
+    )
+  }
+  if (requested) {
+    const match =
+      available.find((name) => name === requested) ??
+      available.find((name) => name.toLowerCase() === requested.toLowerCase())
+    if (!match) {
+      throw new Error(`Unknown ControlNet "${requested}". Installed: ${available.join(", ")}`)
+    }
+    return match
+  }
+  return (
+    available.find((name) => /scribble|lineart|line-art/i.test(name)) ??
+    available.find((name) => /canny/i.test(name)) ??
+    available[0]
+  )
 }
 
 /** Create the output directory if needed and fail with a readable message. */
@@ -896,10 +955,12 @@ export const STYLES: Record<string, StylePreset> = {
   },
   blueprint: {
     label: "Blueprint",
-    description: "Technical blueprint: white line work on blue, orthographic, grid.",
-    leadIn: "A technical blueprint of",
-    keywords: "blueprint, white line art on blue paper, orthographic, measurements, grid",
-    negatives: "photo, colour, 3d render, shading",
+    description: "Technical drawing: orthographic views, dimensions, hatching, title block.",
+    leadIn: "A technical blueprint drawing of",
+    keywords:
+      "technical drawing, orthographic front view, side view, top view, section cut, exploded view, dimension lines, hatching, centre lines, title block, scale bar, construction grid, white line art on blue paper, precise line weights",
+    negatives:
+      "perspective, photorealistic, photograph, shading, gradients, organic subject, fur, 3d render, colour, soft focus",
   },
 }
 
@@ -1051,7 +1112,11 @@ export function buildGraph(
   model: string,
   input: Required<
     Pick<GenerateInput, "prompt" | "negativePrompt" | "width" | "height" | "steps" | "seed">
-  > & { references?: string[]; loras?: ResolvedLora[] },
+  > & {
+    references?: string[]
+    loras?: ResolvedLora[]
+    control?: { image: string; model: string; strength: number }
+  },
   batchSize = 1,
 ): Graph {
   const spec = MODELS[model]
@@ -1238,6 +1303,45 @@ export function buildGraph(
   graph["2"].inputs.clip = clipRef
   graph["3"].inputs.clip = clipRef
   graph["5"].inputs.model = modelRef
+
+  if (input.control) {
+    const controlImage = String(nextId++)
+    const controlScaled = String(nextId++)
+    const controlLoader = String(nextId++)
+    const controlApply = String(nextId++)
+    graph[controlImage] = {
+      class_type: "LoadImage",
+      inputs: { image: input.control.image },
+    }
+    graph[controlScaled] = {
+      class_type: "ImageScale",
+      inputs: {
+        image: [controlImage, 0],
+        upscale_method: "lanczos",
+        width: input.width,
+        height: input.height,
+        crop: "disabled",
+      },
+    }
+    graph[controlLoader] = {
+      class_type: "ControlNetLoader",
+      inputs: { control_net_name: input.control.model },
+    }
+    graph[controlApply] = {
+      class_type: "ControlNetApplyAdvanced",
+      inputs: {
+        positive: ["2", 0],
+        negative: ["3", 0],
+        control_net: [controlLoader, 0],
+        image: [controlScaled, 0],
+        strength: input.control.strength,
+        start_percent: 0,
+        end_percent: 1,
+      },
+    }
+    graph["5"].inputs.positive = [controlApply, 0]
+    graph["5"].inputs.negative = [controlApply, 1]
+  }
 
   return graph
 }
@@ -1606,6 +1710,9 @@ function pickMetadata(meta: Partial<RenderMetadata>): Partial<RenderInfo> {
     "negativePreset",
     "reference",
     "lora",
+    "control",
+    "frameSet",
+    "frameLabel",
     "kind",
     "upscale",
     "pixelate",
@@ -2711,6 +2818,21 @@ export async function generate(
     throw new Error("LoRA chains are wired for sdxl only; FLUX/Z-Image LoRA support is still open.")
   }
 
+  let controlSpec: { path: string; model: string; strength: number } | undefined
+  const controlSource = input.controlImage ?? replay?.control?.image
+  if (controlSource) {
+    if (model !== "sdxl") {
+      throw new Error("ControlNet is wired for sdxl only in this build.")
+    }
+    const path = resolveImageSource(sessionDir, controlSource, "control image")
+    const controlModel = pickControlnet(cfg, input.controlModel ?? replay?.control?.model)
+    const strength = Math.min(
+      2,
+      Math.max(0, Number(input.controlStrength ?? replay?.control?.strength ?? 1)),
+    )
+    controlSpec = { path, model: controlModel, strength }
+  }
+
   const started = Date.now()
   const aspectOnly = input.aspect && input.width === undefined && input.height === undefined
   const { width, height } = resolveSize(
@@ -2754,6 +2876,12 @@ export async function generate(
   const referenceNames = referenceUploads.map((upload) =>
     upload.subfolder ? `${upload.subfolder}/${upload.name}` : upload.name,
   )
+  const controlUpload = controlSpec ? await uploadImage(cfg, controlSpec.path) : undefined
+  const controlName = controlUpload
+    ? controlUpload.subfolder
+      ? `${controlUpload.subfolder}/${controlUpload.name}`
+      : controlUpload.name
+    : undefined
 
   const graph = buildGraph(
     cfg,
@@ -2767,6 +2895,15 @@ export async function generate(
       seed,
       ...(referenceNames.length ? { references: referenceNames } : {}),
       ...(resolvedLoras.length ? { loras: resolvedLoras } : {}),
+      ...(controlName && controlSpec
+        ? {
+            control: {
+              image: controlName,
+              model: controlSpec.model,
+              strength: controlSpec.strength,
+            },
+          }
+        : {}),
     },
     count,
   )
@@ -2805,6 +2942,11 @@ export async function generate(
       negativePreset,
       reference: referencePaths.length ? referencePaths : undefined,
       lora: resolvedLoras.length ? resolvedLoras : undefined,
+      control: controlSpec
+        ? { image: controlSpec.path, model: controlSpec.model, strength: controlSpec.strength }
+        : undefined,
+      frameSet: input.frameSet,
+      frameLabel: input.frameLabel,
       batchIndex: total > 1 ? index + 1 : undefined,
       batchCount: total > 1 ? total : undefined,
       seed,
@@ -2835,6 +2977,17 @@ export async function generate(
       ...(total > 1 ? { batchIndex: index + 1, batchCount: total } : {}),
       ...(referencePaths.length ? { references: referencePaths } : {}),
       ...(resolvedLoras.length ? { loras: resolvedLoras } : {}),
+      ...(controlSpec
+        ? {
+            control: {
+              image: controlSpec.path,
+              model: controlSpec.model,
+              strength: controlSpec.strength,
+            },
+          }
+        : {}),
+      ...(input.frameSet ? { frameSet: input.frameSet } : {}),
+      ...(input.frameLabel ? { frameLabel: input.frameLabel } : {}),
       ...(replay ? { replayFrom: replay.path } : {}),
       ...(replay && (replay.width !== width || replay.height !== height)
         ? { replayResized: true }
@@ -2845,6 +2998,7 @@ export async function generate(
   for (const upload of referenceUploads) {
     await unlink(upload.inputPath).catch(() => {})
   }
+  if (controlUpload) await unlink(controlUpload.inputPath).catch(() => {})
 
   return results
 }
@@ -2890,6 +3044,7 @@ export function describeConfig(cfg: ComfyConfig, sessionDir?: string) {
     })),
     upscalers: listUpscalers(cfg),
     loras: listLoras(cfg),
+    controlnets: listControlnets(cfg),
     stylePacks: describeStylePacks(sessionDir ?? process.cwd()),
     styles: Object.entries(STYLES).map(([id, style]) => ({
       id,

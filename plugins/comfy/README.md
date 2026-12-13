@@ -18,9 +18,9 @@ opencode service restart
 
 | Tool | Purpose |
 | --- | --- |
-| `comfy_generate` | Text-to-image with style/aspect presets and 1–4 variations. Saves a PNG plus metadata, returns its absolute path(s). |
+| `comfy_generate` | Text-to-image with style/aspect presets, LoRA chains, ControlNet guides and 1–4 variations. Saves a PNG plus metadata, returns its absolute path(s). |
 | `comfy_edit` | img2img edit of an existing render, optionally inside a mask (PNG or box). Same size, prompt, model and seed by default. |
-| `comfy_reference` | Generate from 1–4 reference images on FLUX3 or FLUX2, for character/product consistency. |
+| `comfy_reference` | Generate from 1–4 reference images on FLUX3 or FLUX2, for character/product consistency; optional multi-view sheet. |
 | `comfy_upscale` | Resample an existing render with a local ESRGAN model; keeps the composition. |
 | `comfy_pixelate` | Turn a render into true pixel art: logical grid + palette + nearest-neighbour. |
 | `comfy_list` | Recent renders, newest first, with prompt/seed/model/size. |
@@ -247,6 +247,9 @@ await tools.comfy_stop_server()
 | `style` | — | `photoreal`, `cinematic`, `illustration`, `anime`, `3d`, `product`, `graphic`. Placed per model; skip it if the prompt already names the style. |
 | `negative_preset` | — | `clean-textures`: merges dithering/grid negatives (SDXL/FLUX3 only; FLUX2 runs at CFG 1). |
 | `lora` | — | LoRA chain: `[{name, strength, strength_clip}]`, SDXL only; applied after any style pack. |
+| `control_image` | — | ControlNet guide image (SDXL): line drawing/sketch/edges. Locks structure. |
+| `control_strength` | 1 | ControlNet strength 0–2. |
+| `control_model` | auto | Exact file in `models/controlnet`; defaults to scribble/lineart/canny. |
 | `count` | 1 | 1–4 variations in one pass, each with different noise. |
 | `seed` | random | Reuse to reproduce. Wins over `seed_from`. |
 | `seed_from` | — | PNG path, its `.png.json` sidecar, or `"last"`; resolved from the sidecar, PNG metadata or ComfyUI's workflow chunk. |
@@ -372,6 +375,13 @@ person/product, different scene" — not a pixel copy.
   `replay_from` inherits the references, so a replay is reproducible.
 - Uploads are deleted after the render, like `comfy_edit`.
 
+**Multi-view concept sheets:** pass `views: ["front view", "three-quarter view",
+"portrait"]`. Each label is appended to the prompt; all views share the same
+seed and references. Output paths get a `-<label>` suffix, and metadata records a
+shared `frameSet` plus `frameLabel`; `comfy_list` shows `[front view]`. This is a
+consistency aid, not measured orthographic projection. Tested on FLUX2: three
+512² views in 8 s.
+
 Verified on the same seed and a neutral prompt ("standing on a wooden pier at
 dawn"): with the reference, the render kept the same bearded fisherman; without
 it, a different person. Replaying the reference render produced identical
@@ -381,6 +391,51 @@ Limits: FLUX3 and FLUX2 only for now (SDXL IP-Adapter/PhotoMaker remains roadmap
 24); references are guidance, not a face lock — extreme poses/lighting can
 drift, and a clear, front-facing reference works best. Use `comfy_edit` when you
 need the same frame/composition rather than a new scene.
+
+## ControlNet and technical drawings
+
+ControlNet takes a **guide image** (a line drawing, sketch or edge map) and locks
+the output structure to it. It is the missing piece for blueprints, layouts and
+technical concepts; the prompt supplies materials/labels, the guide supplies
+geometry.
+
+```js
+await tools.comfy_generate({
+  prompt: "a compact mechanical camera, orthographic front view, dimension lines, hatching, title block",
+  model: "sdxl",
+  style: "blueprint",
+  control_image: "art/comfy/control-test/sketch.png",
+  control_strength: 0.9,
+})
+```
+
+- **SDXL only** in this build; `control_image`, `control_strength` and
+  `control_model` are generate options.
+- Install a guide model in `models/controlnet`; the plugin prefers
+  scribble/lineart/canny. Tested with
+  `controlnet-scribble-sdxl-1.0.safetensors` (Apache-2.0, 2.4 GB,
+  sha256 `b3e4ac47…b852`).
+
+```sh
+D=~/AI_Workspace/ComfyUI_project/ComfyUI/models/controlnet
+curl -L -o "$D/controlnet-scribble-sdxl-1.0.safetensors" \
+  https://huggingface.co/xinsir/controlnet-scribble-sdxl-1.0/resolve/main/diffusion_pytorch_model.safetensors
+```
+
+The stricter `blueprint` preset now asks for front/side/top views, section
+cuts, dimension lines, hatching, centre lines, a title block, scale bar and
+construction grid, with perspective/photorealism/shading/fur negatives. Tested
+at 768²/25 steps: without a guide it invents a multi-view sheet; with a camera
+sketch at strength 0.9 it follows that front view. Labels and dimensions remain
+**decorative pseudo-text** — a real drawing needs CAD/SVG.
+
+Subject guard: use `blueprint` for objects, mechanisms, architecture and
+layouts, **not animals or people**. Route organic subjects to `illustration`,
+`anime` or `photoreal`.
+
+There is no permissively licensed blueprint/technical LoRA installed; the
+style-pack mechanism is ready if you add one. ControlNet covers the structural
+part better than a LoRA can.
 
 ## Styles and aspect presets
 
@@ -424,7 +479,7 @@ Same subject ("a red fox sitting in a misty pine forest at dawn"), same seed,
 | `ink` | Ink wash, brush strokes, strong blacks | Graphite/pencil detail, less ink | **SDXL** |
 | `manga` | Clean grayscale line art, no panel furniture | Actual panel: screentone + speech bubbles (text gibberish) | **FLUX3** for panels, SDXL for clean line art |
 | `vintage` | Warm, faded film; closest to vintage stock | Dark, heavy vignette; moodier than vintage | **SDXL** for film; FLUX3 for dark mood |
-| `blueprint` | White line work on blue, grid, orthographic feel | Ignored the style; blue-tinted photo | **SDXL** only |
+| `blueprint` | White line work on blue, grid, orthographic feel; stricter preset adds views/dimensions/title block | Ignored the style; blue-tinted photo | **SDXL** + `control_image` for geometry; objects/architecture only, never animals |
 
 FLUX3 style placement is a natural-language lead-in, which is not enough for
 strong media styles; route watercolour, ink, vintage and blueprint to SDXL.
@@ -979,14 +1034,14 @@ not necessarily lower value — they are newer asks.
 | 24 | **Reference conditioning** (`comfy_reference`) | *Done (FLUX3/FLUX2).* Accepts 1–4 reference PNGs, VAE-encodes them and chains `ReferenceLatent` on positive and negative conditioning; references are recorded and inherited by `replay_from`. The SDXL IP-Adapter/PhotoMaker path remains open. | M–L |
 | 25 | **Style packs** (LoRA/checkpoint-aware styles) | *Done (SDXL).* Per-call `lora` chains plus project `.opencode/comfy.json` `stylePacks` binding a style id to a LoRA and strengths; `comfy_status` lists installed LoRAs and packs, metadata/list/replay record them. FLUX/Z-Image LoRA loading remains open. | M |
 | 26 | **Extended prompt-only styles** | *Done and tested.* Added `watercolor`, `ink`, `manga`, `pixel`, `vintage` and `blueprint`. Matrix at 768²/seed 7001: SDXL wins watercolor/ink/vintage/blueprint, FLUX3 wins manga panels. `pixel` also has a true-grid post-process (#32); blueprint labels remain unreliable. | S |
-| 27 | **Pose/structure control** | ControlNet Canny/Depth/Pose/lineart branch, usable with or without a mask; completes the remaining half of #1. Needs weights plus a graph option for control images. | M |
+| 27 | **Pose/structure control** | *Done (SDXL generate).* `control_image` + `control_strength`/`control_model` wire `ControlNetLoader` + `ControlNetApplyAdvanced`; tested with scribble SDXL. ControlNet on `comfy_edit`/masks remains open. | M |
 | 28 | **Typography/layout assist** | Prompt enhancement plus a spelling/layout checklist and optional crop/scale helpers for posters and flyers. Docs-first; do not promise editable vector logos. | S |
 | 29 | **FLUX.2 Klein 4B as the optional fast-draft tier** | *Done.* `flux2` model: distilled 4B fp8, Apache-2.0, 4 steps / CFG 1, measured **3.5 s per 1024² warm**; supports references and edits. FLUX3 stays the final-quality model. | S |
 | 30 | **Face/detail pass** | A full-body frame at the 2048 long-side cap leaves the face around 80 px, and the sampler renders eyes at that scale unreliably: a 2026-12-13 beach test produced a clean face at 3/4 crop (`1797168083134`, 1408×2048) but visibly wrong eyes in the head-to-toe frame (`1797168868811`, 1152×2016, subject ~700 px tall). Same run also showed why a mask alone is not enough: a full-face mask at `strength` 0.55 destroyed the face (`1797158645016`), while 0.15–0.30 on a tight eye mask held it. Design: detect the face (or take a user mask), crop the region, upscale it so the face lands at several hundred px, repaint at low strength, composite back. Availability is gated on #1's inpaint checkpoint; region-local detections need a face/eye detector dependency. | M |
-| 31 | **Multi-shot consistency** | One `comfy_reference` call should emit N framings from a single seed family — e.g. a 2:3 full-length plus a tight portrait — so a wide and a tight version are demonstrably the same person instead of two re-rolls. Builds on #24: same reference set and seed, only `aspect`/`width`/`height` and the framing clause differ; record a `frame_set` id plus a per-render label in metadata so `comfy_list` can group siblings. Motivated by the same 2026-12-13 test: the head-to-toe frame lost face detail, the 3/4 crop read cleanly, and pairing them was the only way to have both. | S–M |
+| 31 | **Multi-shot consistency** | *Done.* `comfy_reference({ views: [...] })` emits one image per label with the same seed/references; paths get a `-<label>` suffix and metadata records `frameSet`/`frameLabel`, shown in `comfy_list`. FLUX2: three 512² views in 8 s. Concept consistency, not measured orthographic projection. | S–M |
 | 32 | **Pixel-art post-process** (`comfy_pixelate`) | *Done.* Box-downscale to a logical grid (16–512), optional palette (0–256; 256 max), nearest-neighbour upscale. Runs locally with PIL, no model/server. Guards `comfy_upscale` against smoothing pixel art. | S |
 
-Quick wins left are 5, 9, 17 and 31 — all contained in `core.ts` or a small
+Quick wins left are 5, 9 and 17 — all contained in `core.ts` or a small
 companion module.
 
 ### Per-project output directory (implemented)
@@ -1039,7 +1094,7 @@ non-commercial and is not installed here; "flux3" never refers to FLUX.1.
 | 1 | **FLUX 3 Image Klein** (wired) | *Done.* Third model in the plugin: strongest quality-per-second, cleanest masked edits, and reference conditioning via `comfy_reference`. | Graph implemented with `CLIPLoader type=flux3` and the Flux2Scheduler custom sampler; 30 steps / CFG 5, ~35 s per 1024². | FLUX Kommunity (free under $5M revenue) |
 | 2 | **Qwen-Image 2.1** | Best open-weight quality and text rendering; strong editing. FP8 fits 24 GB; GGUF Q8/Q6 if you want headroom. | Download diffusion + Qwen3-VL 8B encoder (~14 GB + ~16 GB); add a `qwen_image` branch (a blueprint already exists). | Qwen Research — **non-commercial** |
 | 3 | **FLUX.2 Klein 4B (distilled, fast-draft tier)** | *Done.* Apache-2.0, 4 steps at CFG 1, measured **3.5 s per 1024² warm**, multi-reference editing; use it for drafts and FLUX3 for finals. The 4B **Base** is the 50-step fine-tuning variant — do not confuse either with the non-commercial 9B. | Model `flux2` wired with `CLIPLoader type=flux2`, `qwen_3_4b` and `flux2-vae`. | Apache-2.0 |
-| 4 | **SDXL add-ons** (LoRAs, ControlNet, IP-Adapter) | Cheapest quality jump: no new base model, huge ecosystem, and `sdxl` already works. | *LoRA chain done.* Drop files into `models/loras`; ControlNet/IP-Adapter graphs remain open. | Mostly OpenRAIL / per-LoRA |
+| 4 | **SDXL add-ons** (LoRAs, ControlNet, IP-Adapter) | Cheapest quality jump: no new base model, huge ecosystem, and `sdxl` already works. | *LoRA chain and ControlNet done.* IP-Adapter/PhotoMaker remain open. | Mostly OpenRAIL / per-LoRA |
 | 5 | **Upscaler** (`Real-ESRGAN x4plus`, `4x-UltraSharp`) | ~64 MB model, makes 1K drafts presentable at 2–4K. Best effort-to-result ratio on the list. | Download one `.pth` into `models/upscale_models`; add an `UpscaleModelLoader` + `ImageUpscaleWithModel` pass. | BSD-style / per-model |
 | 6 | **Z-Image ControlNets** (Canny / Depth / Pose) | Blueprints for all three already ship with ComfyUI 0.46; turns the fast model into a controllable one. | Download the Z-Image-Turbo controlnet weights; add `controlnet_conditioning` input. | Apache-2.0 (verify weights) |
 | 7 | **Qwen-Image-Edit 2511** or **Boogu Image Edit** | If editing, product shots or character consistency matter more than raw text-to-image. Boogu is Apache-2.0 and does t2i + edit in one 10B family. | ~10 GB FP8/Q4 + Qwen3-VL 8B; custom graph. | Qwen Research / Apache-2.0 |

@@ -19,9 +19,9 @@ nothing after setup.
 
 | Tool | Purpose |
 | --- | --- |
-| `comfy_generate` | Text-to-image; returns the saved PNG path. |
+| `comfy_generate` | Text-to-image with styles, LoRAs, ControlNet and batches; returns the saved PNG path(s). |
 | `comfy_edit` | img2img edit of an existing render, optionally masked; keeps size/prompt/seed. |
-| `comfy_reference` | Generate on FLUX3/FLUX2 from 1–4 reference images; identity/product consistency. |
+| `comfy_reference` | Generate on FLUX3/FLUX2 from 1–4 references; optional multi-view sheet. |
 | `comfy_upscale` | Resample an existing render (2x/4x ESRGAN); same image, more pixels. |
 | `comfy_pixelate` | True pixel art: logical grid + palette + nearest-neighbour; no model load. |
 | `comfy_list` | Recent renders with prompt, seed, model and size. |
@@ -48,8 +48,9 @@ repeats prompt/model/size/steps/seed, explicit fields override), `aspect`
 1920×432), `style` (`photoreal`, `cinematic`, `illustration`, `anime`, `3d`,
 `product`, `graphic`, `watercolor`, `ink`, `manga`, `pixel`, `vintage`,
 `blueprint`), `negative_preset` (`clean-textures`, SDXL/FLUX3 only), `lora`
-(`[{name, strength, strength_clip}]`, SDXL only), `count` (1–4 variations),
-`path`, `auto_start`.
+(`[{name, strength, strength_clip}]`, SDXL only), `control_image` /
+`control_strength` / `control_model` (SDXL ControlNet guide), `count` (1–4
+variations), `path`, `auto_start`.
 
 Skip `style` when the prompt already names the style. Style placement is per
 model: Z-Image/FLUX get a natural-language lead-in, SDXL a keyword suffix plus
@@ -98,7 +99,9 @@ labelled `EDIT …` and rejected by `replay_from` — edit the source again inst
 new scene on FLUX3 (quality) or FLUX2 (fast drafts) while keeping a
 character/product consistent. 1–4 references;
 size comes from `aspect`/`width`/`height`. It guides identity, not a pixel copy.
-Metadata records the references and `replay_from` inherits them.
+Metadata records the references and `replay_from` inherits them. Add
+`views: ["front view", "side view", "top view"]` for a multi-view concept sheet:
+same seed/references, `-<label>` filenames, `frameSet`/`frameLabel` metadata.
 
 `comfy_pixelate({ from, size, colors, scale, dither })` turns a pixel-style
 render into true pixel art: box-downscale to a logical long side (16–512),
@@ -166,14 +169,17 @@ Limits to state plainly:
   FLUX/Z-Image LoRA loading is not wired. For true pixel grids use
   `comfy_pixelate` after the render. Manga panels are the FLUX3 exception;
   watercolor/ink/vintage/blueprint route to SDXL.
-- Blueprints, maps and technical diagrams are not reliable, especially labels;
-  they need ControlNet or a line-art add-on.
+- Blueprints, maps and technical diagrams are SDXL + `blueprint` + a ControlNet
+  guide now; labels remain pseudo-text, so a real drawing needs CAD/SVG.
+  Blueprint is for objects/architecture, never animals or people.
 - Logos and dense typography are drafts; models do not produce editable vectors,
   and every lettering pass needs checking.
 - The same character/product across images works on FLUX3/FLUX2 via
-  `comfy_reference` (1–4 refs, identity guidance). There is no SDXL
-  IP-Adapter/PhotoMaker path yet; references are not a pixel/face lock.
-- A pose/composition lock is **not** supported yet (ControlNet, roadmap 27).
+  `comfy_reference` (1–4 refs, identity guidance); `views` adds a multi-view
+  concept sheet. There is no SDXL IP-Adapter/PhotoMaker path yet; references are
+  not a pixel/face lock.
+- A pose/composition lock is supported on **SDXL generate** via
+  `control_image`; ControlNet on edits/masks and FLUX/Z control remain open.
   Masked edits are supported via `comfy_edit`.
 
 Wired but not yet enabled: MiniMax H3 (files on disk, no graph).
@@ -247,13 +253,13 @@ model recommendations:
 ```
 
 Read it when the user asks about enhancements, per-project output directories,
-licences, or which models to add next. Top planned items: FLUX/Z-Image LoRA loading, an SDXL
-IP-Adapter/PhotoMaker identity path, ControlNet pose/structure control, extended prompt-only styles, prompt enhancement, tiled
-4K upscale, a face/detail pass (small-subject faces lose their eyes at the 2048
-cap; needs the inpaint checkpoint), and paired framings from one reference call
-so a full-body and a tight portrait stay the same person. Implemented: project
-output directories, the FLUX.2 Klein 4B fast-draft tier (Apache-2.0, 4 steps,
-~3–5 s) with FLUX3 kept for finals.
+licences, or which models to add next. Top planned items: FLUX/Z-Image LoRA
+loading, an SDXL IP-Adapter/PhotoMaker identity path, ControlNet on edits/masks,
+prompt enhancement, tiled 4K upscale, and a face/detail pass (small-subject
+faces lose their eyes at the 2048 cap; needs the inpaint checkpoint).
+Implemented: project output directories, reference conditioning with multi-view
+sheets, style packs, ControlNet generate, the FLUX.2 Klein 4B fast-draft tier
+(Apache-2.0, 4 steps, ~3–5 s) with FLUX3 kept for finals.
 
 ## Source
 
