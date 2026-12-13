@@ -410,7 +410,7 @@ const MODELS: Record<string, ModelSpec> = {
     vae: "flux2-vae.safetensors",
     vaeDir: "vae",
     vaePattern: /^flux2-vae.*\.safetensors$/i,
-    steps: 20,
+    steps: 30,
     cfg: 5,
     sampler: "euler",
     scheduler: "flux2",

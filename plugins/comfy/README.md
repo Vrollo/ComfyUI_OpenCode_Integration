@@ -36,8 +36,8 @@ Radeon RX 7900 XTX (24 GB), 62 GB RAM.
 | Z-Image 768×768, 8 steps | 20.6 s | cold start included |
 | Z-Image 1024×1024, 8 steps | 15.1 s | warm |
 | SDXL 768×768, 20 steps | 7.7 s | warm |
-| FLUX 3 1024×1024, 20 steps | 20.2 s warm / 28.0 s cold | int8 convrot; strongest quality |
-| FLUX 3 1920×432, 20 steps | ~15 s | warm, measured in a batch of 2 |
+| FLUX 3 1024×1024, 30 steps | 34.6 s warm | int8 convrot; 20 steps leaves a fine grid |
+| FLUX 3 1920×432 / 2048×512, 30 steps | 23.1 s / 29.8 s warm | banners stay coherent |
 
 A 1024×1024 preview was inspected manually and matched its prompt, so the
 workflow, sampler and VAE wiring are correct — not merely non-black output.
@@ -48,7 +48,7 @@ workflow, sampler and VAE wiring are correct — not merely non-black output.
 | --- | --- | --- | --- |
 | `z-image-turbo` (default) | `z_image_turbo_bf16`, `qwen_3_4b`, `ae` | 8 steps, CFG 1, `res_multistep` / `simple`, AuraFlow shift 3 | Apache-2.0, fast, 6B DiT. Ignores negative prompts. |
 | `sdxl` | `sd_xl_base_1.0` | 25 steps, CFG 7, `dpmpp_2m` / `karras` | OpenRAIL. Old but the strongest LoRA/ControlNet ecosystem. |
-| `flux3` | `flux3-image-klein-base-int8-convrot`, `qwen3vl_4b_int8_convrot`, `flux2-vae` | 20 steps, CFG 5, `euler` / Flux2Scheduler | FLUX Kommunity License (free commercial use under $5M revenue). Highest quality overall; strong prompt following and editing. Heaviest per image. |
+| `flux3` | `flux3-image-klein-base-int8-convrot`, `qwen3vl_4b_int8_convrot`, `flux2-vae` | 30 steps, CFG 5, `euler` / Flux2Scheduler | FLUX Kommunity License (free commercial use under $5M revenue). Highest quality overall; strong prompt following and editing. Heaviest per image. |
 
 Model files are auto-detected in `models/{diffusion_models,text_encoders,vae,checkpoints}`,
 so renaming or upgrading a checkpoint usually needs no code change. Override a
@@ -65,7 +65,13 @@ guarantees: a `/16` is worth spending before believing any of it.
 | --- | --- | --- | --- |
 | `z-image-turbo` | Photoreal product, food, macro, portraits, architecture; soft/overcast light; short readable text; clean 1024² renders in ~15 s. | Heavy stylisation (anime, comic) without a LoRA; strong negative-prompt control; fine-grained multi-subject composition; very large scenes. CFG 1 and 8 steps leave little room to steer. | Describe the photograph: subject, material, lighting, lens, mood. "50mm photo, overcast window light, shallow depth of field" beats "masterpiece, 8k". |
 | `sdxl` | Stylised illustration, cartoon/comic, concept art, 3D/isometric render, and anything with community LoRAs or ControlNet; negatives actually work; CFG 7 follows long prompts more literally. | Photoreal detail and skin at 1024²; text rendering; hands and small faces; the base checkpoint alone is dated against Z-Image. | Pile on style keywords and negatives ("illustration, thick ink outlines, flat colour, no gradients"); use `negative_prompt` for what to remove. |
-| `flux3` | Best overall: photoreal detail, materials, lighting, prompt adherence, and local edits (recolour one object, keep the rest). Handles wide banners cleanly. | Speed (~20 s per 1024²); no LoRA/ControlNet ecosystem yet; heaviest model on disk. | Describe the image in natural sentences, including what should stay ("the same car, now blue"). It is the least keyword-driven model. |
+| `flux3` | Best overall: photoreal detail, materials, lighting, prompt adherence, and local edits (recolour one object, keep the rest). Handles wide banners cleanly. | Speed (~35 s per 1024²); needs 30 steps for fine texture; no LoRA/ControlNet ecosystem yet; heaviest model on disk. | Describe the image in natural sentences, including what should stay ("the same car, now blue"). It is the least keyword-driven model. |
+
+FLUX 3 needs enough steps for fine texture. At 20 steps, asphalt showed a
+regular **4 px lattice** (a clear FFT peak) that survived into edits; 24 steps
+reduced it, and 30 steps removed it visually and in the spectrum. The default is
+30 for that reason. If you need a faster draft, 20 is usable, but inspect flat
+surfaces before promoting it.
 
 Suggested routing:
 
@@ -76,7 +82,7 @@ Suggested routing:
 | 3D render, isometric, low-poly, toy/vinyl look | `sdxl` | CFG 7 + style keywords handle "render" aesthetics better than the turbo model. |
 | Poster/flyer with a short headline | `z-image-turbo` | Better text than SDXL, but check spelling on every render. |
 | Many quick variations of one idea | `z-image-turbo` | 15 s per 1024² image; SDXL costs ~2–3× the steps. |
-| The best-looking still, product/portrait/hero banner | `flux3` | Highest detail and prompt adherence; ~20 s per 1024². |
+| The best-looking still, product/portrait/hero banner | `flux3` | Highest detail and prompt adherence; ~35 s per 1024² at 30 steps. |
 | Recolour or edit one object, keep the frame | `flux3` (best) or `sdxl` (faster) | `comfy_edit` with a mask; FLUX3 masks blend cleanly. |
 | Website hero banner (3:1–4.5:1) | `z-image-turbo` for speed, `flux3` for the final | Z/SDXL stay coherent; FLUX3 adds detail. |
 | Needs a reference image, mask or pose lock | neither, yet | Editing is not wired (roadmap 1). |
@@ -340,7 +346,7 @@ Tested with the same seed at 3:1, 4:1 and 1920×432 (4.44:1), landscape and a ca
 | --- | --- | --- | --- |
 | Z-Image Turbo | coherent | coherent, ~8 s warm | coherent, ~8 s warm |
 | SDXL | coherent | coherent, ~7 s warm | coherent, ~6 s warm |
-| FLUX 3 Klein | not tested | coherent, ~20 s warm | coherent, ~15 s warm |
+| FLUX 3 Klein | not tested | coherent, ~30 s warm | coherent, ~23 s warm |
 
 **Neither model mangled 4.4:1 on these prompts.** All six banners were usable: no
 duplicated subjects, no stretching. What breaks wide images is not the ratio
@@ -355,7 +361,7 @@ alone but:
 Recommended:
 
 - **Photoreal landscape/product banners** → `z-image-turbo` for speed, `flux3`
-  for the final: clean at 4:1 and 4.44:1, with the most detail, at ~20 s per
+  for the final: clean at 4:1 and 4.44:1, with the most detail, at ~30 s per
   2048×512.
 - **Anime/illustration banners, or when negatives matter** → `sdxl`: better style
   control, slightly more painterly at 4:1.
@@ -693,7 +699,7 @@ not necessarily lower value — they are newer asks.
 | # | Enhancement | Why it matters | Effort |
 | --- | --- | --- | --- |
 | 1 | **Image-to-image / edit tool** (`comfy_edit`) | *Done (img2img + mask).* `comfy_edit` uploads the source, encodes it, re-noises at a `strength`, and optionally restricts changes to a PNG or box mask; prompt/model/size/seed default to the source. A ControlNet branch (structure lock) and a dedicated inpaint checkpoint remain open. | M–L |
-| 2 | **FLUX 3 Klein graph** | *Done.* Third model: UNETLoader + `CLIPLoader type=flux3` + Flux2Scheduler/CFGGuider custom sampler, 20 steps at CFG 5. ~20 s per 1024² warm, ~28 s cold. Styles (lead-in), aspects, batches and edits all work. | S |
+| 2 | **FLUX 3 Klein graph** | *Done.* Third model: UNETLoader + `CLIPLoader type=flux3` + Flux2Scheduler/CFGGuider custom sampler, 30 steps at CFG 5. ~35 s per 1024² warm. Styles (lead-in), aspects, batches and edits all work. | S |
 | 3 | **Batch size + multi-return** | *Done.* `count: 1–4` renders variations in one pass via the model's native batch; files get `-01…` suffixes and metadata records the index. | S |
 | 4 | **Dynamic model discovery** | Read `UNETLoader` / `CheckpointLoaderSimple` options from `/object_info` instead of hard-coding specs; makes new checkpoints self-registering. | M |
 | 5 | **Sampler/scheduler/CFG/LoRA overrides** | Lets you tune quality without editing `core.ts`; LoRA support unlocks the SDXL ecosystem. | S–M |

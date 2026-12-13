@@ -165,7 +165,7 @@ renders; `comfy_generate` restarts it when needed.
 | --- | --- |
 | Product, food, macro, portraits, interiors, soft light | `z-image-turbo` (default) |
 | Illustration, cartoon/comic, concept art, 3D/isometric | `sdxl` |
-| Highest quality, best prompt following, editing | `flux3` |
+| Highest quality, best prompt following, editing | `flux3` (~35 s per 1024², 30 steps) |
 | Short text in the image | `z-image-turbo`, then check the spelling |
 | Many quick variations | `z-image-turbo`, `count: 4` |
 | A website hero banner (3:1–4.5:1) | `z-image-turbo` for photoreal, `sdxl` for illustration |

@@ -44,7 +44,7 @@ const IMAGE_SCHEMA = {
       type: "string",
       enum: ["z-image-turbo", "sdxl", "flux3"],
       description:
-        "Local model family. z-image-turbo is fastest, sdxl has the strongest LoRA/ControlNet ecosystem, flux3 is the highest quality (~20 s per 1024²). Defaults to z-image-turbo.",
+        "Local model family. z-image-turbo is fastest, sdxl has the strongest LoRA/ControlNet ecosystem, flux3 is the highest quality (~35 s per 1024² at 30 steps). Defaults to z-image-turbo.",
     },
     width: {
       type: "integer",
