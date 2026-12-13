@@ -10,13 +10,20 @@ Free, offline, GPU-only, no uploads, no per-image cost.
 
 ```
 plugins/comfy/            the plugin (installed to ~/.config/opencode/plugins/comfy)
-├── index.ts              tool definitions: comfy_generate, comfy_status, comfy_stop_server
-├── core.ts               ComfyUI HTTP client, workflow graphs, server lifecycle, config
+├── index.ts              tool definitions: comfy_generate, comfy_list, comfy_status, comfy_stop_server
+├── core.ts               ComfyUI client, graphs, server lifecycle, config, render metadata
+├── test/metadata.test.ts  PNG/metadata tests (no GPU or server needed)
 └── README.md             reference: verified timings, options, limitations, roadmap
 skills/comfy-local/
 └── SKILL.md              discoverability for agents (installed under ~/.config/opencode/skills)
 install.sh                copies or symlinks both trees into the OpenCode config dir
 comfy.json.example        optional config file (comfy.json)
+```
+
+Tests run on plain Node:
+
+```sh
+node --experimental-strip-types --test plugins/comfy/test/metadata.test.ts
 ```
 
 ## Requirements
@@ -91,12 +98,23 @@ await tools.comfy_generate({
   height: 1024,
 })
 
+// Every render records prompt/seed/settings in the PNG and a .png.json sidecar
+await tools.comfy_list({ limit: 5 })
+
+// Iterate on the newest render without changing the noise field
+await tools.comfy_generate({ prompt: "same scene, dusk light", seed_from: "last" })
+
 await tools.comfy_stop_server() // free the GPU when done
 ```
 
 Images default to `<session working directory>/art/comfy/<epoch-ms>-<seed>.png`;
 pass `path` to override. Add `art/comfy/` to a project's `.gitignore` unless you
 want renders tracked. ComfyUI also keeps its own copy under its `output/` folder.
+
+Each render carries its metadata inside the PNG (`comfy_local` iTXt chunk) and in
+a `<file>.png.json` sidecar, so `comfy_list` can show what a file was made with
+and `seed_from` can reuse its seed — including for renders made before the
+metadata feature, via ComfyUI's own workflow chunk.
 
 The plugin starts ComfyUI on demand and is happy to leave it stopped between
 renders; `comfy_generate` restarts it when needed.

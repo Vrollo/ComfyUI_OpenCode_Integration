@@ -9,10 +9,10 @@
  * plain Node: node --experimental-strip-types test.ts
  */
 import { execFileSync, spawn } from "node:child_process"
-import { closeSync, existsSync, openSync, readFileSync, readdirSync } from "node:fs"
+import { closeSync, existsSync, openSync, readFileSync, readdirSync, statSync } from "node:fs"
 import { mkdir, writeFile } from "node:fs/promises"
 import { homedir, tmpdir } from "node:os"
-import { extname, isAbsolute, join, resolve } from "node:path"
+import { basename, extname, isAbsolute, join, resolve } from "node:path"
 
 /** Where the ComfyUI checkout path came from. */
 export type ConfigSource = "env" | "config" | "auto"
@@ -44,6 +44,8 @@ export interface GenerateInput {
   height?: number
   steps?: number
   seed?: number
+  /** Reuse the seed of an existing render: a PNG path, or "last". */
+  seedFrom?: string
   /** Output path; absolute, or relative to `sessionDir`. */
   path?: string
   autoStart?: boolean
@@ -58,6 +60,43 @@ export interface GenerateResult {
   height: number
   steps: number
   durationMs: number
+  /** File whose seed was reused, when `seedFrom` was used. */
+  seedFrom?: string
+}
+
+/** Metadata written next to (and inside) every render. */
+export interface RenderMetadata {
+  version: 1
+  createdAt: number
+  file: string
+  prompt: string
+  negativePrompt: string
+  model: string
+  modelLabel: string
+  seed: number
+  width: number
+  height: number
+  steps: number
+  sampler: string
+  scheduler: string
+  promptId: string
+  durationMs: number
+}
+
+/** What can be recovered about a render, and from where. */
+export interface RenderInfo {
+  path: string
+  file: string
+  mtimeMs: number
+  seed?: number
+  prompt?: string
+  negativePrompt?: string
+  model?: string
+  width?: number
+  height?: number
+  steps?: number
+  /** Which source supplied the fields: sidecar/PNG metadata, ComfyUI's graph, or the filename. */
+  source: "metadata" | "comfyui" | "filename"
 }
 
 export type Progress = (status: string) => Promise<void> | void
@@ -540,6 +579,241 @@ function firstImage(entry: any): SavedImage | undefined {
   return undefined
 }
 
+/* ------------------------------------------------------------------ */
+/* Render metadata: PNG iTXt chunks, JSON sidecars, recent-render list */
+/* ------------------------------------------------------------------ */
+
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+const METADATA_KEYWORD = "comfy_local"
+
+let crcTable: Uint32Array | undefined
+
+function crc32(buf: Buffer): number {
+  if (!crcTable) {
+    crcTable = new Uint32Array(256)
+    for (let n = 0; n < 256; n++) {
+      let c = n
+      for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
+      crcTable[n] = c >>> 0
+    }
+  }
+  let crc = 0xffffffff
+  for (const byte of buf) crc = crcTable[(crc ^ byte) & 0xff] ^ (crc >>> 8)
+  return (crc ^ 0xffffffff) >>> 0
+}
+
+function pngChunk(type: string, data: Buffer): Buffer {
+  const length = Buffer.alloc(4)
+  length.writeUInt32BE(data.length, 0)
+  const typeBuf = Buffer.from(type, "latin1")
+  const crc = Buffer.alloc(4)
+  crc.writeUInt32BE(crc32(Buffer.concat([typeBuf, data])), 0)
+  return Buffer.concat([length, typeBuf, data, crc])
+}
+
+/** iTXt payload: keyword \0 flag method language \0 translated \0 text (UTF-8). */
+function encodeITxt(keyword: string, text: string): Buffer {
+  return Buffer.concat([
+    Buffer.from(keyword, "latin1"),
+    Buffer.alloc(5), // separator + compression flag/method + empty language + translated keyword
+    Buffer.from(text, "utf8"),
+  ])
+}
+
+/** Read tEXt and uncompressed iTXt chunks from a PNG buffer. */
+export function readPngText(buf: Buffer): Record<string, string> {
+  const out: Record<string, string> = {}
+  if (buf.length < 8 || !buf.subarray(0, 8).equals(PNG_SIGNATURE)) return out
+
+  let offset = 8
+  while (offset + 8 <= buf.length) {
+    const length = buf.readUInt32BE(offset)
+    const type = buf.toString("latin1", offset + 4, offset + 8)
+    const start = offset + 8
+    const end = start + length
+    if (end + 4 > buf.length) break
+
+    if (type === "tEXt" || type === "iTXt") {
+      const data = buf.subarray(start, end)
+      const nul = data.indexOf(0)
+      if (nul > 0) {
+        const keyword = data.toString("latin1", 0, nul)
+        if (type === "tEXt") {
+          out[keyword] = data.toString("latin1", nul + 1)
+        } else if (data[nul + 1] === 0) {
+          let p = nul + 3 // skip compression flag + method
+          const languageEnd = data.indexOf(0, p)
+          if (languageEnd >= 0) {
+            p = languageEnd + 1
+            const translatedEnd = data.indexOf(0, p)
+            if (translatedEnd >= 0) out[keyword] = data.toString("utf8", translatedEnd + 1)
+          }
+        }
+      }
+    }
+
+    if (type === "IEND") break
+    offset = end + 4
+  }
+  return out
+}
+
+/** Insert (or add) an iTXt chunk right after IHDR. Returns the input on failure. */
+export function injectPngText(buf: Buffer, keyword: string, text: string): Buffer {
+  if (buf.length < 16 || !buf.subarray(0, 8).equals(PNG_SIGNATURE)) return buf
+  const ihdrLength = buf.readUInt32BE(8)
+  const insertAt = 8 + 12 + ihdrLength
+  if (insertAt > buf.length) return buf
+  const chunk = pngChunk("iTXt", encodeITxt(keyword, text))
+  return Buffer.concat([buf.subarray(0, insertAt), chunk, buf.subarray(insertAt)])
+}
+
+function metadataFromGraph(graph: unknown): Partial<RenderInfo> | undefined {
+  if (!graph || typeof graph !== "object") return undefined
+  const nodes = Object.values(graph as Record<string, any>)
+  let seed: number | undefined
+  let width: number | undefined
+  let height: number | undefined
+  let steps: number | undefined
+  let model: string | undefined
+  const texts: string[] = []
+
+  for (const node of nodes) {
+    const inputs = node?.inputs ?? {}
+    if (seed === undefined && typeof inputs.seed === "number") seed = inputs.seed
+    if (width === undefined && typeof inputs.width === "number") width = inputs.width
+    if (height === undefined && typeof inputs.height === "number") height = inputs.height
+    if (steps === undefined && typeof inputs.steps === "number") steps = inputs.steps
+    if (typeof inputs.text === "string" && inputs.text.trim()) texts.push(inputs.text)
+    if (!model && node?.class_type === "UNETLoader") model = "z-image-turbo"
+    if (!model && node?.class_type === "CheckpointLoaderSimple") model = "sdxl"
+  }
+
+  if (seed === undefined && !texts.length) return undefined
+  return { seed, width, height, steps, model, prompt: texts[0], negativePrompt: texts[1] }
+}
+
+function pickMetadata(meta: Partial<RenderMetadata>): Partial<RenderInfo> {
+  const out: Partial<RenderInfo> = {}
+  for (const key of ["seed", "prompt", "negativePrompt", "model", "width", "height", "steps"] as const) {
+    if (meta[key] !== undefined) out[key] = meta[key] as never
+  }
+  return out
+}
+
+/**
+ * Recover what is known about a render: JSON sidecar first, then the PNG's own
+ * text chunks (our metadata, then ComfyUI's workflow graph), then the filename.
+ */
+export function readRenderInfo(pngPath: string): RenderInfo | undefined {
+  if (!existsSync(pngPath)) return undefined
+  const stat = statSync(pngPath)
+  const info: RenderInfo = {
+    path: pngPath,
+    file: basename(pngPath),
+    mtimeMs: stat.mtimeMs,
+    source: "filename",
+  }
+
+  try {
+    const sidecar = JSON.parse(readFileSync(`${pngPath}.json`, "utf8")) as RenderMetadata
+    Object.assign(info, pickMetadata(sidecar))
+    info.source = "metadata"
+    return info
+  } catch {
+    // No sidecar (or unreadable); fall through to the PNG.
+  }
+
+  try {
+    const text = readPngText(readFileSync(pngPath))
+    const own = text[METADATA_KEYWORD]
+    if (own) {
+      Object.assign(info, pickMetadata(JSON.parse(own)))
+      info.source = "metadata"
+      return info
+    }
+    if (text.prompt) {
+      const fromGraph = metadataFromGraph(JSON.parse(text.prompt))
+      if (fromGraph) {
+        Object.assign(info, fromGraph)
+        info.source = "comfyui"
+        return info
+      }
+    }
+  } catch {
+    // Not a PNG we can parse; the filename may still carry the seed.
+  }
+
+  const match = info.file.match(/-(\d+)\.png$/i)
+  if (match) info.seed = Number(match[1])
+  return info
+}
+
+/** Recent PNG renders in `dir`, newest first. Missing directories yield []. */
+export function listRenders(dir: string, limit = 10, offset = 0): RenderInfo[] {
+  let names: string[]
+  try {
+    names = readdirSync(dir).filter((name) => /\.png$/i.test(name))
+  } catch {
+    return []
+  }
+
+  const rows = names
+    .map((name) => {
+      const path = join(dir, name)
+      try {
+        return { path, mtimeMs: statSync(path).mtimeMs }
+      } catch {
+        return undefined
+      }
+    })
+    .filter((row): row is { path: string; mtimeMs: number } => Boolean(row))
+    .sort((a, b) => b.mtimeMs - a.mtimeMs)
+    .slice(offset, offset + limit)
+
+  return rows.map(
+    (row) =>
+      readRenderInfo(row.path) ?? {
+        path: row.path,
+        file: basename(row.path),
+        mtimeMs: row.mtimeMs,
+        source: "filename",
+      },
+  )
+}
+
+async function writeRenderFiles(target: string, bytes: Buffer, meta: RenderMetadata): Promise<void> {
+  let payload = bytes
+  if (extname(target).toLowerCase() === ".png") {
+    payload = injectPngText(bytes, METADATA_KEYWORD, JSON.stringify(meta))
+  }
+  await writeFile(target, payload)
+  try {
+    await writeFile(`${target}.json`, `${JSON.stringify(meta, null, 2)}\n`)
+  } catch {
+    // The PNG chunk already carries the metadata; a sidecar is a convenience.
+  }
+}
+
+function resolveSeedFrom(sessionDir: string, spec: string): { seed: number; file: string } {
+  if (spec === "last") {
+    const dir = join(sessionDir, "art", "comfy")
+    const [latest] = listRenders(dir, 1)
+    if (!latest || latest.seed === undefined) {
+      throw new Error(`No render with a recoverable seed in ${dir}. Pass seed explicitly.`)
+    }
+    return { seed: latest.seed, file: latest.path }
+  }
+
+  const path = isAbsolute(spec) ? spec : resolve(sessionDir, spec)
+  if (!existsSync(path)) throw new Error(`seed_from file not found: ${path}`)
+  const info = readRenderInfo(path)
+  if (!info || info.seed === undefined) {
+    throw new Error(`Could not recover a seed from ${path}. Pass seed explicitly.`)
+  }
+  return { seed: info.seed, file: path }
+}
+
 export async function generate(
   cfg: ComfyConfig,
   sessionDir: string,
@@ -555,9 +829,17 @@ export async function generate(
   const width = snapSize(input.width ?? 1024, spec.snap, spec.maxSide)
   const height = snapSize(input.height ?? 1024, spec.snap, spec.maxSide)
   const steps = Math.min(Math.max(Math.round(input.steps ?? spec.steps), 1), 60)
-  const seed = Number.isFinite(input.seed)
-    ? Math.trunc(input.seed as number)
-    : Math.floor(Math.random() * 2 ** 32)
+  let seed: number
+  let seedFrom: string | undefined
+  if (Number.isFinite(input.seed)) {
+    seed = Math.trunc(input.seed as number)
+  } else if (input.seedFrom) {
+    const reused = resolveSeedFrom(sessionDir, input.seedFrom)
+    seed = reused.seed
+    seedFrom = reused.file
+  } else {
+    seed = Math.floor(Math.random() * 2 ** 32)
+  }
   const deadline = started + cfg.generationTimeoutMs
 
   await onProgress?.(`Checking ComfyUI at ${cfg.baseUrl}`)
@@ -644,7 +926,25 @@ export async function generate(
     : join(sessionDir, "art", "comfy", `${Date.now()}-${seed}${ext}`)
   const finalPath = extname(target) ? target : `${target}${ext}`
   await mkdir(join(finalPath, ".."), { recursive: true })
-  await writeFile(finalPath, bytes)
+
+  const metadata: RenderMetadata = {
+    version: 1,
+    createdAt: Date.now(),
+    file: basename(finalPath),
+    prompt: input.prompt,
+    negativePrompt: input.negativePrompt ?? "",
+    model,
+    modelLabel: spec.label,
+    seed,
+    width,
+    height,
+    steps,
+    sampler: spec.sampler,
+    scheduler: spec.scheduler,
+    promptId,
+    durationMs: Date.now() - started,
+  }
+  await writeRenderFiles(finalPath, bytes, metadata)
 
   return {
     path: finalPath,
@@ -655,10 +955,19 @@ export async function generate(
     height,
     steps,
     durationMs: Date.now() - started,
+    ...(seedFrom ? { seedFrom } : {}),
   }
 }
 
 export function describeConfig(cfg: ComfyConfig, sessionDir?: string) {
+  const outputDir = join(sessionDir ?? process.cwd(), "art", "comfy")
+  let renderCount = 0
+  try {
+    renderCount = readdirSync(outputDir).filter((name) => /\.png$/i.test(name)).length
+  } catch {
+    renderCount = 0
+  }
+
   return {
     home: cfg.home,
     homeExists: existsSync(join(cfg.home, "main.py")),
@@ -668,7 +977,8 @@ export function describeConfig(cfg: ComfyConfig, sessionDir?: string) {
     configFile: configFilePath(),
     ...(cfg.configError ? { configError: cfg.configError } : {}),
     baseUrl: cfg.baseUrl,
-    outputDir: join(sessionDir ?? process.cwd(), "art", "comfy"),
+    outputDir,
+    renderCount,
     models: Object.entries(MODELS).map(([id, spec]) => ({
       id,
       label: spec.label,

@@ -11,7 +11,8 @@
  *   COMFYUI_LOG, COMFYUI_START_TIMEOUT_MS, COMFYUI_GENERATION_TIMEOUT_MS
  */
 import { Plugin } from "@opencode/plugin"
-import { describeConfig, generate, isRunning, loadConfig, stopServer } from "./core.ts"
+import { resolve } from "node:path"
+import { describeConfig, generate, isRunning, listRenders, loadConfig, stopServer } from "./core.ts"
 
 const IMAGE_SCHEMA = {
   type: "object",
@@ -51,6 +52,11 @@ const IMAGE_SCHEMA = {
       type: "integer",
       description: "Random seed. Omit for a random one; reuse a seed to reproduce a result.",
     },
+    seed_from: {
+      type: "string",
+      description:
+        "Reuse the seed of an existing render: a PNG path (relative to the session directory) or \"last\" for the newest render in art/comfy. Ignored when seed is set.",
+    },
     path: {
       type: "string",
       description:
@@ -77,7 +83,7 @@ export default Plugin.define({
     await ctx.tool.transform((editor) => {
       editor.add({
         name: "comfy_generate",
-        description: `Generate an image on the local GPU through ComfyUI (free, offline, no uploads). Models: ${models}. Slow on the first call because the model must load. Returns the saved PNG path.`,
+        description: `Generate an image on the local GPU through ComfyUI (free, offline, no uploads). Models: ${models}. Slow on the first call because the model must load. Saves prompt/seed metadata with every render (PNG chunk + .json sidecar). Returns the saved PNG path; use comfy_list to browse earlier renders.`,
         input: IMAGE_SCHEMA as unknown as Record<string, unknown>,
         options: { codemode: true },
         execute: async (raw, context) => {
@@ -93,6 +99,7 @@ export default Plugin.define({
               height: typeof input.height === "number" ? input.height : undefined,
               steps: typeof input.steps === "number" ? input.steps : undefined,
               seed: typeof input.seed === "number" ? input.seed : undefined,
+              seedFrom: input.seed_from ? String(input.seed_from) : undefined,
               path: input.path ? String(input.path) : undefined,
               autoStart: input.auto_start === false ? false : true,
             },
@@ -100,10 +107,11 @@ export default Plugin.define({
           )
 
           const seconds = (result.durationMs / 1000).toFixed(1)
+          const seedNote = result.seedFrom ? ` (reused from ${result.seedFrom})` : ""
           return {
             content: [
               `Generated ${result.width}x${result.height} with ${result.model} in ${seconds}s.`,
-              `Seed: ${result.seed} | Steps: ${result.steps} | Prompt id: ${result.promptId}`,
+              `Seed: ${result.seed}${seedNote} | Steps: ${result.steps} | Prompt id: ${result.promptId}`,
               `Saved to: ${result.path}`,
             ].join("\n"),
           }
@@ -122,6 +130,64 @@ export default Plugin.define({
           return {
             content: JSON.stringify({ ...info, running }, null, 2),
           }
+        },
+      })
+
+      editor.add({
+        name: "comfy_list",
+        description:
+          "List recent local renders, newest first, with the prompt, seed, model, size and steps recovered from their metadata. Use it to find an earlier image before reusing its seed with seed_from.",
+        input: {
+          type: "object",
+          properties: {
+            limit: {
+              type: "integer",
+              minimum: 1,
+              maximum: 50,
+              description: "How many renders to return. Default 10.",
+            },
+            dir: {
+              type: "string",
+              description:
+                "Directory to scan. Defaults to art/comfy inside the session directory, or pass an absolute path.",
+            },
+          },
+          additionalProperties: false,
+        },
+        options: { codemode: true },
+        execute: async (raw) => {
+          const input = raw as Record<string, unknown>
+          const dir = input.dir
+            ? resolve(sessionDir, String(input.dir))
+            : resolve(sessionDir, "art", "comfy")
+          const requested = typeof input.limit === "number" ? input.limit : 10
+          const limit = Math.min(Math.max(Math.round(requested), 1), 50)
+          const renders = listRenders(dir, limit)
+
+          if (renders.length === 0) {
+            return { content: `No renders found in ${dir}.` }
+          }
+
+          const lines = [`${renders.length} render(s) in ${dir}`, ""]
+          for (const render of renders) {
+            const model = render.model ?? "unknown model"
+            const size = `${render.width ?? "?"}x${render.height ?? "?"}`
+            const steps = render.steps ? `${render.steps} steps` : "? steps"
+            lines.push(
+              `seed ${render.seed ?? "?"} | ${model} | ${size} | ${steps} | ${new Date(render.mtimeMs).toISOString()}`,
+            )
+            lines.push(render.path)
+            if (render.prompt) {
+              const prompt =
+                render.prompt.length > 160 ? `${render.prompt.slice(0, 157)}...` : render.prompt
+              lines.push(`  "${prompt}"`)
+            }
+            lines.push("")
+          }
+          lines.push(
+            `Reuse a seed with comfy_generate({ prompt: "...", seed_from: "<path>" }), or seed_from: "last".`,
+          )
+          return { content: lines.join("\n") }
         },
       })
 

@@ -20,6 +20,7 @@ nothing after setup.
 | Tool | Purpose |
 | --- | --- |
 | `comfy_generate` | Text-to-image; returns the saved PNG path. |
+| `comfy_list` | Recent renders with prompt, seed, model and size. |
 | `comfy_status` | Server state, installed models, resolved output dir. |
 | `comfy_stop_server` | Stop ComfyUI to free VRAM; the next render restarts it. |
 
@@ -35,11 +36,14 @@ await tools.comfy_generate({
 
 Options: `negative_prompt` (SDXL only), `model` (`z-image-turbo` default or
 `sdxl`), `width`/`height` (256–2048, snapped to 16), `steps` (1–60), `seed`,
-`path`, `auto_start`.
+`seed_from` (PNG path or `"last"`), `path`, `auto_start`.
 
 ## Where images go
 
 - Default: `<session working directory>/art/comfy/<epoch-ms>-<seed>.png`.
+- Each render carries its prompt/seed/settings inside the PNG (`comfy_local`
+  iTXt chunk) and in a `<file>.png.json` sidecar. `comfy_list` and `seed_from`
+  read them, with fallbacks for renders made before the metadata feature.
 - Relative `path` resolves against the session working directory; absolute
   `path` wins.
 - Remind the user to add `art/comfy/` to a project's `.gitignore`; this repo
@@ -79,14 +83,17 @@ Wired but not yet enabled: FLUX 3 Klein and MiniMax H3 (files on disk, no graph)
 ## Iterating on a render
 
 - Reuse the `seed` for small prompt tweaks: it keeps the noise field, so palette
-  and layout often stay close.
-- Do **not** promise the subject will stay the same. Changing the prompt
-  recomputes conditioning; the seed only fixes noise. Say so plainly.
-- Subject-preserving edits need image-to-image, inpainting or ControlNet, which
-  are not implemented yet (plugin roadmap item 1). Offer to add them rather than
-  re-rolling seeds and hoping.
+  and layout often stay close. `seed_from: "last"` reuses the newest render's
+  seed; `seed_from: "<path>"` targets a specific file.
+- Local edits (eyes, clothes, expression, background, light) usually hold the
+  subject; identity-bearing words (age, ethnicity, face description) re-cast it
+  even at a fixed seed.
+- Subject-preserving *image* edits need image-to-image, inpainting or ControlNet,
+  which are not implemented yet (plugin roadmap item 1). Offer to add them rather
+  than re-rolling seeds and hoping.
 - Quote the seed that `comfy_generate` returned; never invent one. The seed is
-  also the filename suffix in `art/comfy/`.
+  also the filename suffix in `art/comfy/`, and `comfy_list` shows it without
+  opening the file.
 
 
 ## Reference

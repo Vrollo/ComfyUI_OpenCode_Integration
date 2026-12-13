@@ -18,7 +18,8 @@ opencode service restart
 
 | Tool | Purpose |
 | --- | --- |
-| `comfy_generate` | Text-to-image. Renders, saves a PNG, returns its absolute path. |
+| `comfy_generate` | Text-to-image. Renders, saves a PNG plus metadata, returns its absolute path. |
+| `comfy_list` | Recent renders, newest first, with prompt/seed/model/size. |
 | `comfy_status` | Server state, installed models, config, output directory. |
 | `comfy_stop_server` | Stop ComfyUI to free VRAM. Auto-restarts on the next render. |
 
@@ -125,6 +126,13 @@ await tools.comfy_generate({
 // Reproduce a previous render
 await tools.comfy_generate({ prompt: "...", seed: 7 })
 
+// Reuse the seed of an existing file, or of the newest render in art/comfy
+await tools.comfy_generate({ prompt: "same scene, dusk light", seed_from: "art/comfy/helmet.png" })
+await tools.comfy_generate({ prompt: "same scene, red version", seed_from: "last" })
+
+// What did I render earlier? (prompt, seed, model, size, steps)
+await tools.comfy_list({ limit: 10 })
+
 // Slower, more traditional model with a negative prompt
 await tools.comfy_generate({
   prompt: "A lighthouse in a storm, cinematic",
@@ -143,9 +151,39 @@ await tools.comfy_stop_server()
 | `model` | `z-image-turbo` | `z-image-turbo` or `sdxl`. |
 | `width` / `height` | 1024 | 256–2048, snapped to a multiple of 16. |
 | `steps` | model default | 1–60. |
-| `seed` | random | Reuse to reproduce. |
+| `seed` | random | Reuse to reproduce. Wins over `seed_from`. |
+| `seed_from` | — | PNG path (relative to the session dir) or `"last"`; read from the sidecar, PNG metadata or ComfyUI's workflow chunk. |
 | `path` | `art/comfy/` in the session dir | Absolute, or relative to the session directory. |
 | `auto_start` | `true` | Start ComfyUI if the API is unreachable. |
+
+## Metadata and seed reuse
+
+Every render is stored twice over, on purpose:
+
+- **Inside the PNG** as an `iTXt` chunk with keyword `comfy_local`, holding
+  `{prompt, negativePrompt, model, seed, width, height, steps, sampler,
+  scheduler, promptId, durationMs, createdAt}`. Survives moving or renaming the
+  file, and is readable by anything that parses PNG text (`exiftool`, ComfyUI,
+  A1111 tooling).
+- **Next to it** as `<file>.png.json`, a pretty-printed copy that is easy to read
+  and edit.
+
+ComfyUI's own `prompt`/`workflow` chunks are left untouched, so older renders
+that predate this feature are still readable. `comfy_list` and `seed_from`
+recover metadata in this order:
+
+1. sidecar `<file>.png.json`
+2. PNG `comfy_local` chunk
+3. ComfyUI's `prompt` chunk (workflow graph: seed, prompt text, latent size, steps)
+4. the filename suffix `-<seed>.png`
+
+That means `seed_from` works on renders made before the metadata feature, and
+`comfy_list` can show their prompt and settings rather than just a filename.
+
+There is deliberately **no output cache yet**: an identical request re-renders.
+A cache would need to key on sampler, scheduler and CFG as well as prompt and
+seed, and silently serving an old file during experimentation is worse than
+paying 15 seconds.
 
 ## Configuration
 
@@ -248,11 +286,11 @@ not necessarily lower value — they are newer asks.
 | 7 | **Idle shutdown** | `comfy_stop_server` covers manual stops; automatically releasing VRAM after N minutes idle is still missing. | S |
 | 8 | **Per-step progress over WebSocket** | `/ws?clientId=…` gives `progress` events; nicer than polling, and lets long renders show a real bar. | M |
 | 9 | **Cancellation** | Wire `context.signal` to `POST /interrupt` so stopping the session stops the GPU job. | S |
-| 10 | **PNG metadata + sidecar + seed reuse** | Write `{prompt, negative, seed, model, steps, sampler, size}` into PNG `tEXt` chunks (survives file moves, readable by ComfyUI/A1111 tooling) plus a JSON sidecar; add `seed_from: "<png>"` and reuse identical requests instead of re-rendering. Without this, the only record of a render is its filename. | S |
+| 10 | **PNG metadata + sidecar + seed reuse** | *Done.* `comfy_local` iTXt chunk plus a `<file>.png.json` sidecar; `seed_from` accepts a path or `"last"` and falls back to ComfyUI's workflow chunk, then the filename. Output caching remains open — a correct cache key needs sampler, scheduler and CFG too. | S |
 | 11 | **Return the image as file content** | TUI/desktop can render a thumbnail instead of only printing a path. | S |
 | 12 | **JSON config file** | *Done.* `~/.config/opencode/comfy.json` with env overrides, auto-detection, and validation surfaced in `comfy_status`. | S |
 | 13 | **Per-project output directory** | Lets each repo choose where art lands (committed `assets/`, ignored `art/comfy/`, or an external drive) instead of one global default. Design below. | M |
-| 14 | **Recent-render list** (`comfy_list`) | Lists recent PNGs with prompt/seed/model (from #10), so "the one I liked" is a tool call rather than `ls art/comfy`. Natural companion to `seed_from` and `comfy_edit`. | S |
+| 14 | **Recent-render list** (`comfy_list`) | *Done.* Newest-first list with prompt, seed, model, size and steps; uses the same metadata chain, so pre-feature renders show up without sidecars. | S |
 | 15 | **Model profiles + style presets** | Declare `strengths`, `weaknesses`, native size and style tokens per model, surfaced in `comfy_status` and the tool description; add a fixed `style` enum (`photoreal`, `cinematic`, `illustration`, `anime`, `3d`, `product`, `graphic`) whose tokens are placed per model — natural-language lead-in for Z-Image, keyword suffix + negatives for SDXL. Project-file overrides come later. Design below. | S–M |
 | 16 | **Aspect-ratio presets** | `aspect: square \| portrait \| landscape \| phone \| wallpaper \| wide` mapping to model-native sizes (1024², 832×1216, 1216×832, 864×1536…) so nobody has to remember multiples of 16. | S |
 | 17 | **Prompt enhancement** | Optional `enhance_prompt: true` through the installed `qwen3.5_9b_flux3_prompt_upsampler_w4a8` and `Prompt Enhance` blueprint. Biggest win for Z-Image, which rewards description over keyword piles. | S |
@@ -261,7 +299,7 @@ not necessarily lower value — they are newer asks.
 | 20 | **Graph regression tests** | Snapshot tests per model graph plus one golden render at a fixed seed (hash or perceptual diff), run against a stub HTTP server. Protects the JSON wiring from refactors and gives the repo real CI. | M |
 | 21 | **Queue awareness** | Report ComfyUI queue depth/position in `comfy_status` and progress; serialize concurrent calls from two sessions instead of silently interleaving. | S–M |
 
-Quick wins are 2, 3, 5, 9, 14, 16, 17 and 18 — all contained in `core.ts` or a
+Quick wins are 2, 3, 5, 9, 16, 17 and 18 — all contained in `core.ts` or a
 small companion module.
 
 ### Per-project output directory (planned)
@@ -378,7 +416,8 @@ ComfyUI_OpenCode_Integration/
 ├── install.sh              copy or symlink the plugin and skill into ~/.config/opencode
 ├── plugins/comfy/
 │   ├── index.ts            plugin definition, tool schemas, progress plumbing
-│   ├── core.ts             HTTP client, graphs, server lifecycle, config resolution
+│   ├── core.ts             HTTP client, graphs, server lifecycle, config, metadata
+│   ├── test/metadata.test.ts  PNG/metadata tests (no GPU, no server)
 │   └── README.md           this file
 └── skills/comfy-local/
     └── SKILL.md            advertises the tools and points here for details
@@ -387,9 +426,16 @@ ComfyUI_OpenCode_Integration/
 Installed layout:
 
 ```
-~/.config/opencode/plugins/comfy/{index.ts,core.ts,README.md}
+~/.config/opencode/plugins/comfy/{index.ts,core.ts,README.md,test/}
 ~/.config/opencode/skills/comfy-local/SKILL.md
 ~/.config/opencode/comfy.json          optional config
+```
+
+Run the metadata tests with plain Node (18+ for the test runner, 22+ for type
+stripping):
+
+```sh
+node --experimental-strip-types --test plugins/comfy/test/metadata.test.ts
 ```
 
 The skill is what makes this discoverable: OpenCode lists it to every session,
