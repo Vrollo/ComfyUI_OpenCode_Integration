@@ -44,8 +44,8 @@ requested; the model caps the long side at 2048 and scales both proportionally),
 repeats prompt/model/size/steps/seed, explicit fields override), `aspect`
 (`square`, `portrait`, `landscape`, `phone`, `wallpaper`, `wide` 3:1, `banner`
 1920×432), `style` (`photoreal`, `cinematic`, `illustration`, `anime`, `3d`,
-`product`, `graphic`), `count` (1–4 variations in one pass), `path`,
-`auto_start`.
+`product`, `graphic`), `negative_preset` (`clean-textures`, SDXL/FLUX only),
+`count` (1–4 variations in one pass), `path`, `auto_start`.
 
 Skip `style` when the prompt already names the style. Style placement is per
 model: Z-Image gets a natural-language lead-in, SDXL a keyword suffix plus style
@@ -115,9 +115,9 @@ request is bare ("a fox"), ask for a style first — photoreal, cinematic,
 illustration, anime, 3D render, product, graphic/poster — instead of assuming.
 FLUX 3 defaults to 30 steps; 20 leaves a 4 px lattice on fine textures, and even
 at 30 asphalt carries single-pixel grain. If the user objects to the grain, add
-`negative_prompt: "checkerboard, dithering, pixel grid, pixelated noise, halftone"`
-(measured ~6× less grain) rather than raising steps to 40 — that cost 54 s for
-little gain. Post-blur or upscaling also hides it.
+`negative_preset: "clean-textures"` (measured ~6× less grain) rather than raising
+steps to 40 — that cost 54 s for little gain. Post-blur or upscaling also hides
+it.
 Full routing table: `~/.config/opencode/plugins/comfy/README.md`, section
 "Model profiles".
 

@@ -55,6 +55,8 @@ export interface GenerateInput {
   aspect?: string
   /** Style preset applied to the prompt (see STYLES). */
   style?: string
+  /** Negative-prompt preset (see NEGATIVE_PRESETS). */
+  negativePreset?: string
   /** Number of images to render in one pass (1–4). */
   count?: number
   /** Output path; absolute, or relative to `sessionDir`. */
@@ -79,6 +81,8 @@ export interface GenerateResult {
   replayResized?: boolean
   /** Style preset applied to this render. */
   style?: string
+  /** Negative-prompt preset applied to this render. */
+  negativePreset?: string
   /** Aspect preset used to choose the size. */
   aspect?: string
   /** 1-based index and total when `count` produced several images. */
@@ -128,6 +132,7 @@ export interface EditInput {
   maskGrow?: number
   maskFeather?: number
   style?: string
+  negativePreset?: string
   seed?: number
   seedFrom?: string
   path?: string
@@ -147,6 +152,7 @@ export interface EditResult {
   masked: boolean
   durationMs: number
   style?: string
+  negativePreset?: string
   seedFrom?: string
   /** Which mask was used, if any. `auto` means found by filename convention. */
   mask?:
@@ -168,6 +174,7 @@ export interface RenderMetadata {
   /** Aspect and style presets used for this render. */
   aspect?: string
   style?: string
+  negativePreset?: string
   /** 1-based index and total when one call produced several images. */
   batchIndex?: number
   batchCount?: number
@@ -209,6 +216,7 @@ export interface RenderInfo {
   /** Style/aspect presets recorded with the render. */
   style?: string
   aspect?: string
+  negativePreset?: string
   /** Present on upscaled files; absent means a generated render. */
   kind?: "generate" | "upscale" | "edit"
   /** Present on upscaled files: what produced them. */
@@ -500,12 +508,48 @@ export const STYLES: Record<string, StylePreset> = {
   },
 }
 
+/** Negative-prompt presets. Only models with a negative branch use these. */
+export interface NegativePreset {
+  label: string
+  description: string
+  negatives: string
+}
+
+export const NEGATIVE_PRESETS: Record<string, NegativePreset> = {
+  "clean-textures": {
+    label: "Clean textures",
+    description:
+      "Suppress checkerboard/dithering artifacts on asphalt, concrete, skies and flat surfaces.",
+    negatives: "checkerboard, dithering, pixel grid, pixelated noise, halftone",
+  },
+}
+
 function mergeNegatives(base: string, extra: string): string {
   const parts = `${base},${extra}`
     .split(",")
     .map((part) => part.trim())
     .filter(Boolean)
   return [...new Set(parts)].join(", ")
+}
+
+/** Merge a named negative preset into the caller's negative prompt. */
+export function applyNegativePreset(
+  preset: string,
+  model: string,
+  negativePrompt: string,
+): string {
+  const entry = NEGATIVE_PRESETS[preset]
+  if (!entry) {
+    throw new Error(
+      `Unknown negative_preset "${preset}". Available: ${Object.keys(NEGATIVE_PRESETS).join(", ")}`,
+    )
+  }
+  if (model === "z-image-turbo") {
+    throw new Error(
+      `negative_preset "${preset}" needs a model with a negative branch (sdxl or flux3); Z-Image ignores negatives.`,
+    )
+  }
+  return mergeNegatives(negativePrompt, entry.negatives)
 }
 
 /**
@@ -1093,6 +1137,7 @@ function pickMetadata(meta: Partial<RenderMetadata>): Partial<RenderInfo> {
     "steps",
     "style",
     "aspect",
+    "negativePreset",
     "kind",
     "upscale",
     "edit",
@@ -1672,6 +1717,11 @@ export async function edit(
     negativePrompt = styled.negativePrompt
     style = styled.style
   }
+  let negativePreset: string | undefined
+  if (input.negativePreset) {
+    negativePrompt = applyNegativePreset(input.negativePreset, model, negativePrompt)
+    negativePreset = input.negativePreset
+  }
 
   const steps = Math.min(Math.max(Math.round(input.steps ?? spec.steps), 1), 60)
   const strength = Math.min(Math.max(Number(input.strength ?? 0.35), 0.05), 0.95)
@@ -1779,6 +1829,7 @@ export async function edit(
       modelLabel: spec.label,
       basePrompt: basePrompt !== prompt ? basePrompt : undefined,
       style,
+      negativePreset,
       seed,
       width: size.width,
       height: size.height,
@@ -1823,6 +1874,7 @@ export async function edit(
       masked: Boolean(maskSpec),
       durationMs: Date.now() - started,
       ...(style ? { style } : {}),
+      ...(negativePreset ? { negativePreset } : {}),
       ...(seedFrom ? { seedFrom } : {}),
       ...(maskSpec?.kind === "file"
         ? { mask: { kind: "file" as const, path: maskPath!, auto: maskAuto } }
@@ -1960,6 +2012,11 @@ export async function generate(
     negativePrompt = styled.negativePrompt
     style = styled.style
   }
+  let negativePreset: string | undefined
+  if (input.negativePreset) {
+    negativePrompt = applyNegativePreset(input.negativePreset, model, negativePrompt)
+    negativePreset = input.negativePreset
+  }
 
   const started = Date.now()
   const aspectOnly = input.aspect && input.width === undefined && input.height === undefined
@@ -2030,6 +2087,7 @@ export async function generate(
       basePrompt: requested.prompt !== prompt ? requested.prompt : undefined,
       aspect: input.aspect,
       style,
+      negativePreset,
       batchIndex: total > 1 ? index + 1 : undefined,
       batchCount: total > 1 ? total : undefined,
       seed,
@@ -2055,6 +2113,7 @@ export async function generate(
       durationMs: Date.now() - started,
       ...(seedFrom ? { seedFrom } : {}),
       ...(style ? { style } : {}),
+      ...(negativePreset ? { negativePreset } : {}),
       ...(input.aspect ? { aspect: input.aspect } : {}),
       ...(total > 1 ? { batchIndex: index + 1, batchCount: total } : {}),
       ...(replay ? { replayFrom: replay.path } : {}),
@@ -2105,6 +2164,11 @@ export function describeConfig(cfg: ComfyConfig, sessionDir?: string) {
       id,
       label: style.label,
       description: style.description,
+    })),
+    negativePresets: Object.entries(NEGATIVE_PRESETS).map(([id, preset]) => ({
+      id,
+      label: preset.label,
+      description: preset.description,
     })),
     aspects: Object.entries(ASPECTS).map(([id, aspect]) => ({
       id,

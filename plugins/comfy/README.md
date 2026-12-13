@@ -77,10 +77,12 @@ their 4-neighbour mean): FLUX3 0.15 at 20/30/40 steps, Z-Image 0.001 on the same
 prompt. 40 steps cost 54 s and only nudged it to 0.13, so steps are not the cure
 for the grain.
 
-If it bothers you, add a negative prompt rather than more steps:
+If it bothers you, use the `clean-textures` negative preset rather than more
+steps:
 
 ```js
-negative_prompt: "checkerboard, dithering, pixel grid, pixelated noise, halftone"
+await tools.comfy_generate({ prompt: "…", model: "flux3", negative_preset: "clean-textures" })
+// equivalent to adding: "checkerboard, dithering, pixel grid, pixelated noise, halftone"
 ```
 
 That took the dither score from 0.149 to **0.025** and visibly smoothed the
@@ -212,6 +214,7 @@ await tools.comfy_stop_server()
 | `steps` | model default | 1–60. |
 | `aspect` | — | `square`, `portrait`, `landscape`, `phone`, `wallpaper`, `wide` (3:1), `banner` (1920×432). Fills missing width/height; one explicit side scales the other. |
 | `style` | — | `photoreal`, `cinematic`, `illustration`, `anime`, `3d`, `product`, `graphic`. Placed per model; skip it if the prompt already names the style. |
+| `negative_preset` | — | `clean-textures`: merges dithering/grid negatives into `negative_prompt` (SDXL/FLUX only). |
 | `count` | 1 | 1–4 variations in one pass, each with different noise. |
 | `seed` | random | Reuse to reproduce. Wins over `seed_from`. |
 | `seed_from` | — | PNG path, its `.png.json` sidecar, or `"last"`; resolved from the sidecar, PNG metadata or ComfyUI's workflow chunk. |
@@ -325,6 +328,17 @@ recorded in the metadata (`style`), and `comfy_status` lists the presets.
 
 If the prompt already names a style, skip the preset — stacking "anime,
 cel shading" onto "a photorealistic photo" gives mush.
+
+### Negative presets
+
+| `negative_preset` | What it merges | Use for |
+| --- | --- | --- |
+| `clean-textures` | `checkerboard, dithering, pixel grid, pixelated noise, halftone` | FLUX3 asphalt/concrete grain (0.149 → 0.025 dither score), any flat surface. |
+
+The preset is merged with — never replaces — the caller's `negative_prompt`,
+and is rejected for Z-Image, which has no negative branch. Applying negatives
+changes CFG conditioning, so expect small composition shifts; skip it when the
+exact framing matters.
 
 ### Aspect presets
 

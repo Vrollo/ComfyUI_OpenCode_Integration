@@ -9,6 +9,7 @@ import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import {
+  applyNegativePreset,
   applyStyle,
   buildEditGraph,
   buildGraph,
@@ -598,4 +599,21 @@ test("buildGraph emits the FLUX 3 custom-sampler graph", () => {
   assert.equal(editSampler.inputs.scheduler, "simple")
   assert.equal(editSampler.inputs.cfg, 5)
   assert.equal(editSampler.inputs.denoise, 0.4)
+})
+
+test("applyNegativePreset merges, dedupes and refuses Z-Image", () => {
+  const merged = applyNegativePreset("clean-textures", "flux3", "blurry, low detail")
+  assert.match(merged, /^blurry, low detail, checkerboard, dithering/)
+  assert.match(merged, /halftone$/)
+
+  assert.equal(
+    applyNegativePreset("clean-textures", "sdxl", "checkerboard, halftone"),
+    "checkerboard, halftone, dithering, pixel grid, pixelated noise",
+  )
+
+  assert.throws(() => applyNegativePreset("nope", "flux3", ""), /Unknown negative_preset/)
+  assert.throws(
+    () => applyNegativePreset("clean-textures", "z-image-turbo", ""),
+    /needs a model with a negative branch/,
+  )
 })

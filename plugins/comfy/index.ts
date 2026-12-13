@@ -17,6 +17,7 @@ import { Plugin } from "@opencode/plugin"
 import { basename, resolve } from "node:path"
 import {
   ASPECTS,
+  NEGATIVE_PRESETS,
   STYLES,
   describeConfig,
   edit,
@@ -76,7 +77,13 @@ const IMAGE_SCHEMA = {
       type: "string",
       enum: Object.keys(STYLES),
       description:
-        "Style preset. Z-Image gets a natural-language lead-in; SDXL gets a keyword suffix and style negatives merged with yours. Skip it when the prompt already names the style.",
+        "Style preset. Z-Image and FLUX get a natural-language lead-in; SDXL gets a keyword suffix and style negatives merged with yours. Skip it when the prompt already names the style.",
+    },
+    negative_preset: {
+      type: "string",
+      enum: Object.keys(NEGATIVE_PRESETS),
+      description:
+        "Optional negative preset, merged with negative_prompt. `clean-textures` suppresses checkerboard/dithering on asphalt, concrete and flat surfaces (SDXL/FLUX only).",
     },
     count: {
       type: "integer",
@@ -145,6 +152,7 @@ export default Plugin.define({
               replayFrom: input.replay_from ? String(input.replay_from) : undefined,
               aspect: input.aspect ? String(input.aspect) : undefined,
               style: input.style ? String(input.style) : undefined,
+              negativePreset: input.negative_preset ? String(input.negative_preset) : undefined,
               count: typeof input.count === "number" ? input.count : undefined,
               path: input.path ? String(input.path) : undefined,
               autoStart: input.auto_start === false ? false : true,
@@ -163,10 +171,11 @@ export default Plugin.define({
             head,
             `Seed: ${first.seed}${seedNote} | Steps: ${first.steps} | Prompt id: ${first.promptId}`,
           ]
-          if (first.style || first.aspect) {
+          if (first.style || first.aspect || first.negativePreset) {
             lines.push(
               [
                 first.style ? `Style: ${first.style}` : "",
+                first.negativePreset ? `Negative preset: ${first.negativePreset}` : "",
                 first.aspect ? `Aspect: ${first.aspect}` : "",
               ]
                 .filter(Boolean)
@@ -245,7 +254,7 @@ export default Plugin.define({
           for (const render of renders) {
             const model = render.model ?? "unknown model"
             const size = `${render.width ?? "?"}x${render.height ?? "?"}`
-            const steps = `${render.steps ? `${render.steps} steps` : "? steps"}${render.style ? `, ${render.style}` : ""}`
+            const steps = `${render.steps ? `${render.steps} steps` : "? steps"}${render.style ? `, ${render.style}` : ""}${render.negativePreset ? `, ${render.negativePreset}` : ""}`
             const detail =
               render.kind === "upscale"
                 ? `UPSCALE ${render.upscale?.factor ?? "?"}x from ${render.upscale?.from ? basename(render.upscale.from) : "?"}`
@@ -349,6 +358,12 @@ export default Plugin.define({
               enum: Object.keys(STYLES),
               description: "Optional style preset applied to the edit prompt.",
             },
+            negative_preset: {
+              type: "string",
+              enum: Object.keys(NEGATIVE_PRESETS),
+              description:
+                "Optional negative preset merged with the edit's negative prompt; `clean-textures` reduces dithering on flat surfaces (SDXL/FLUX only).",
+            },
             seed: {
               type: "integer",
               description:
@@ -399,6 +414,7 @@ export default Plugin.define({
               maskFeather:
                 typeof input.mask_feather === "number" ? input.mask_feather : undefined,
               style: input.style ? String(input.style) : undefined,
+              negativePreset: input.negative_preset ? String(input.negative_preset) : undefined,
               seed: typeof input.seed === "number" ? input.seed : undefined,
               seedFrom: input.seed_from ? String(input.seed_from) : undefined,
               path: input.path ? String(input.path) : undefined,
@@ -414,6 +430,9 @@ export default Plugin.define({
             `Seed: ${result.seed}${seedNote} | Steps: ${result.steps} | Prompt id: ${result.promptId}`,
           ]
           if (result.style) lines.push(`Style: ${result.style}`)
+          if (result.negativePreset) {
+            lines.push(`Negative preset: ${result.negativePreset}`)
+          }
           const maskNote =
             result.mask?.kind === "file"
               ? `${result.mask.auto ? "auto " : ""}${result.mask.path}`
