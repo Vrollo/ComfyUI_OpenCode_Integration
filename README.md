@@ -205,7 +205,9 @@ renders; `comfy_generate` restarts it when needed.
 | --- | --- |
 | Product, food, macro, portraits, interiors, soft light | `z-image-turbo` (default) |
 | Illustration, cartoon/comic, concept art, 3D/isometric | `sdxl` |
-| Anime/manga, watercolor/ink, pixel art | `sdxl` + a style checkpoint/LoRA (pixel: then `comfy_pixelate`) |
+| Watercolor, ink, vintage, blueprint | `sdxl` style presets (LoRA optional) |
+| Manga panel | `flux3` style `manga`, or `sdxl` for clean line art |
+| Pixel art | `sdxl` style `pixel` + LoRA, then `comfy_pixelate` |
 | Highest quality, best prompt following, editing | `flux3` (~35 s per 1024², 30 steps) |
 | Same character or product across images | `comfy_reference` on `flux3`/`flux2` (1–4 references) |
 | Short text in the image | `z-image-turbo`, then check the spelling |

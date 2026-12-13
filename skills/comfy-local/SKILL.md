@@ -66,6 +66,11 @@ For dependable media/pixel looks, bind a LoRA to a style in
 the pack. LoRAs are SDXL-only for now; `comfy_status` lists installed files and
 packs, and `replay_from` inherits the chain.
 
+Measured style matrix (768², seed 7001): SDXL wins **watercolor, ink, vintage,
+blueprint**; FLUX3 wins **manga panels** (with gibberish lettering); pixel is
+LoRA + `comfy_pixelate`. Pixelating watercolor loses the paper/wash texture;
+pixelating manga makes speech text unreadable, so letter after pixelating.
+
 ## Website banners
 
 - Use `aspect: "banner"` (1920×432) or `"wide"` (1536×512); override `width`
@@ -159,7 +164,8 @@ Limits to state plainly:
   territory; bare SDXL is a draft. LoRA chains/style packs work on SDXL; only
   the pixel test LoRA is installed, so other media styles need their own LoRA.
   FLUX/Z-Image LoRA loading is not wired. For true pixel grids use
-  `comfy_pixelate` after the render.
+  `comfy_pixelate` after the render. Manga panels are the FLUX3 exception;
+  watercolor/ink/vintage/blueprint route to SDXL.
 - Blueprints, maps and technical diagrams are not reliable, especially labels;
   they need ControlNet or a line-art add-on.
 - Logos and dense typography are drafts; models do not produce editable vectors,

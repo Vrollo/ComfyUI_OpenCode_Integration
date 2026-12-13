@@ -105,10 +105,12 @@ Suggested routing:
 | The best-looking still, product/portrait/hero banner | `flux3` | Highest detail and prompt adherence; ~35 s per 1024² at 30 steps. |
 | Fast drafts and iteration | `flux2` | 3.5 s per 1024² at 4 steps, Apache-2.0; repeat the chosen prompt on FLUX3 for the final. |
 | Cartoon, anime, comic panel, sticker | `sdxl` + an anime fine-tune/LoRA | Base SDXL is a draft; tuned weights make the look dependable. |
-| Watercolor, gouache, ink, printmaking | `sdxl` + a matching LoRA | Prompt-only is approximate; a LoRA commits the medium. |
-| Pixel art, retro game sprites | `sdxl` + a pixel-art checkpoint/LoRA | Prompt-only pixel structure is inconsistent; nearest-neighbour post helps. |
-| Vintage film, editorial photography | style `vintage`; `flux3` for the final | Prompt preset works now; a project style pack can bind a film LoRA. |
-| Blueprints, maps, diagrams, technical line art | not reliable yet | Clean geometry and legible labels need ControlNet or a line-art add-on (roadmap 27). |
+| Manga panel | `flux3` style `manga` (panels/screentone) or `sdxl` (clean line art) | FLUX3 builds a panel with speech bubbles; its lettering is gibberish. |
+| Watercolor, gouache, printmaking | `sdxl` style `watercolor` (+ a LoRA) | Tested: SDXL keeps paper/wash edges; FLUX3 turns into a soft painterly photo. |
+| Ink drawing/wash | `sdxl` style `ink` (+ a LoRA) | Tested: SDXL gives ink wash and strong blacks; FLUX3 reads as graphite. |
+| Pixel art, retro game sprites | `sdxl` style `pixel` + LoRA, then `comfy_pixelate` | Tested: the LoRA gives the look; pixelate gives the square grid. |
+| Vintage film, editorial photography | `sdxl` style `vintage` | Tested: SDXL is warm/faded film; FLUX3 is darker and moodier. A LoRA can commit the stock. |
+| Blueprints, maps, diagrams, technical line art | `sdxl` style `blueprint` | Tested: SDXL produces blue/white line work; FLUX3 ignores the style. Labels remain unreliable (roadmap 27). |
 | Logo-like graphic (draft) | `sdxl` or `flux3` | A model makes a logo-*like* image, not an editable vector logo; check lettering and layout by hand. |
 | 3D render, isometric, low-poly, toy/vinyl look | `sdxl` | CFG 7 + style keywords handle "render" aesthetics better than the turbo model. |
 | Poster/flyer with a short headline | `z-image-turbo` | Better text than SDXL, but check spelling on every render. |
@@ -411,6 +413,23 @@ recorded in the metadata (`style`), and `comfy_status` lists the presets.
 If the prompt already names a style, skip the preset — stacking "anime,
 cel shading" onto "a photorealistic photo" gives mush.
 
+### Measured style matrix
+
+Same subject ("a red fox sitting in a misty pine forest at dawn"), same seed,
+768²; SDXL 25 steps, FLUX3 30 steps.
+
+| Style | SDXL | FLUX3 | Use |
+| --- | --- | --- | --- |
+| `watercolor` | Paper texture, wash edges, committed watercolour | Soft painterly photo; edges too clean | **SDXL** |
+| `ink` | Ink wash, brush strokes, strong blacks | Graphite/pencil detail, less ink | **SDXL** |
+| `manga` | Clean grayscale line art, no panel furniture | Actual panel: screentone + speech bubbles (text gibberish) | **FLUX3** for panels, SDXL for clean line art |
+| `vintage` | Warm, faded film; closest to vintage stock | Dark, heavy vignette; moodier than vintage | **SDXL** for film; FLUX3 for dark mood |
+| `blueprint` | White line work on blue, grid, orthographic feel | Ignored the style; blue-tinted photo | **SDXL** only |
+
+FLUX3 style placement is a natural-language lead-in, which is not enough for
+strong media styles; route watercolour, ink, vintage and blueprint to SDXL.
+Manga is the exception — FLUX3 builds a panel, but its lettering is unusable.
+
 ### Style packs (LoRA)
 
 A project can bind a LoRA to a style id in `.opencode/comfy.json`:
@@ -471,6 +490,15 @@ await tools.comfy_pixelate({
 - Do **not** run `comfy_upscale` on pixel art — it smooths the grid and invents
   detail; the tool now refuses pixelated sources with a pointer to
   `comfy_pixelate`.
+
+Tested on the style matrix:
+
+- **Watercolor** pixelates well but loses the paper/wash texture. 64 colours
+  keep the washes; 24 flattens them into a more classic pixel palette. Use
+  16–32 for chunky sprites, 64+ for painterly pixel scenes.
+- **Manga** turns screentone into dither and makes speech-bubble text
+  unreadable at a 128 grid. Pixelate **before** lettering, or add text after.
+  8 colours give harder contrast; 16 keeps more grey tones.
 
 ### Negative presets
 
@@ -950,7 +978,7 @@ not necessarily lower value — they are newer asks.
 | 23 | **Tiled or latent upscale for 4K–8K** | `comfy_upscale` resamples the whole image in one pass, so 2048² → 4x (8192²) will not fit in 24 GB. Tile the ESRGAN pass (with overlap to hide seams) or add a latent upscale model for large prints. | M |
 | 24 | **Reference conditioning** (`comfy_reference`) | *Done (FLUX3/FLUX2).* Accepts 1–4 reference PNGs, VAE-encodes them and chains `ReferenceLatent` on positive and negative conditioning; references are recorded and inherited by `replay_from`. The SDXL IP-Adapter/PhotoMaker path remains open. | M–L |
 | 25 | **Style packs** (LoRA/checkpoint-aware styles) | *Done (SDXL).* Per-call `lora` chains plus project `.opencode/comfy.json` `stylePacks` binding a style id to a LoRA and strengths; `comfy_status` lists installed LoRAs and packs, metadata/list/replay record them. FLUX/Z-Image LoRA loading remains open. | M |
-| 26 | **Extended prompt-only styles** | *Done.* Added `watercolor`, `ink`, `manga`, `pixel`, `vintage` and `blueprint` with lead-ins, SDXL keywords and negatives. `pixel` also has a true-grid post-process (#32); `blueprint` remains a draft and labels are unreliable. | S |
+| 26 | **Extended prompt-only styles** | *Done and tested.* Added `watercolor`, `ink`, `manga`, `pixel`, `vintage` and `blueprint`. Matrix at 768²/seed 7001: SDXL wins watercolor/ink/vintage/blueprint, FLUX3 wins manga panels. `pixel` also has a true-grid post-process (#32); blueprint labels remain unreliable. | S |
 | 27 | **Pose/structure control** | ControlNet Canny/Depth/Pose/lineart branch, usable with or without a mask; completes the remaining half of #1. Needs weights plus a graph option for control images. | M |
 | 28 | **Typography/layout assist** | Prompt enhancement plus a spelling/layout checklist and optional crop/scale helpers for posters and flyers. Docs-first; do not promise editable vector logos. | S |
 | 29 | **FLUX.2 Klein 4B as the optional fast-draft tier** | *Done.* `flux2` model: distilled 4B fp8, Apache-2.0, 4 steps / CFG 1, measured **3.5 s per 1024² warm**; supports references and edits. FLUX3 stays the final-quality model. | S |
