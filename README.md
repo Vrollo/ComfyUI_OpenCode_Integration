@@ -39,8 +39,10 @@ cd ComfyUI_OpenCode_Integration
 ./install.sh --link   # or symlink, so edits in the repo take effect immediately
 ```
 
-`install.sh` moves any existing plugin/skill directory aside as
-`<name>.bak.<timestamp>` instead of deleting it.
+`install.sh` copies by default — keep that mode unless you are actively editing
+the plugin, in which case `--link` makes the installed trees symlinks to this
+repo. Existing plugin/skill directories are moved to
+`~/.config/opencode/.backups/<timestamp>/` instead of being deleted.
 
 Restart the service once after installing a new plugin directory:
 

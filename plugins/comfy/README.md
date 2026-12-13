@@ -253,7 +253,7 @@ not necessarily lower value — they are newer asks.
 | 12 | **JSON config file** | *Done.* `~/.config/opencode/comfy.json` with env overrides, auto-detection, and validation surfaced in `comfy_status`. | S |
 | 13 | **Per-project output directory** | Lets each repo choose where art lands (committed `assets/`, ignored `art/comfy/`, or an external drive) instead of one global default. Design below. | M |
 | 14 | **Recent-render list** (`comfy_list`) | Lists recent PNGs with prompt/seed/model (from #10), so "the one I liked" is a tool call rather than `ls art/comfy`. Natural companion to `seed_from` and `comfy_edit`. | S |
-| 15 | **Model profiles + style presets** | Declare `strengths`, `weaknesses`, native size and style tokens per model, surfaced in `comfy_status` and the tool description; add `style: photoreal \| cinematic \| illustration \| anime \| 3d \| product \| graphic` that expands to per-model prompt (and SDXL negative) tokens. The agent asks for a style when the request is bare. Turns the tables above into data instead of prose. | S–M |
+| 15 | **Model profiles + style presets** | Declare `strengths`, `weaknesses`, native size and style tokens per model, surfaced in `comfy_status` and the tool description; add a fixed `style` enum (`photoreal`, `cinematic`, `illustration`, `anime`, `3d`, `product`, `graphic`) whose tokens are placed per model — natural-language lead-in for Z-Image, keyword suffix + negatives for SDXL. Project-file overrides come later. Design below. | S–M |
 | 16 | **Aspect-ratio presets** | `aspect: square \| portrait \| landscape \| phone \| wallpaper \| wide` mapping to model-native sizes (1024², 832×1216, 1216×832, 864×1536…) so nobody has to remember multiples of 16. | S |
 | 17 | **Prompt enhancement** | Optional `enhance_prompt: true` through the installed `qwen3.5_9b_flux3_prompt_upsampler_w4a8` and `Prompt Enhance` blueprint. Biggest win for Z-Image, which rewards description over keyword piles. | S |
 | 18 | **Output hygiene** | Start ComfyUI with `--output-directory` on a temp dir, or delete the `/view`-downloaded duplicate after saving, so each render is not stored twice (repo copy + `ComfyUI/output`). | S |
@@ -298,6 +298,29 @@ Details worth settling before implementation:
 The implementation is small: a `readProjectConfig(sessionDir)` helper in
 `core.ts`, one branch in the output-path resolution, and a couple of fields in
 `comfy_status`.
+
+### Style presets (decided, planned)
+
+Decisions taken for item 15:
+
+- **Source: a fixed enum now.** `photoreal`, `cinematic`, `illustration`,
+  `anime`, `3d`, `product`, `graphic`, defined in `core.ts`. A project-level
+  override (`.opencode/comfy.json` extending or replacing entries) is a later
+  addition; the lookup should be structured so that can be added without
+  changing call sites.
+- **Token placement is per model, not global.**
+  - `z-image-turbo`: the preset becomes a natural-language lead-in
+    ("A cinematic photograph of …"), because the model follows sentences better
+    than keyword piles. No style negatives, since CFG 1 zeroes the branch.
+  - `sdxl`: the preset appends a keyword suffix ("…, illustration, thick ink
+    outlines, flat colour") and contributes style negatives ("photo, 3d
+    render"), merged with — never replacing — a user-supplied `negative_prompt`.
+- **The user prompt keeps the subject.** Style only decorates it. If the prompt
+  already names a style, the agent skips the preset instead of stacking both.
+- **Surfacing:** the enum appears in the tool schema, and `comfy_status` lists
+  the available presets with a one-line description each.
+- **Asking:** with no style cue in the request, the agent asks (photoreal /
+  illustration / anime / 3D / product / graphic) instead of picking silently.
 
 ## Recommended next models
 
