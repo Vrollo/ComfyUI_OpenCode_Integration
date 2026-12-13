@@ -19,7 +19,8 @@ const IMAGE_SCHEMA = {
   properties: {
     prompt: {
       type: "string",
-      description: "What to draw. Be specific about subject, composition, lighting and style.",
+      description:
+        "What to draw. Be specific about subject, composition, lighting and style. Required unless replay_from supplies the recorded prompt.",
     },
     negative_prompt: {
       type: "string",
@@ -57,6 +58,11 @@ const IMAGE_SCHEMA = {
       description:
         "Reuse the seed of an existing render: a PNG path or its .png.json sidecar (relative to the session directory), or \"last\" for the newest render in art/comfy. Ignored when seed is set.",
     },
+    replay_from: {
+      type: "string",
+      description:
+        "Re-render a previous image using its recorded prompt, negative prompt, model, size, steps and seed. Accepts a PNG, its .png.json sidecar, or \"last\". Explicit arguments override the recorded values.",
+    },
     path: {
       type: "string",
       description:
@@ -67,7 +73,7 @@ const IMAGE_SCHEMA = {
       description: "Start the ComfyUI server if it is not running. Default true.",
     },
   },
-  required: ["prompt"],
+  required: [],
   additionalProperties: false,
 } as const
 
@@ -100,6 +106,7 @@ export default Plugin.define({
               steps: typeof input.steps === "number" ? input.steps : undefined,
               seed: typeof input.seed === "number" ? input.seed : undefined,
               seedFrom: input.seed_from ? String(input.seed_from) : undefined,
+              replayFrom: input.replay_from ? String(input.replay_from) : undefined,
               path: input.path ? String(input.path) : undefined,
               autoStart: input.auto_start === false ? false : true,
             },
@@ -108,13 +115,13 @@ export default Plugin.define({
 
           const seconds = (result.durationMs / 1000).toFixed(1)
           const seedNote = result.seedFrom ? ` (reused from ${result.seedFrom})` : ""
-          return {
-            content: [
-              `Generated ${result.width}x${result.height} with ${result.model} in ${seconds}s.`,
-              `Seed: ${result.seed}${seedNote} | Steps: ${result.steps} | Prompt id: ${result.promptId}`,
-              `Saved to: ${result.path}`,
-            ].join("\n"),
-          }
+          const lines = [
+            `Generated ${result.width}x${result.height} with ${result.model} in ${seconds}s.`,
+            `Seed: ${result.seed}${seedNote} | Steps: ${result.steps} | Prompt id: ${result.promptId}`,
+            `Saved to: ${result.path}`,
+          ]
+          if (result.replayFrom) lines.push(`Replayed from: ${result.replayFrom}`)
+          return { content: lines.join("\n") }
         },
       })
 

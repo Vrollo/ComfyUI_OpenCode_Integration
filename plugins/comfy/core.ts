@@ -37,6 +37,7 @@ export interface ComfyConfig {
 }
 
 export interface GenerateInput {
+  /** Required unless `replayFrom` supplies the recorded prompt. */
   prompt: string
   negativePrompt?: string
   model?: string
@@ -44,8 +45,10 @@ export interface GenerateInput {
   height?: number
   steps?: number
   seed?: number
-  /** Reuse the seed of an existing render: a PNG path, or "last". */
+  /** Reuse the seed of an existing render: a PNG/JSON path, or "last". */
   seedFrom?: string
+  /** Re-render a previous image from its recorded settings; explicit fields win. */
+  replayFrom?: string
   /** Output path; absolute, or relative to `sessionDir`. */
   path?: string
   autoStart?: boolean
@@ -62,6 +65,8 @@ export interface GenerateResult {
   durationMs: number
   /** File whose seed was reused, when `seedFrom` was used. */
   seedFrom?: string
+  /** File whose settings were replayed, when `replayFrom` was used. */
+  replayFrom?: string
 }
 
 /** Metadata written next to (and inside) every render. */
@@ -831,21 +836,67 @@ function resolveSeedFrom(sessionDir: string, spec: string): { seed: number; file
   return { seed: info.seed, file: path }
 }
 
+/** Resolve the render to replay: a PNG/sidecar path, or "last". */
+export function resolveReplaySource(sessionDir: string, spec: string): RenderInfo {
+  let source: string | undefined
+  if (spec === "last") {
+    const dir = join(sessionDir, "art", "comfy")
+    const [latest] = listRenders(dir, 1)
+    if (!latest) throw new Error(`No renders in ${dir} to replay.`)
+    source = latest.path
+  } else {
+    source = isAbsolute(spec) ? spec : resolve(sessionDir, spec)
+  }
+
+  if (!existsSync(source)) throw new Error(`replay_from file not found: ${source}`)
+  const info = readRenderInfo(source)
+  if (!info) throw new Error(`Could not read render metadata from ${source}.`)
+  if (!info.prompt?.trim()) {
+    throw new Error(`No prompt recorded in ${source}. Pass prompt explicitly.`)
+  }
+  if (info.seed === undefined) {
+    throw new Error(`No seed recorded in ${source}. Pass seed explicitly.`)
+  }
+  return info
+}
+
+/**
+ * Recorded settings fill only the fields the caller left unset. Seed follows a
+ * separate precedence (explicit seed > seed_from > recorded seed).
+ */
+export function mergeReplayInput(input: GenerateInput, replay?: RenderInfo): GenerateInput {
+  if (!replay) return input
+  return {
+    ...input,
+    prompt: input.prompt?.trim() ? input.prompt : (replay.prompt ?? input.prompt),
+    negativePrompt: input.negativePrompt ?? replay.negativePrompt,
+    model: input.model ?? replay.model,
+    width: input.width ?? replay.width,
+    height: input.height ?? replay.height,
+    steps: input.steps ?? replay.steps,
+  }
+}
+
 export async function generate(
   cfg: ComfyConfig,
   sessionDir: string,
   input: GenerateInput,
   onProgress?: Progress,
 ): Promise<GenerateResult> {
-  const model = input.model ?? "z-image-turbo"
+  const replay = input.replayFrom ? resolveReplaySource(sessionDir, input.replayFrom) : undefined
+  const requested = mergeReplayInput(input, replay)
+  const model = requested.model ?? "z-image-turbo"
   const spec = MODELS[model]
   if (!spec) throw new Error(`Unknown model "${model}". Available: ${Object.keys(MODELS).join(", ")}`)
-  if (!input.prompt?.trim()) throw new Error("A non-empty prompt is required.")
+  const prompt = requested.prompt
+  if (!prompt?.trim()) {
+    throw new Error("A non-empty prompt is required (or replay_from a render that recorded one).")
+  }
 
   const started = Date.now()
-  const width = snapSize(input.width ?? 1024, spec.snap, spec.maxSide)
-  const height = snapSize(input.height ?? 1024, spec.snap, spec.maxSide)
-  const steps = Math.min(Math.max(Math.round(input.steps ?? spec.steps), 1), 60)
+  const width = snapSize(requested.width ?? 1024, spec.snap, spec.maxSide)
+  const height = snapSize(requested.height ?? 1024, spec.snap, spec.maxSide)
+  const steps = Math.min(Math.max(Math.round(requested.steps ?? spec.steps), 1), 60)
   let seed: number
   let seedFrom: string | undefined
   if (Number.isFinite(input.seed)) {
@@ -854,6 +905,8 @@ export async function generate(
     const reused = resolveSeedFrom(sessionDir, input.seedFrom)
     seed = reused.seed
     seedFrom = reused.file
+  } else if (replay?.seed !== undefined) {
+    seed = replay.seed
   } else {
     seed = Math.floor(Math.random() * 2 ** 32)
   }
@@ -871,8 +924,8 @@ export async function generate(
   }
 
   const graph = buildGraph(cfg, model, {
-    prompt: input.prompt,
-    negativePrompt: input.negativePrompt ?? "",
+    prompt,
+    negativePrompt: requested.negativePrompt ?? "",
     width,
     height,
     steps,
@@ -948,8 +1001,8 @@ export async function generate(
     version: 1,
     createdAt: Date.now(),
     file: basename(finalPath),
-    prompt: input.prompt,
-    negativePrompt: input.negativePrompt ?? "",
+    prompt,
+    negativePrompt: requested.negativePrompt ?? "",
     model,
     modelLabel: spec.label,
     seed,
@@ -973,6 +1026,7 @@ export async function generate(
     steps,
     durationMs: Date.now() - started,
     ...(seedFrom ? { seedFrom } : {}),
+    ...(replay ? { replayFrom: replay.path } : {}),
   }
 }
 

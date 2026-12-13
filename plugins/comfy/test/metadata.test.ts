@@ -5,15 +5,18 @@
  */
 import test from "node:test"
 import assert from "node:assert/strict"
-import { mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import {
   injectPngText,
   listRenders,
+  mergeReplayInput,
   readPngText,
   readRenderInfo,
+  resolveReplaySource,
 } from "../core.ts"
+import type { RenderInfo } from "../core.ts"
 
 const SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
 
@@ -128,6 +131,74 @@ test("readRenderInfo accepts a sidecar JSON passed directly", () => {
     assert.equal(info?.file, "4000-555.png")
   } finally {
     rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("mergeReplayInput keeps explicit fields and fills the rest from metadata", () => {
+  const replay: RenderInfo = {
+    path: "/tmp/a.png",
+    file: "a.png",
+    mtimeMs: 0,
+    source: "metadata",
+    prompt: "recorded prompt",
+    negativePrompt: "blurry",
+    model: "sdxl",
+    width: 768,
+    height: 768,
+    steps: 25,
+    seed: 7,
+  }
+
+  const filled = mergeReplayInput({ prompt: "" }, replay)
+  assert.equal(filled.prompt, "recorded prompt")
+  assert.equal(filled.negativePrompt, "blurry")
+  assert.equal(filled.model, "sdxl")
+  assert.equal(filled.width, 768)
+  assert.equal(filled.height, 768)
+  assert.equal(filled.steps, 25)
+
+  const explicit = mergeReplayInput(
+    { prompt: "mine", width: 512, model: "z-image-turbo" },
+    replay,
+  )
+  assert.equal(explicit.prompt, "mine")
+  assert.equal(explicit.width, 512)
+  assert.equal(explicit.model, "z-image-turbo")
+  assert.equal(explicit.height, 768, "unset fields still come from the replay")
+  assert.equal(explicit.negativePrompt, "blurry")
+
+  assert.deepEqual(mergeReplayInput({ prompt: "x" }), { prompt: "x" })
+})
+
+test("resolveReplaySource accepts a sidecar, resolves \"last\", and rejects bad input", () => {
+  const sessionDir = mkdtempSync(join(tmpdir(), "comfy-replay-"))
+  try {
+    const outDir = join(sessionDir, "art", "comfy")
+    mkdirSync(outDir, { recursive: true })
+    const pngPath = join(outDir, "5000-77.png")
+    const sidecarPath = `${pngPath}.json`
+    writeFileSync(pngPath, minimalPng())
+    writeFileSync(
+      sidecarPath,
+      JSON.stringify({ seed: 77, prompt: "recorded", model: "sdxl", width: 640, height: 640, steps: 20 }),
+    )
+
+    const latest = resolveReplaySource(sessionDir, "last")
+    assert.equal(latest.seed, 77)
+    assert.equal(latest.prompt, "recorded")
+    assert.equal(latest.width, 640)
+
+    const viaSidecar = resolveReplaySource(sessionDir, "art/comfy/5000-77.png.json")
+    assert.equal(viaSidecar.seed, 77)
+
+    assert.throws(() => resolveReplaySource(sessionDir, "art/comfy/missing.png"), /not found/)
+    assert.throws(() => resolveReplaySource(sessionDir, "5000-77.png"), /not found/)
+
+    const emptySidecar = join(outDir, "6000-88.png.json")
+    writeFileSync(emptySidecar, JSON.stringify({ seed: 88 }))
+    assert.throws(() => resolveReplaySource(sessionDir, emptySidecar), /No prompt recorded/)
+  } finally {
+    rmSync(sessionDir, { recursive: true, force: true })
   }
 })
 

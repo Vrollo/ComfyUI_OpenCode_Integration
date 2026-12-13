@@ -104,6 +104,9 @@ await tools.comfy_list({ limit: 5 })
 // Iterate on the newest render without changing the noise field
 await tools.comfy_generate({ prompt: "same scene, dusk light", seed_from: "last" })
 
+// Exact replay from a render's recorded prompt/size/steps/seed
+await tools.comfy_generate({ replay_from: "art/comfy/helmet.png" })
+
 await tools.comfy_stop_server() // free the GPU when done
 ```
 
@@ -112,9 +115,9 @@ pass `path` to override. Add `art/comfy/` to a project's `.gitignore` unless you
 want renders tracked. ComfyUI also keeps its own copy under its `output/` folder.
 
 Each render carries its metadata inside the PNG (`comfy_local` iTXt chunk) and in
-a `<file>.png.json` sidecar, so `comfy_list` can show what a file was made with
-and `seed_from` can reuse its seed — including for renders made before the
-metadata feature, via ComfyUI's own workflow chunk.
+a `<file>.png.json` sidecar, so `comfy_list` can show what a file was made with,
+`seed_from` can reuse its seed, and `replay_from` can reproduce it — including
+for renders made before the metadata feature, via ComfyUI's own workflow chunk.
 
 The plugin starts ComfyUI on demand and is happy to leave it stopped between
 renders; `comfy_generate` restarts it when needed.

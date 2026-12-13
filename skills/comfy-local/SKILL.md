@@ -36,7 +36,9 @@ await tools.comfy_generate({
 
 Options: `negative_prompt` (SDXL only), `model` (`z-image-turbo` default or
 `sdxl`), `width`/`height` (256–2048, snapped to 16), `steps` (1–60), `seed`,
-`seed_from` (PNG path, its `.png.json`, or `"last"`), `path`, `auto_start`.
+`seed_from` (PNG path, its `.png.json`, or `"last"`), `replay_from` (same inputs;
+repeats prompt/model/size/steps/seed, explicit fields override), `path`,
+`auto_start`.
 
 ## Where images go
 
@@ -85,6 +87,9 @@ Wired but not yet enabled: FLUX 3 Klein and MiniMax H3 (files on disk, no graph)
 - Reuse the `seed` for small prompt tweaks: it keeps the noise field, so palette
   and layout often stay close. `seed_from: "last"` reuses the newest render's
   seed; `seed_from: "<path>"` targets a specific file.
+- For an exact re-render, use `replay_from` (PNG, `.png.json` or `"last"`); it
+  repeats prompt, model, size, steps and seed, and explicit fields override the
+  recorded ones.
 - Local edits (eyes, clothes, expression, background, light) usually hold the
   subject; identity-bearing words (age, ethnicity, face description) re-cast it
   even at a fixed seed.

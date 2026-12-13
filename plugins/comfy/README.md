@@ -130,6 +130,10 @@ await tools.comfy_generate({ prompt: "...", seed: 7 })
 await tools.comfy_generate({ prompt: "same scene, dusk light", seed_from: "art/comfy/helmet.png" })
 await tools.comfy_generate({ prompt: "same scene, red version", seed_from: "last" })
 
+// Exact replay: prompt, size, steps and seed all come from the recorded render
+await tools.comfy_generate({ replay_from: "art/comfy/helmet.png" })
+await tools.comfy_generate({ replay_from: "last", steps: 12 }) // override one field
+
 // What did I render earlier? (prompt, seed, model, size, steps)
 await tools.comfy_list({ limit: 10 })
 
@@ -153,6 +157,7 @@ await tools.comfy_stop_server()
 | `steps` | model default | 1–60. |
 | `seed` | random | Reuse to reproduce. Wins over `seed_from`. |
 | `seed_from` | — | PNG path, its `.png.json` sidecar, or `"last"`; resolved from the sidecar, PNG metadata or ComfyUI's workflow chunk. |
+| `replay_from` | — | PNG/sidecar path or `"last"`; re-renders with the recorded prompt, model, size, steps and seed. Explicit arguments win per field. |
 | `path` | `art/comfy/` in the session dir | Absolute, or relative to the session directory. |
 | `auto_start` | `true` | Start ComfyUI if the API is unreachable. |
 
@@ -184,6 +189,14 @@ That means `seed_from` works on renders made before the metadata feature, and
 steps, model or sampler — pass those explicitly if you want a true replay. The
 sidecar path itself is accepted too, so `seed_from: "art/comfy/foo.png.json"`
 works the same as the PNG.
+
+`replay_from` is the true replay: it fills prompt, negative prompt, model, size,
+steps and seed from the metadata, and explicit arguments override individual
+fields. So `{ replay_from: "last", steps: 12 }` is a controlled variation, while
+`{ replay_from: "art/comfy/foo.png" }` alone reproduces the render. Verified
+pixel-identical (0 differing pixels) on the same machine, ComfyUI build and
+driver; the file bytes still differ because `createdAt`, `durationMs` and
+`promptId` are fresh.
 
 There is deliberately **no output cache yet**: an identical request re-renders.
 A cache would need to key on sampler, scheduler and CFG as well as prompt and
@@ -303,6 +316,7 @@ not necessarily lower value — they are newer asks.
 | 19 | **Portability (Windows/macOS)** | `findServerPids` is Linux-only (`/proc`, `ps -eo`); venv path assumes `bin/python`; log defaults to `/tmp`. Add `Scripts/python.exe`, `tasklist`, `os.tmpdir()`, and document the alternative. Also what makes this repo installable by anyone else. | M |
 | 20 | **Graph regression tests** | Snapshot tests per model graph plus one golden render at a fixed seed (hash or perceptual diff), run against a stub HTTP server. Protects the JSON wiring from refactors and gives the repo real CI. | M |
 | 21 | **Queue awareness** | Report ComfyUI queue depth/position in `comfy_status` and progress; serialize concurrent calls from two sessions instead of silently interleaving. | S–M |
+| 22 | **Replay from metadata** (`replay_from`) | *Done.* Re-renders with the recorded prompt, model, size, steps and seed, with explicit arguments overriding per field. Pixel-identical on the same setup; useful as a baseline before `comfy_edit` variations. | S |
 
 Quick wins are 2, 3, 5, 9, 16, 17 and 18 — all contained in `core.ts` or a
 small companion module.
