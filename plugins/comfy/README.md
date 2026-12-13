@@ -19,8 +19,9 @@ opencode service restart
 | Tool | Purpose |
 | --- | --- |
 | `comfy_generate` | Text-to-image. Renders, saves a PNG plus metadata, returns its absolute path. |
+| `comfy_upscale` | Resample an existing render with a local ESRGAN model; keeps the composition. |
 | `comfy_list` | Recent renders, newest first, with prompt/seed/model/size. |
-| `comfy_status` | Server state, installed models, config, output directory. |
+| `comfy_status` | Server state, installed models and upscalers, config, output directory. |
 | `comfy_stop_server` | Stop ComfyUI to free VRAM. Auto-restarts on the next render. |
 
 ## Verified setup
@@ -134,6 +135,10 @@ await tools.comfy_generate({ prompt: "same scene, red version", seed_from: "last
 await tools.comfy_generate({ replay_from: "art/comfy/helmet.png" })
 await tools.comfy_generate({ replay_from: "last", steps: 12 }) // override one field
 
+// Concept at low resolution, then production size without re-dreaming the scene
+await tools.comfy_generate({ prompt: "a red apple, product photo", width: 512, height: 512, steps: 4 })
+await tools.comfy_upscale({ from: "last", scale: 4 }) // 512 -> 2048
+
 // What did I render earlier? (prompt, seed, model, size, steps)
 await tools.comfy_list({ limit: 10 })
 
@@ -159,6 +164,16 @@ await tools.comfy_stop_server()
 | `seed_from` | — | PNG path, its `.png.json` sidecar, or `"last"`; resolved from the sidecar, PNG metadata or ComfyUI's workflow chunk. |
 | `replay_from` | — | PNG/sidecar path or `"last"`; re-renders with the recorded prompt, model, size, steps and seed. Explicit arguments win per field. |
 | `path` | `art/comfy/` in the session dir | Absolute, or relative to the session directory. |
+| `auto_start` | `true` | Start ComfyUI if the API is unreachable. |
+
+`comfy_upscale` options:
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `from` | required | PNG path (or its `.png.json`), relative to the session dir, or `"last"`. |
+| `scale` | 4 | `2` or `4`; selects the matching installed model. The model's own factor wins. |
+| `model` | auto | Exact file name in `models/upscale_models`, e.g. `RealESRGAN_x4plus.pth`. |
+| `path` | `<source>-<factor>x.png` | Absolute, or relative to the session directory. |
 | `auto_start` | `true` | Start ComfyUI if the API is unreachable. |
 
 ## Metadata and seed reuse
@@ -202,6 +217,105 @@ There is deliberately **no output cache yet**: an identical request re-renders.
 A cache would need to key on sampler, scheduler and CFG as well as prompt and
 seed, and silently serving an old file during experimentation is worse than
 paying 15 seconds.
+
+## Drafts, replays and upscaling
+
+Concept work wants speed, production wants pixels. They are different
+operations, and the difference is measurable:
+
+| You want | Call | What happens |
+| --- | --- | --- |
+| A fast idea at 256–512 | `comfy_generate` at that size, 4–6 steps | 0.7–7 s warm on this card |
+| The **same image** again | `replay_from` | Pixel-identical (verified, 0 differing pixels) |
+| The same image, **larger** | `comfy_upscale` | Composition preserved; texture and sharpness are synthesized |
+| A **new** render at a new size | `replay_from` + `width`/`height` | The scene drifts — this is a re-generation |
+
+Why `width`/`height` is not a zoom knob: the seed seeds a noise tensor shaped by
+the latent grid, so 256² and 1024² do not receive the same noise. Replaying the
+apple render at 1024² (same prompt, same 4 steps, same seed) produced a similar
+apple — but bigger in frame, restaged, with water droplets that the 256² render
+never had. That is the model spending its new detail budget, not an upscale.
+
+Measured on that apple (256², 4 steps, seed `20202020`), comparing each result
+downscaled back to 256² against the original:
+
+| Result | MAD (0–1 luma) | Read |
+| --- | --- | --- |
+| Exact replay at 256² | 0.000 | Identical pixels |
+| `comfy_upscale` 4x, downscaled | 0.018 | Same image, sharpened; no new objects |
+| Native re-generation at 1024² | 0.078 | Same idea, different picture |
+
+`comfy_upscale` never runs the prompt or the sampler. The graph is literally
+`LoadImage → UpscaleModelLoader → ImageUpscaleWithModel → SaveImage`, so the
+model can only resample what is already in the pixels: it sharpens edges and
+invents plausible micro-texture (grain, pores, fibre), but it cannot add a
+droplet that was not there. Re-generating, by contrast, redraws the scene.
+
+### The practical ladder
+
+1. **Concept** — 512² at 4 steps (~7 s warm) is the sweet spot: fast enough to
+   iterate, enough pixels that the upscale looks clean. Use 256² only for
+   thumbnails or composition checks.
+2. **Choose and iterate** — `comfy_list` to find the one, `seed_from` for
+   variations, `replay_from` to re-run it exactly.
+3. **Production** — `comfy_upscale({ from: "<that file>", scale: 4 })`. A 512²
+   draft becomes 2048² in ~3 s warm.
+
+Measured on this setup (RX 7900 XTX):
+
+| Step | Time |
+| --- | --- |
+| 256² generate, 4 steps | 0.7 s warm |
+| 256² → 1024² (x4) | 10.4 s first call (model load), then ~3 s |
+| 512² generate, 4 steps | 7.0 s warm |
+| 512² → 2048² (x4) | 2.8 s warm |
+| 256² → 512² (x2) | 0.7 s warm |
+
+So a 2048² production render costs about 10 s total through this route, versus
+~20 s for a native 1024² generation and a different-looking 2048² attempt.
+
+### Honest limits
+
+- **4x from 256² looks soft and slightly waxy.** ESRGAN cannot recover detail
+  that was never sampled. Draft at 512² if the final will be 2048².
+- **It hallucinates texture, not content.** Grain and sharpening are invented;
+  objects, faces and text are only preserved or degraded. Upscaling cannot fix
+  a mangled hand, and repeated upscaling compounds the smoothing.
+- **It is not a face restoration model.** GFPGAN or CodeFormer would be the
+  tool for that; ESRGAN treats faces like any other texture, so upscaling a
+  blurry face gives a bigger blurry face.
+- Upscaled files record `kind: "upscale"` and
+  `upscale: {model, from, factor}`, so `comfy_list` labels them and
+  `replay_from` refuses them with a pointer back to the source.
+- Output size is bounded by VRAM, not by the 2048 cap that applies to
+  `comfy_generate`; 512² → 4x is comfortable here, 2048² → 4x (8192²) is not.
+
+### Installing an upscaler
+
+ComfyUI loads upscale models from `<comfy-home>/models/upscale_models` with
+`UpscaleModelLoader`, which uses **spandrel** (0.4.2 here, bundled with
+ComfyUI 0.46). Nothing needs to be pip-installed for ESRGAN; `comfy_status`
+lists what is present under `upscalers`, and nothing is downloaded
+automatically.
+
+```sh
+D=~/AI_Workspace/ComfyUI_project/ComfyUI/models/upscale_models
+curl -L -o "$D/RealESRGAN_x4plus.pth" \
+  https://github.com/xinntao/Real-ESRGAN/releases/download/v0.1.0/RealESRGAN_x4plus.pth
+curl -L -o "$D/RealESRGAN_x2plus.pth" \
+  https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.1/RealESRGAN_x2plus.pth
+```
+
+| File | Size | Scale | SHA-256 (verified) |
+| --- | --- | --- | --- |
+| `RealESRGAN_x4plus.pth` | 67 MB | 4x | `4fa0d38905f75ac06eb49a7951b426670021be3018265fd191d2125df9d682f1` |
+| `RealESRGAN_x2plus.pth` | 67 MB | 2x | `49fafd45f8fd7aa8d31ab2a22d14d91b536c34494a5cfe31eb5d89c2fa266abb` |
+
+Both are **BSD-3-Clause** (Real-ESRGAN), so commercial use is fine. The general
+models suit photos and product shots; `RealESRGAN_x4plus_anime_6B.pth` (18 MB)
+is the cartoon/illustration counterpart. Other spandrel architectures work too
+— pass `model` with the exact file name — but non-commercial extras
+(`spandrel_extra_arches`) are not installed, so their weights will be rejected.
 
 ## Configuration
 
@@ -255,6 +369,10 @@ environment (`opencode service set env NAME value`). They override the file:
 - **Progress is coarse** — the status line reports Checking / Queued /
   Rendering / Waiting, not per-step counts. Rendering a 1024² image takes
   ~15 s, so this is rarely a problem.
+- **Upscaling uploads, then cleans up.** The source PNG is posted to ComfyUI's
+  `input/` for the pass and deleted once the graph finishes, so `input/` does
+  not fill with copies. ComfyUI still leaves its own output copy
+  (`output/opencode_upscale_*.png`), like every other render.
 - **Plugin edits reload automatically.** Loading a brand-new plugin directory
   needed a one-time `opencode service restart`; subsequent edits are watched
   (`~/.config/opencode/plugins/comfy/{index,core}.ts`).
@@ -278,8 +396,9 @@ environment (`opencode service set env NAME value`). They override the file:
 - **Only Z-Image Turbo and SDXL are wired.** FLUX 3 Klein and MiniMax H3 are on
   disk but need their own graphs (see recommendations).
 - **One image per call.** No batch option yet.
-- **No image-to-image or editing.** The tool is text-to-image only; reference
-  images and `/upload/image` are not handled.
+- **No image-to-image or editing.** The tool is text-to-image only. `/upload/image`
+  is used solely by `comfy_upscale`, which resamples an existing PNG and never
+  runs the prompt or sampler.
 - **Fixed sampling recipes.** Sampler, scheduler, CFG and shift come from the
   model spec; there is no per-call override or LoRA chain.
 - **MiniMax `int8_convrot` weights are unverified here.** The 21 GB diffusion
@@ -300,7 +419,7 @@ not necessarily lower value — they are newer asks.
 | 3 | **Batch size + multi-return** | Four draft variations per prompt is the normal way to work; saves four round trips. | S |
 | 4 | **Dynamic model discovery** | Read `UNETLoader` / `CheckpointLoaderSimple` options from `/object_info` instead of hard-coding specs; makes new checkpoints self-registering. | M |
 | 5 | **Sampler/scheduler/CFG/LoRA overrides** | Lets you tune quality without editing `core.ts`; LoRA support unlocks the SDXL ecosystem. | S–M |
-| 6 | **Second-pass upscale** | Real-ESRGAN or a latent upscale pass makes 1024² outputs look finished at 2K–4K. Tiny model, big perceived gain. | S |
+| 6 | **Second-pass upscale** | *Done.* `comfy_upscale` runs `UpscaleModelLoader` + `ImageUpscaleWithModel` on an existing render (RealESRGAN 2x/4x), preserving composition; measured 512² → 2048² in 2.8 s. A latent/tiled upscale pass for 4K–8K output remains open. | S |
 | 7 | **Idle shutdown** | `comfy_stop_server` covers manual stops; automatically releasing VRAM after N minutes idle is still missing. | S |
 | 8 | **Per-step progress over WebSocket** | `/ws?clientId=…` gives `progress` events; nicer than polling, and lets long renders show a real bar. | M |
 | 9 | **Cancellation** | Wire `context.signal` to `POST /interrupt` so stopping the session stops the GPU job. | S |
@@ -317,6 +436,7 @@ not necessarily lower value — they are newer asks.
 | 20 | **Graph regression tests** | Snapshot tests per model graph plus one golden render at a fixed seed (hash or perceptual diff), run against a stub HTTP server. Protects the JSON wiring from refactors and gives the repo real CI. | M |
 | 21 | **Queue awareness** | Report ComfyUI queue depth/position in `comfy_status` and progress; serialize concurrent calls from two sessions instead of silently interleaving. | S–M |
 | 22 | **Replay from metadata** (`replay_from`) | *Done.* Re-renders with the recorded prompt, model, size, steps and seed, with explicit arguments overriding per field. Pixel-identical on the same setup; useful as a baseline before `comfy_edit` variations. | S |
+| 23 | **Tiled or latent upscale for 4K–8K** | `comfy_upscale` resamples the whole image in one pass, so 2048² → 4x (8192²) will not fit in 24 GB. Tile the ESRGAN pass (with overlap to hide seams) or add a latent upscale model for large prints. | M |
 
 Quick wins are 2, 3, 5, 9, 16, 17 and 18 — all contained in `core.ts` or a
 small companion module.
@@ -436,7 +556,7 @@ ComfyUI_OpenCode_Integration/
 ├── plugins/comfy/
 │   ├── index.ts            plugin definition, tool schemas, progress plumbing
 │   ├── core.ts             HTTP client, graphs, server lifecycle, config, metadata
-│   ├── test/metadata.test.ts  PNG/metadata tests (no GPU, no server)
+│   ├── test/metadata.test.ts  PNG, metadata, replay and upscaler tests (no GPU, no server)
 │   └── README.md           this file
 └── skills/comfy-local/
     └── SKILL.md            advertises the tools and points here for details

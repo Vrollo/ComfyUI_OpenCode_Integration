@@ -1,9 +1,12 @@
 /**
  * OpenCode plugin: local image generation through ComfyUI.
  *
- * Adds two tools:
+ * Adds these tools:
  *   comfy_generate  - text-to-image on the local GPU
+ *   comfy_upscale   - resample an existing render with a local upscale model
+ *   comfy_list      - browse recent renders and their settings
  *   comfy_status    - server state, installed models, output location
+ *   comfy_stop_server - free VRAM
  *
  * Configuration: environment variables or ~/.config/opencode/comfy.json
  * (see README.md):
@@ -11,8 +14,8 @@
  *   COMFYUI_LOG, COMFYUI_START_TIMEOUT_MS, COMFYUI_GENERATION_TIMEOUT_MS
  */
 import { Plugin } from "@opencode/plugin"
-import { resolve } from "node:path"
-import { describeConfig, generate, isRunning, listRenders, loadConfig, stopServer } from "./core.ts"
+import { basename, resolve } from "node:path"
+import { describeConfig, generate, isRunning, listRenders, loadConfig, stopServer, upscale } from "./core.ts"
 
 const IMAGE_SCHEMA = {
   type: "object",
@@ -121,6 +124,11 @@ export default Plugin.define({
             `Saved to: ${result.path}`,
           ]
           if (result.replayFrom) lines.push(`Replayed from: ${result.replayFrom}`)
+          if (result.replayResized) {
+            lines.push(
+              "Note: the size differs from the recorded render, so this is a new generation, not the same image larger. Use comfy_upscale to keep the composition and gain resolution.",
+            )
+          }
           return { content: lines.join("\n") }
         },
       })
@@ -128,7 +136,7 @@ export default Plugin.define({
       editor.add({
         name: "comfy_status",
         description:
-          "Report the local ComfyUI setup: whether the server is running, where it lives, which image models are installed, and where images are saved.",
+          "Report the local ComfyUI setup: whether the server is running, where it lives, which image models and upscalers are installed, and where images are saved.",
         input: { type: "object", properties: {}, additionalProperties: false },
         options: { codemode: true },
         execute: async () => {
@@ -180,8 +188,12 @@ export default Plugin.define({
             const model = render.model ?? "unknown model"
             const size = `${render.width ?? "?"}x${render.height ?? "?"}`
             const steps = render.steps ? `${render.steps} steps` : "? steps"
+            const detail =
+              render.kind === "upscale"
+                ? `UPSCALE ${render.upscale?.factor ?? "?"}x from ${render.upscale?.from ? basename(render.upscale.from) : "?"}`
+                : steps
             lines.push(
-              `seed ${render.seed ?? "?"} | ${model} | ${size} | ${steps} | ${new Date(render.mtimeMs).toISOString()}`,
+              `seed ${render.seed ?? "?"} | ${model} | ${size} | ${detail} | ${new Date(render.mtimeMs).toISOString()}`,
             )
             lines.push(render.path)
             if (render.prompt) {
@@ -192,9 +204,72 @@ export default Plugin.define({
             lines.push("")
           }
           lines.push(
-            `Reuse a seed with comfy_generate({ prompt: "...", seed_from: "<path>" }), or seed_from: "last".`,
+            `Reuse a seed with comfy_generate({ prompt: "...", seed_from: "<path>" }) (or seed_from: "last"), replay one exactly with replay_from, or enlarge it with comfy_upscale.`,
           )
           return { content: lines.join("\n") }
+        },
+      })
+
+      editor.add({
+        name: "comfy_upscale",
+        description:
+          "Upscale an existing render with a local ESRGAN-family model. Composition is preserved because the prompt does not run again, so this is the way to turn a fast low-resolution concept into a production-resolution image. Saved next to the source as <name>-<factor>x.png by default.",
+        input: {
+          type: "object",
+          properties: {
+            from: {
+              type: "string",
+              description:
+                "Source render: a PNG path (or its .png.json sidecar), relative to the session directory, or \"last\" for the newest render in art/comfy.",
+            },
+            scale: {
+              type: "integer",
+              enum: [2, 4],
+              description:
+                "Preferred factor. Picks the matching upscale model when several are installed; the model itself sets the real factor. Default 4.",
+            },
+            model: {
+              type: "string",
+              description:
+                "Exact file name in ComfyUI's models/upscale_models, e.g. RealESRGAN_x4plus.pth. Defaults to a RealESRGAN matching scale.",
+            },
+            path: {
+              type: "string",
+              description:
+                "Where to save the upscaled PNG. Defaults to <source>-<factor>x.png next to the source.",
+            },
+            auto_start: {
+              type: "boolean",
+              description: "Start the ComfyUI server if it is not running. Default true.",
+            },
+          },
+          required: ["from"],
+          additionalProperties: false,
+        },
+        options: { codemode: true },
+        execute: async (raw, context) => {
+          const input = raw as Record<string, unknown>
+          const result = await upscale(
+            cfg,
+            sessionDir,
+            {
+              from: String(input.from ?? ""),
+              scale: input.scale === 2 ? 2 : 4,
+              model: input.model ? String(input.model) : undefined,
+              path: input.path ? String(input.path) : undefined,
+              autoStart: input.auto_start === false ? false : true,
+            },
+            (status) => context.progress({ status }),
+          )
+
+          const seconds = (result.durationMs / 1000).toFixed(1)
+          return {
+            content: [
+              `Upscaled ${result.sourceWidth}x${result.sourceHeight} to ${result.width}x${result.height} (${result.factor}x) with ${result.upscaleModel} in ${seconds}s.`,
+              `Source: ${result.from}`,
+              `Saved to: ${result.path}`,
+            ].join("\n"),
+          }
         },
       })
 

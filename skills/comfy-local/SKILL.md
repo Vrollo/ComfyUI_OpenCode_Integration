@@ -1,6 +1,6 @@
 ---
 name: ComfyUI Local Images
-description: Generate images locally on this machine's GPU with ComfyUI via the comfy_generate tool, pick models and sizes, locate saved art, and review the plugin roadmap and recommended next models.
+description: Generate images locally on this machine's GPU with ComfyUI via comfy_generate, upscale drafts to production resolution, pick models and sizes, locate saved art, and review the plugin roadmap and recommended next models.
 ---
 
 # ComfyUI Local Images
@@ -20,6 +20,7 @@ nothing after setup.
 | Tool | Purpose |
 | --- | --- |
 | `comfy_generate` | Text-to-image; returns the saved PNG path. |
+| `comfy_upscale` | Resample an existing render (2x/4x ESRGAN); same image, more pixels. |
 | `comfy_list` | Recent renders with prompt, seed, model and size. |
 | `comfy_status` | Server state, installed models, resolved output dir. |
 | `comfy_stop_server` | Stop ComfyUI to free VRAM; the next render restarts it. |
@@ -40,6 +41,11 @@ Options: `negative_prompt` (SDXL only), `model` (`z-image-turbo` default or
 repeats prompt/model/size/steps/seed, explicit fields override), `path`,
 `auto_start`.
 
+`comfy_upscale({ from, scale, model?, path?, auto_start? })` uses
+`RealESRGAN_x2plus`/`x4plus` from ComfyUI's `models/upscale_models`. It never
+runs the prompt, so the composition survives. Upscaled files are labelled
+`UPSCALE <n>x` in `comfy_list` and rejected by `replay_from`.
+
 ## Where images go
 
 - Default: `<session working directory>/art/comfy/<epoch-ms>-<seed>.png`.
@@ -48,6 +54,7 @@ repeats prompt/model/size/steps/seed, explicit fields override), `path`,
   read them, with fallbacks for renders made before the metadata feature.
 - Relative `path` resolves against the session working directory; absolute
   `path` wins.
+- `comfy_upscale` defaults to `<source>-<factor>x.png` next to the source.
 - Remind the user to add `art/comfy/` to a project's `.gitignore`; this repo
   already has it.
 - ComfyUI also keeps its own copy in `ComfyUI/output/opencode_*.png`. That
@@ -100,6 +107,20 @@ Wired but not yet enabled: FLUX 3 Klein and MiniMax H3 (files on disk, no graph)
   also the filename suffix in `art/comfy/`, and `comfy_list` shows it without
   opening the file.
 
+## Drafts then production
+
+Iterate cheaply, then promote the chosen frame — do not "replay at 2048" and
+expect the same picture:
+
+- Concept: 512² at 4 steps (~7 s warm) is the practical draft size; 256² only
+  for thumbnails.
+- Replaying at a different `width`/`height` is a **new generation**: the seed
+  does not produce the same noise at another resolution, so the subject moves
+  and new details appear. Say so instead of implying a zoom.
+- Production: `comfy_upscale({ from: "<chosen file>", scale: 4 })` keeps the
+  composition and adds texture (512² → 2048² in ~3 s). It cannot add objects or
+  fix faces; 4x from 256² looks soft, so draft at 512² when the final is large.
+
 
 ## Reference
 
@@ -112,9 +133,9 @@ model recommendations:
 
 Read it when the user asks about enhancements, per-project output directories,
 licences, or which models to add next. Top planned items: image-to-image/edit
-tool, model profiles + style presets, recent-render list with seed reuse, FLUX 3
-Klein graph, batch renders, LoRA/sampler overrides, upscaling, and a per-project
-output directory (`.opencode/comfy.json`).
+tool, model profiles + style presets, FLUX 3 Klein graph, batch renders,
+LoRA/sampler overrides, latent upscale for 4K, and a per-project output
+directory (`.opencode/comfy.json`).
 
 ## Source
 

@@ -10,9 +10,10 @@ Free, offline, GPU-only, no uploads, no per-image cost.
 
 ```
 plugins/comfy/            the plugin (installed to ~/.config/opencode/plugins/comfy)
-├── index.ts              tool definitions: comfy_generate, comfy_list, comfy_status, comfy_stop_server
+├── index.ts              tool definitions: comfy_generate, comfy_upscale, comfy_list,
+│                         comfy_status, comfy_stop_server
 ├── core.ts               ComfyUI client, graphs, server lifecycle, config, render metadata
-├── test/metadata.test.ts  PNG/metadata tests (no GPU or server needed)
+├── test/metadata.test.ts  PNG/metadata/upscale tests (no GPU or server needed)
 └── README.md             reference: verified timings, options, limitations, roadmap
 skills/comfy-local/
 └── SKILL.md              discoverability for agents (installed under ~/.config/opencode/skills)
@@ -32,6 +33,9 @@ node --experimental-strip-types --test plugins/comfy/test/metadata.test.ts
 - At least one supported model on disk — see [Installed models](plugins/comfy/README.md#installed-models):
   - `z-image-turbo` (default): `models/diffusion_models/z_image_turbo_bf16`, `models/text_encoders/qwen_3_4b`, `models/vae/ae`
   - `sdxl`: `models/checkpoints/sd_xl_base_1.0`
+- Optional: an upscale model in `models/upscale_models` for `comfy_upscale`
+  (`RealESRGAN_x4plus.pth` / `x2plus.pth`, BSD-3-Clause). See
+  [Installing an upscaler](plugins/comfy/README.md#installing-an-upscaler).
 - OpenCode with a config dir at `~/.config/opencode` (or `OPENCODE_CONFIG_DIR`).
 
 Verified on ComfyUI 0.46.0, Python 3.14, torch 2.13.0+rocm7.1, ROCm 7.1,
@@ -107,6 +111,10 @@ await tools.comfy_generate({ prompt: "same scene, dusk light", seed_from: "last"
 // Exact replay from a render's recorded prompt/size/steps/seed
 await tools.comfy_generate({ replay_from: "art/comfy/helmet.png" })
 
+// Concept at 512, then production at 2048 without re-dreaming the scene
+await tools.comfy_generate({ prompt: "a red apple, product photo", width: 512, height: 512, steps: 4 })
+await tools.comfy_upscale({ from: "last", scale: 4 })
+
 await tools.comfy_stop_server() // free the GPU when done
 ```
 
@@ -119,6 +127,13 @@ a `<file>.png.json` sidecar, so `comfy_list` can show what a file was made with,
 `seed_from` can reuse its seed, and `replay_from` can reproduce it — including
 for renders made before the metadata feature, via ComfyUI's own workflow chunk.
 
+`replay_from` with a different `width`/`height` is a **new generation**, not a
+zoom: the same seed does not produce the same noise at another resolution. To
+keep the composition and gain resolution, use `comfy_upscale` — it resamples the
+existing pixels with an ESRGAN model and never runs the prompt (512² → 2048² in
+about 3 s here). Details and measured numbers:
+[Drafts, replays and upscaling](plugins/comfy/README.md#drafts-replays-and-upscaling).
+
 The plugin starts ComfyUI on demand and is happy to leave it stopped between
 renders; `comfy_generate` restarts it when needed.
 
@@ -130,6 +145,7 @@ renders; `comfy_generate` restarts it when needed.
 | Illustration, cartoon/comic, concept art, 3D/isometric | `sdxl` |
 | Short text in the image | `z-image-turbo`, then check the spelling |
 | Many quick variations | `z-image-turbo` |
+| A larger version of a render you liked | `comfy_upscale` (keeps the composition) |
 | Negative prompts | `sdxl` |
 
 Full strengths/weaknesses table: [Model profiles](plugins/comfy/README.md#model-profiles).

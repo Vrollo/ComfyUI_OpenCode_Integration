@@ -10,9 +10,9 @@
  */
 import { execFileSync, spawn } from "node:child_process"
 import { closeSync, existsSync, openSync, readFileSync, readdirSync, statSync } from "node:fs"
-import { mkdir, writeFile } from "node:fs/promises"
+import { mkdir, unlink, writeFile } from "node:fs/promises"
 import { homedir, tmpdir } from "node:os"
-import { basename, extname, isAbsolute, join, resolve } from "node:path"
+import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path"
 
 /** Where the ComfyUI checkout path came from. */
 export type ConfigSource = "env" | "config" | "auto"
@@ -67,6 +67,32 @@ export interface GenerateResult {
   seedFrom?: string
   /** File whose settings were replayed, when `replayFrom` was used. */
   replayFrom?: string
+  /** True when a replay asked for a different size than the recorded render. */
+  replayResized?: boolean
+}
+
+export interface UpscaleInput {
+  /** Source render: PNG path (relative to `sessionDir`) or "last". */
+  from: string
+  /** Preferred factor (2 or 4). Defaults to 4; the installed model decides. */
+  scale?: number
+  /** Exact file name in ComfyUI's models/upscale_models. */
+  model?: string
+  /** Output path; defaults to <source>-<factor>x.png next to the source. */
+  path?: string
+  autoStart?: boolean
+}
+
+export interface UpscaleResult {
+  path: string
+  from: string
+  upscaleModel: string
+  sourceWidth: number
+  sourceHeight: number
+  width: number
+  height: number
+  factor: number
+  durationMs: number
 }
 
 /** Metadata written next to (and inside) every render. */
@@ -86,6 +112,10 @@ export interface RenderMetadata {
   scheduler: string
   promptId: string
   durationMs: number
+  /** "generate" (default) or "upscale". */
+  kind?: "generate" | "upscale"
+  /** Present on upscaled files. */
+  upscale?: { model: string; from: string; factor: number }
 }
 
 /** What can be recovered about a render, and from where. */
@@ -100,6 +130,10 @@ export interface RenderInfo {
   width?: number
   height?: number
   steps?: number
+  /** Present on upscaled files; absent means a generated render. */
+  kind?: "generate" | "upscale"
+  /** Present on upscaled files: what produced them. */
+  upscale?: { model: string; from: string; factor: number }
   /** Which source supplied the fields: sidecar/PNG metadata, ComfyUI's graph, or the filename. */
   source: "metadata" | "comfyui" | "filename"
 }
@@ -700,7 +734,17 @@ function metadataFromGraph(graph: unknown): Partial<RenderInfo> | undefined {
 
 function pickMetadata(meta: Partial<RenderMetadata>): Partial<RenderInfo> {
   const out: Partial<RenderInfo> = {}
-  for (const key of ["seed", "prompt", "negativePrompt", "model", "width", "height", "steps"] as const) {
+  for (const key of [
+    "seed",
+    "prompt",
+    "negativePrompt",
+    "model",
+    "width",
+    "height",
+    "steps",
+    "kind",
+    "upscale",
+  ] as const) {
     if (meta[key] !== undefined) out[key] = meta[key] as never
   }
   return out
@@ -851,6 +895,13 @@ export function resolveReplaySource(sessionDir: string, spec: string): RenderInf
   if (!existsSync(source)) throw new Error(`replay_from file not found: ${source}`)
   const info = readRenderInfo(source)
   if (!info) throw new Error(`Could not read render metadata from ${source}.`)
+  if (info.kind === "upscale") {
+    const factor = info.upscale?.factor ? `${info.upscale.factor}x ` : ""
+    throw new Error(
+      `${source} is an upscaled render (${factor}${info.width}x${info.height}), not a generation. ` +
+        `Upscale its source with comfy_upscale, or replay_from the original render.`,
+    )
+  }
   if (!info.prompt?.trim()) {
     throw new Error(`No prompt recorded in ${source}. Pass prompt explicitly.`)
   }
@@ -874,6 +925,252 @@ export function mergeReplayInput(input: GenerateInput, replay?: RenderInfo): Gen
     width: input.width ?? replay.width,
     height: input.height ?? replay.height,
     steps: input.steps ?? replay.steps,
+  }
+}
+
+async function ensureServer(cfg: ComfyConfig, autoStart: boolean | undefined, onProgress?: Progress) {
+  if (await isRunning(cfg)) return
+  if (autoStart === false) {
+    throw new Error(
+      `ComfyUI is not running at ${cfg.baseUrl} and auto_start is disabled. Start it with: ${cfg.python} ${join(cfg.home, "main.py")}`,
+    )
+  }
+  await onProgress?.("Starting ComfyUI (first load can take a minute)")
+  await startServer(cfg)
+}
+
+/** Queue a graph, wait for it to leave the queue, and return the history entry. */
+async function submitAndWait(
+  cfg: ComfyConfig,
+  graph: Graph,
+  started: number,
+  onProgress?: Progress,
+): Promise<{ promptId: string; entry: any }> {
+  const clientId = `opencode-${Date.now()}-${Math.floor(Math.random() * 1e6)}`
+  const submit = await fetch(`${cfg.baseUrl}/prompt`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ prompt: graph, client_id: clientId }),
+  })
+  const submitted = await submit.json().catch(() => ({}))
+  if (!submit.ok || !submitted?.prompt_id) {
+    const detail = submitted?.error?.message || submitted?.node_errors || submitted
+    throw new Error(`ComfyUI rejected the workflow: ${JSON.stringify(detail).slice(0, 800)}`)
+  }
+  const promptId: string = submitted.prompt_id
+
+  const deadline = started + cfg.generationTimeoutMs
+  let entry: any
+  let lastStatus = ""
+  while (Date.now() < deadline) {
+    await sleep(700)
+    try {
+      const history = await getJson(`${cfg.baseUrl}/history/${promptId}`, 5000)
+      entry = history?.[promptId]
+      if (entry) break
+      const queue = await getJson(`${cfg.baseUrl}/queue`, 5000)
+      const running = [...(queue?.queue_running ?? []), ...(queue?.queue_pending ?? [])].some(
+        (job: any[]) => job?.[1] === promptId,
+      )
+      const status = running ? "Rendering" : "Waiting for a free slot"
+      if (status !== lastStatus) {
+        lastStatus = status
+        await onProgress?.(status)
+      }
+    } catch {
+      // Server briefly unavailable mid-run; keep polling until the deadline.
+    }
+  }
+
+  if (!entry) {
+    throw new Error(
+      `Timed out after ${Math.round((Date.now() - started) / 1000)}s waiting for ComfyUI.`,
+    )
+  }
+  const failure = executionError(entry)
+  if (failure) throw new Error(`ComfyUI failed: ${failure}`)
+  return { promptId, entry }
+}
+
+async function downloadImage(cfg: ComfyConfig, image: SavedImage): Promise<Buffer> {
+  const query = new URLSearchParams({
+    filename: image.filename,
+    subfolder: image.subfolder ?? "",
+    type: image.type ?? "output",
+  })
+  const fileRes = await fetch(`${cfg.baseUrl}/view?${query.toString()}`)
+  if (!fileRes.ok) throw new Error(`Could not download image: HTTP ${fileRes.status}`)
+  return Buffer.from(await fileRes.arrayBuffer())
+}
+
+/** Width/height straight from the PNG IHDR. */
+export function pngSize(buf: Buffer): { width: number; height: number } | undefined {
+  if (buf.length < 24 || !buf.subarray(0, 8).equals(PNG_SIGNATURE)) return undefined
+  return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) }
+}
+
+/** Upscale model files installed in ComfyUI's models/upscale_models. */
+export function listUpscalers(cfg: ComfyConfig): string[] {
+  try {
+    return readdirSync(join(cfg.home, "models", "upscale_models"))
+      .filter((name) => /\.(pth|safetensors)$/i.test(name))
+      .sort()
+  } catch {
+    return []
+  }
+}
+
+/** Pick an installed upscaler, preferring the RealESRGAN for the asked factor. */
+export function pickUpscaler(cfg: ComfyConfig, requested: string | undefined, factor: number): string {
+  const available = listUpscalers(cfg)
+  if (!available.length) {
+    throw new Error(
+      `No upscale models in ${join(cfg.home, "models", "upscale_models")}. Download e.g. RealESRGAN_x4plus.pth and try again.`,
+    )
+  }
+  if (requested) {
+    const match =
+      available.find((name) => name === requested) ??
+      available.find((name) => name.toLowerCase() === requested.toLowerCase())
+    if (!match) throw new Error(`Unknown upscale model "${requested}". Available: ${available.join(", ")}`)
+    return match
+  }
+  const preferred = factor === 2 ? /real[-_]?esrgan.*x2/i : /real[-_]?esrgan.*x4/i
+  return available.find((name) => preferred.test(name)) ?? available[0]
+}
+
+export function resolveUpscaleSource(sessionDir: string, spec: string): string {
+  let path: string
+  if (spec === "last") {
+    const dir = join(sessionDir, "art", "comfy")
+    const [latest] = listRenders(dir, 1)
+    if (!latest) throw new Error(`No renders in ${dir} to upscale.`)
+    path = latest.path
+  } else {
+    path = isAbsolute(spec) ? spec : resolve(sessionDir, spec)
+  }
+
+  // Accepting the sidecar is friendly; the pixels live next door.
+  if (/\.json$/i.test(path)) path = path.replace(/\.json$/i, "")
+  if (!existsSync(path)) throw new Error(`upscale source not found: ${path}`)
+  if (!pngSize(readFileSync(path))) throw new Error(`Not a PNG: ${path}`)
+  return path
+}
+
+async function uploadImage(
+  cfg: ComfyConfig,
+  filePath: string,
+): Promise<{ name: string; subfolder: string; inputPath: string }> {
+  const bytes = readFileSync(filePath)
+  const ext = extname(filePath) || ".png"
+  const name = `opencode-${Date.now()}-${Math.random().toString(36).slice(2, 8)}${ext}`
+  const form = new FormData()
+  form.append("image", new Blob([new Uint8Array(bytes)]), name)
+  form.append("overwrite", "true")
+
+  const res = await fetch(`${cfg.baseUrl}/upload/image`, { method: "POST", body: form })
+  if (!res.ok) throw new Error(`Could not upload ${filePath}: HTTP ${res.status}`)
+  const uploaded = (await res.json().catch(() => ({}))) as { name?: string; subfolder?: string }
+  const filename = uploaded.name ?? name
+  const subfolder = uploaded.subfolder ?? ""
+  return { name: filename, subfolder, inputPath: join(cfg.home, "input", subfolder, filename) }
+}
+
+function buildUpscaleGraph(loadedName: string, modelName: string): Graph {
+  return {
+    "1": { class_type: "LoadImage", inputs: { image: loadedName } },
+    "2": { class_type: "UpscaleModelLoader", inputs: { model_name: modelName } },
+    "3": {
+      class_type: "ImageUpscaleWithModel",
+      inputs: { upscale_model: ["2", 0], image: ["1", 0] },
+    },
+    "4": { class_type: "SaveImage", inputs: { images: ["3", 0], filename_prefix: "opencode_upscale" } },
+  }
+}
+
+/**
+ * Resample an existing render with a local upscale model. Composition is
+ * preserved because the prompt never runs again: this is not a re-generation.
+ */
+export async function upscale(
+  cfg: ComfyConfig,
+  sessionDir: string,
+  input: UpscaleInput,
+  onProgress?: Progress,
+): Promise<UpscaleResult> {
+  const started = Date.now()
+  const sourcePath = resolveUpscaleSource(sessionDir, input.from)
+  const sourceBytes = readFileSync(sourcePath)
+  const sourceSize = pngSize(sourceBytes)!
+  const requestedScale = input.scale === 2 ? 2 : 4
+  const modelName = pickUpscaler(cfg, input.model, requestedScale)
+
+  await ensureServer(cfg, input.autoStart, onProgress)
+  const uploaded = await uploadImage(cfg, sourcePath)
+  const loadedName = uploaded.subfolder ? `${uploaded.subfolder}/${uploaded.name}` : uploaded.name
+
+  await onProgress?.(
+    `Upscaling ${sourceSize.width}x${sourceSize.height} with ${modelName}`,
+  )
+  const { promptId, entry } = await submitAndWait(
+    cfg,
+    buildUpscaleGraph(loadedName, modelName),
+    started,
+    onProgress,
+  )
+
+  const image = firstImage(entry)
+  if (!image) throw new Error("ComfyUI finished but returned no image.")
+  const bytes = await downloadImage(cfg, image)
+  // The upload was only a transport for this pass; the graph has finished.
+  await unlink(uploaded.inputPath).catch(() => {})
+  const outSize = pngSize(bytes) ?? {
+    width: sourceSize.width * requestedScale,
+    height: sourceSize.height * requestedScale,
+  }
+  const factor = Math.max(1, Math.round(outSize.width / sourceSize.width))
+
+  const baseName = basename(sourcePath).replace(/\.png$/i, "")
+  const target = input.path
+    ? isAbsolute(input.path)
+      ? input.path
+      : resolve(sessionDir, input.path)
+    : join(dirname(sourcePath), `${baseName}-${factor}x.png`)
+  const finalPath = extname(target) ? target : `${target}.png`
+  await mkdir(join(finalPath, ".."), { recursive: true })
+
+  const sourceMeta = readRenderInfo(sourcePath)
+  const metadata: RenderMetadata = {
+    version: 1,
+    createdAt: Date.now(),
+    file: basename(finalPath),
+    prompt: sourceMeta?.prompt ?? "",
+    negativePrompt: sourceMeta?.negativePrompt ?? "",
+    model: sourceMeta?.model ?? "unknown",
+    modelLabel: sourceMeta?.model ?? "Upscaled",
+    seed: sourceMeta?.seed ?? 0,
+    width: outSize.width,
+    height: outSize.height,
+    steps: 0,
+    sampler: "upscale",
+    scheduler: modelName,
+    promptId,
+    durationMs: Date.now() - started,
+    kind: "upscale",
+    upscale: { model: modelName, from: sourcePath, factor },
+  }
+  await writeRenderFiles(finalPath, bytes, metadata)
+
+  return {
+    path: finalPath,
+    from: sourcePath,
+    upscaleModel: modelName,
+    sourceWidth: sourceSize.width,
+    sourceHeight: sourceSize.height,
+    width: outSize.width,
+    height: outSize.height,
+    factor,
+    durationMs: Date.now() - started,
   }
 }
 
@@ -910,18 +1207,8 @@ export async function generate(
   } else {
     seed = Math.floor(Math.random() * 2 ** 32)
   }
-  const deadline = started + cfg.generationTimeoutMs
 
-  await onProgress?.(`Checking ComfyUI at ${cfg.baseUrl}`)
-  if (!(await isRunning(cfg))) {
-    if (input.autoStart === false) {
-      throw new Error(
-        `ComfyUI is not running at ${cfg.baseUrl} and auto_start is disabled. Start it with: ${cfg.python} ${join(cfg.home, "main.py")}`,
-      )
-    }
-    await onProgress?.("Starting ComfyUI (first load can take a minute)")
-    await startServer(cfg)
-  }
+  await ensureServer(cfg, input.autoStart, onProgress)
 
   const graph = buildGraph(cfg, model, {
     prompt,
@@ -933,60 +1220,11 @@ export async function generate(
   })
 
   await onProgress?.(`Queued ${spec.label}: ${width}x${height}, ${steps} steps`)
-  const clientId = `opencode-${Date.now()}-${Math.floor(Math.random() * 1e6)}`
-  const submit = await fetch(`${cfg.baseUrl}/prompt`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ prompt: graph, client_id: clientId }),
-  })
-  const submitted = await submit.json().catch(() => ({}))
-  if (!submit.ok || !submitted?.prompt_id) {
-    const detail = submitted?.error?.message || submitted?.node_errors || submitted
-    throw new Error(`ComfyUI rejected the workflow: ${JSON.stringify(detail).slice(0, 800)}`)
-  }
-  const promptId: string = submitted.prompt_id
-
-  let entry: any
-  let lastStatus = ""
-  while (Date.now() < deadline) {
-    await sleep(700)
-    try {
-      const history = await getJson(`${cfg.baseUrl}/history/${promptId}`, 5000)
-      entry = history?.[promptId]
-      if (entry) break
-      const queue = await getJson(`${cfg.baseUrl}/queue`, 5000)
-      const running = [...(queue?.queue_running ?? []), ...(queue?.queue_pending ?? [])].some(
-        (job: any[]) => job?.[1] === promptId,
-      )
-      const status = running ? "Rendering" : "Waiting for a free slot"
-      if (status !== lastStatus) {
-        lastStatus = status
-        await onProgress?.(status)
-      }
-    } catch {
-      // Server briefly unavailable mid-run; keep polling until the deadline.
-    }
-  }
-
-  if (!entry) {
-    throw new Error(
-      `Timed out after ${Math.round((Date.now() - started) / 1000)}s waiting for ComfyUI.`,
-    )
-  }
-  const failure = executionError(entry)
-  if (failure) throw new Error(`ComfyUI failed: ${failure}`)
+  const { promptId, entry } = await submitAndWait(cfg, graph, started, onProgress)
 
   const image = firstImage(entry)
   if (!image) throw new Error("ComfyUI finished but returned no image.")
-
-  const query = new URLSearchParams({
-    filename: image.filename,
-    subfolder: image.subfolder ?? "",
-    type: image.type ?? "output",
-  })
-  const fileRes = await fetch(`${cfg.baseUrl}/view?${query.toString()}`)
-  if (!fileRes.ok) throw new Error(`Could not download image: HTTP ${fileRes.status}`)
-  const bytes = Buffer.from(await fileRes.arrayBuffer())
+  const bytes = await downloadImage(cfg, image)
 
   const ext = extname(image.filename) || ".png"
   const target = input.path
@@ -1027,6 +1265,9 @@ export async function generate(
     durationMs: Date.now() - started,
     ...(seedFrom ? { seedFrom } : {}),
     ...(replay ? { replayFrom: replay.path } : {}),
+    ...(replay && (replay.width !== width || replay.height !== height)
+      ? { replayResized: true }
+      : {}),
   }
 }
 
@@ -1056,6 +1297,7 @@ export function describeConfig(cfg: ComfyConfig, sessionDir?: string) {
       files: listModelFiles(cfg, spec.unetDir, spec.unetPattern),
       defaults: { steps: spec.steps, sampler: spec.sampler, scheduler: spec.scheduler },
     })),
+    upscalers: listUpscalers(cfg),
   }
 }
 

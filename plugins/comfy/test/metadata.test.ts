@@ -12,11 +12,14 @@ import {
   injectPngText,
   listRenders,
   mergeReplayInput,
+  pickUpscaler,
+  pngSize,
   readPngText,
   readRenderInfo,
   resolveReplaySource,
+  resolveUpscaleSource,
 } from "../core.ts"
-import type { RenderInfo } from "../core.ts"
+import type { ComfyConfig, RenderInfo } from "../core.ts"
 
 const SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
 
@@ -223,5 +226,98 @@ test("listRenders sorts newest first and honours the limit", () => {
     assert.deepEqual(listRenders(join(dir, "missing")), [])
   } finally {
     rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+function pngWithSize(width: number, height: number): Buffer {
+  const buf = Buffer.alloc(24)
+  SIGNATURE.copy(buf, 0)
+  buf.writeUInt32BE(width, 16)
+  buf.writeUInt32BE(height, 20)
+  return buf
+}
+
+test("pngSize reads the IHDR dimensions and rejects non-PNG data", () => {
+  assert.deepEqual(pngSize(pngWithSize(256, 512)), { width: 256, height: 512 })
+  assert.equal(pngSize(Buffer.from("not a png at all")), undefined)
+  assert.equal(pngSize(Buffer.alloc(0)), undefined)
+})
+
+test("resolveUpscaleSource accepts a PNG, its sidecar, and \"last\"", () => {
+  const sessionDir = mkdtempSync(join(tmpdir(), "comfy-upscale-"))
+  try {
+    const outDir = join(sessionDir, "art", "comfy")
+    mkdirSync(outDir, { recursive: true })
+    const pngPath = join(outDir, "7000-11.png")
+    writeFileSync(pngPath, pngWithSize(256, 256))
+    writeFileSync(`${pngPath}.json`, JSON.stringify({ seed: 11, prompt: "x" }))
+
+    assert.equal(resolveUpscaleSource(sessionDir, "art/comfy/7000-11.png"), pngPath)
+    assert.equal(resolveUpscaleSource(sessionDir, "art/comfy/7000-11.png.json"), pngPath)
+    assert.equal(resolveUpscaleSource(sessionDir, "last"), pngPath)
+
+    assert.throws(() => resolveUpscaleSource(sessionDir, "art/comfy/missing.png"), /not found/)
+    const notPng = join(outDir, "8000-12.png")
+    writeFileSync(notPng, "not really a png")
+    assert.throws(() => resolveUpscaleSource(sessionDir, notPng), /Not a PNG/)
+  } finally {
+    rmSync(sessionDir, { recursive: true, force: true })
+  }
+})
+
+test("pickUpscaler prefers the RealESRGAN matching the factor", () => {
+  const home = mkdtempSync(join(tmpdir(), "comfy-models-"))
+  try {
+    const dir = join(home, "models", "upscale_models")
+    mkdirSync(dir, { recursive: true })
+    const cfg = { home } as ComfyConfig
+
+    assert.throws(() => pickUpscaler(cfg, undefined, 4), /No upscale models/)
+
+    writeFileSync(join(dir, "RealESRGAN_x4plus.pth"), "")
+    writeFileSync(join(dir, "RealESRGAN_x2plus.pth"), "")
+    writeFileSync(join(dir, "put_esrgan_and_other_upscale_models_here"), "")
+
+    assert.equal(pickUpscaler(cfg, undefined, 4), "RealESRGAN_x4plus.pth")
+    assert.equal(pickUpscaler(cfg, undefined, 2), "RealESRGAN_x2plus.pth")
+    assert.equal(pickUpscaler(cfg, "realesrgan_x2plus.pth", 4), "RealESRGAN_x2plus.pth")
+    assert.throws(() => pickUpscaler(cfg, "nope.pth", 4), /Unknown upscale model/)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("upscaled renders are identifiable and refused by replay_from", () => {
+  const sessionDir = mkdtempSync(join(tmpdir(), "comfy-upscale-meta-"))
+  try {
+    const outDir = join(sessionDir, "art", "comfy")
+    mkdirSync(outDir, { recursive: true })
+    const source = join(outDir, "9000-21.png")
+    writeFileSync(source, pngWithSize(256, 256))
+
+    const upscaled = join(outDir, "9000-21-4x.png")
+    writeFileSync(upscaled, pngWithSize(1024, 1024))
+    writeFileSync(
+      `${upscaled}.json`,
+      JSON.stringify({
+        seed: 21,
+        prompt: "recorded",
+        model: "z-image-turbo",
+        width: 1024,
+        height: 1024,
+        steps: 0,
+        kind: "upscale",
+        upscale: { model: "RealESRGAN_x4plus.pth", from: source, factor: 4 },
+      }),
+    )
+
+    const info = readRenderInfo(upscaled)
+    assert.equal(info?.kind, "upscale")
+    assert.equal(info?.upscale?.factor, 4)
+    assert.equal(info?.upscale?.model, "RealESRGAN_x4plus.pth")
+
+    assert.throws(() => resolveReplaySource(sessionDir, upscaled), /is an upscaled render/)
+  } finally {
+    rmSync(sessionDir, { recursive: true, force: true })
   }
 })
