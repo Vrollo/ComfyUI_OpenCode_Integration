@@ -210,8 +210,10 @@ model recommendations:
 Read it when the user asks about enhancements, per-project output directories,
 licences, or which models to add next. Top planned items: reference conditioning
 for character/product consistency, LoRA-backed style packs, ControlNet
-pose/structure control, extended prompt-only styles, prompt enhancement and
-tiled 4K upscale. Per-project output directories are implemented.
+pose/structure control, extended prompt-only styles, prompt enhancement, tiled
+4K upscale, and — after reference work — the optional FLUX.2 Klein 4B fast-draft
+tier (Apache-2.0, 4 steps, ~3–5 s) with FLUX3 kept for finals. Per-project output
+directories are implemented.
 
 ## Source
 

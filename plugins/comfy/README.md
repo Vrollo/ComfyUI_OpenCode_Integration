@@ -498,6 +498,10 @@ droplet that was not there. Re-generating, by contrast, redraws the scene.
 3. **Production** — `comfy_upscale({ from: "<that file>", scale: 4 })`. A 512²
    draft becomes 2048² in ~3 s warm.
 
+Planned fast tier: **FLUX.2 Klein 4B distilled** (4B, 4 steps, ~3–5 s per
+1024², Apache-2.0) for drafts, then FLUX3 for the final render (roadmap 29). It
+is smaller and faster than FLUX3; FLUX3 remains the quality fallback.
+
 Measured on this setup (RX 7900 XTX):
 
 | Step | Time |
@@ -794,6 +798,7 @@ not necessarily lower value — they are newer asks.
 | 26 | **Extended prompt-only styles** | Add `watercolor`, `ink`, `vintage` and `manga` as starting points, with a per-model test matrix. `pixel` and `blueprint` stay drafts only until #25/#27; geometry and labels are not reliable from prompt alone. | S |
 | 27 | **Pose/structure control** | ControlNet Canny/Depth/Pose/lineart branch, usable with or without a mask; completes the remaining half of #1. Needs weights plus a graph option for control images. | M |
 | 28 | **Typography/layout assist** | Prompt enhancement plus a spelling/layout checklist and optional crop/scale helpers for posters and flyers. Docs-first; do not promise editable vector logos. | S |
+| 29 | **FLUX.2 Klein 4B as the optional fast-draft tier** | Install the **distilled 4B** (`flux-2-klein-4b-fp8`, Apache-2.0, 4 steps, CFG 1) for 3–5 s drafts; keep FLUX3 for the final/high-quality render. It is smaller (4B vs ~6B) and faster than FLUX3, and commercially unrestricted. Reuses `qwen_3_4b` + `flux2-vae`; add a `flux2` spec/graph. Do this after #24 so reference conditioning is settled. | S |
 
 Quick wins left are 5, 9, 17 and 26 — all contained in `core.ts` or a small
 companion module.
@@ -847,7 +852,7 @@ non-commercial and is not installed here; "flux3" never refers to FLUX.1.
 | --- | --- | --- | --- | --- |
 | 1 | **FLUX 3 Image Klein** (wired) | *Done.* Third model in the plugin: strongest quality-per-second and the cleanest masked edits. | Graph implemented with `CLIPLoader type=flux3` and the Flux2Scheduler custom sampler; 30 steps / CFG 5, ~35 s per 1024². Reference latents are supported by ComfyUI but not wired yet (#24). | FLUX Kommunity (free under $5M revenue) |
 | 2 | **Qwen-Image 2.1** | Best open-weight quality and text rendering; strong editing. FP8 fits 24 GB; GGUF Q8/Q6 if you want headroom. | Download diffusion + Qwen3-VL 8B encoder (~14 GB + ~16 GB); add a `qwen_image` branch (a blueprint already exists). | Qwen Research — **non-commercial** |
-| 3 | **FLUX.2 Klein 4B (distilled)** | Apache-2.0, 4 steps at CFG 1, ~2–4 s per 1024² on 24 GB, multi-reference editing; the best commercial-safe fast model. The 4B **Base** is the 50-step fine-tuning variant — do not confuse either with the non-commercial 9B. | Download `flux-2-klein-4b-fp8` (~4 GB); `qwen_3_4b` and `flux2-vae` are already installed. Add a `flux2` branch (similar to `flux3`, S effort). | Apache-2.0 |
+| 3 | **FLUX.2 Klein 4B (distilled, optional fast-draft tier)** | Apache-2.0, 4 steps at CFG 1, ~2–4 s per 1024² on 24 GB, multi-reference editing; the best commercial-safe *draft* model, with FLUX3 kept for finals. The 4B **Base** is the 50-step fine-tuning variant — do not confuse either with the non-commercial 9B. | Download `flux-2-klein-4b-fp8` (~4 GB); `qwen_3_4b` and `flux2-vae` are already installed. Add a `flux2` branch (similar to `flux3`, S effort) after #24. | Apache-2.0 |
 | 4 | **SDXL add-ons** (LoRAs, ControlNet, IP-Adapter) | Cheapest quality jump you can make: no new base model, huge ecosystem, and your `sdxl` branch already works. | Drop files into `models/loras` and `models/controlnet`; add a LoRA-chain option. | Mostly OpenRAIL / per-LoRA |
 | 5 | **Upscaler** (`Real-ESRGAN x4plus`, `4x-UltraSharp`) | ~64 MB model, makes 1K drafts presentable at 2–4K. Best effort-to-result ratio on the list. | Download one `.pth` into `models/upscale_models`; add an `UpscaleModelLoader` + `ImageUpscaleWithModel` pass. | BSD-style / per-model |
 | 6 | **Z-Image ControlNets** (Canny / Depth / Pose) | Blueprints for all three already ship with ComfyUI 0.46; turns the fast model into a controllable one. | Download the Z-Image-Turbo controlnet weights; add `controlnet_conditioning` input. | Apache-2.0 (verify weights) |
