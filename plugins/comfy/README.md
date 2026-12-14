@@ -1292,8 +1292,42 @@ not necessarily lower value — they are newer asks.
 | 32 | **Pixel-art post-process** (`comfy_pixelate`) | *Done.* Box-downscale to a logical grid (16–512), optional palette (0–256; 256 max), nearest-neighbour upscale. Runs locally with PIL, no model/server. Guards `comfy_upscale` against smoothing pixel art. 2026-12-14: for cleaner pixels generate pixel-style sources at 384–512 before pixelating; pre-downscaling 768² adds little because pixelate box-downscales internally. | S |
 | 33 | **Vector/SVG generation tool** | *Future investigation.* A separate tool, not a diffusion model: agent-written SVG/TikZ/Mermaid/Draw.io or StarVector/OmniSVG, producing editable, text-accurate layouts. Scope the preview/export workflow and decide whether it belongs in this plugin or a companion skill/tool. | M–L |
 | 34 | **Posterize post-process** (`comfy_posterize`) | *Done.* Full-resolution levels (2–16) or palette (2–256), optional dither/edge overlay; no downscale. Local PIL, no model/server. Tested: photoreal → print/poster, manga → cleaned plates, watercolor → flat bands. `kind: "posterize"`, `comfy_list` labels `POSTERIZE 4l`, `replay_from` refuses it. | S |
+| 35 | **Text generation + in-image lettering** | *Future investigation.* Decide the best approach before building: deterministic local typesetting (`comfy_text` PIL/SVG with layer/anchor/font/wrap/effects/bubble presets; exact spelling, no model) versus diffusion-rendered integrated text (test current models first; Qwen-Image 2512 only if stylized scene text justifies the 20B cost). Details and features to design below. | M |
 
 No quick wins remain in the current list.
+
+### Text generation and in-image lettering (future investigation, #35)
+
+Not implemented yet; investigate and choose an approach first. Two distinct
+problems:
+
+1. **Exact typography overlaid on a render** (titles, posters, captions, labels,
+   CTAs, comic speech bubbles). Diffusion models misspell and warp glyphs;
+   deterministic local typesetting is the likely default.
+   - Candidate tool: `comfy_text` (PIL, or SVG renderer later), sequential
+     `layers` with `box` or anchors/margins/safe area, font discovery via
+     fontconfig with aliases (sans/serif/mono/comic/display), size/weight,
+     wrap + auto-shrink/max lines, alignment/line-height/letter spacing,
+     colour/stroke/shadow/pill-or-rounded background, opacity/rotation, and
+     optional speech-bubble shapes.
+   - Copywriting is done by the OpenCode agent; the existing prompt-upsampler
+     is not a general copy model. No new model is needed for exact text.
+   - Record source + layer JSON in metadata (`kind: "text"`, `comfy_list` label,
+     `comfy_text({from})` re-typeset, `replay_from` refuses); returns PNG file
+     content (#11). Ordering: generate/crop/upscale to final size, then typeset;
+     pixel art needs a pixel font or typeset-after-pixelate decision.
+   - Manga flow: blank bubbles with `comfy_edit` (mask + prompt) then exact
+     bubble lettering; optional OCR auto-detection later.
+2. **Text rendered inside the image by diffusion** (neon signs, painted signs,
+   embossed covers). Benchmark short words on current models first (`z-image-turbo`
+   is the best current candidate; SDXL is weak; FLUX is unreliable for exact
+   words). Only if stylized integrated text is a priority, evaluate
+   **Qwen-Image 2512** (Apache-2.0, ~20B + encoder ≈36 GB, heavy offload) over
+   non-commercial Qwen-Image 2.1 or SD-era AnyText/TextDiffuser/GlyphControl.
+   Keep spelling checks and do not promise editable vector logos (#33).
+
+Phases to decide: (1) local `comfy_text` core, (2) templates/speech bubbles,
+(3) optional diffusion-text benchmark/model.
 
 ### Per-project output directory (implemented)
 

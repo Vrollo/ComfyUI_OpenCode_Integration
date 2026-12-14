@@ -302,7 +302,13 @@ licences, or which models to add next. Top planned items: FLUX/Z-Image LoRA
 loading, an SDXL IP-Adapter/PhotoMaker identity path, ControlNet on edits/masks,
 tiled 4K upscale, and a face/detail pass (small-subject faces lose their eyes at
 the 2048 cap; needs the inpaint checkpoint). A separate vector/SVG generation
-tool is under investigation for editable, text-accurate layouts. Implemented:
+tool is under investigation for editable, text-accurate layouts. Text generation
+and in-image lettering is also a future investigation (#35): compare a
+deterministic local `comfy_text` typesetting overlay (layers, anchors/safe
+areas, font discovery, wrap/shrink, stroke/shadow/background, speech bubbles,
+metadata) with diffusion-rendered integrated text (benchmark current models
+first; Qwen-Image only if stylized scene text justifies the cost). No new model
+is needed for exact typography. Implemented:
 project output directories, reference conditioning with multi-view sheets, style
 packs, ControlNet generate, sampler/CFG overrides, cancellation, prompt
 enhancement, the FLUX.2 Klein 4B
