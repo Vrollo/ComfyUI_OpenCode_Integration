@@ -4,8 +4,9 @@
  * Adds these tools:
  *   comfy_generate  - text-to-image on the local GPU
  *   comfy_upscale   - resample an existing render with a local upscale model
+ *   comfy_crop      - local crop/scale helper for poster and flyer layouts
  *   comfy_list      - browse recent renders and their settings
- *   comfy_status    - server state, installed models, output location
+ *   comfy_status    - server state, queue, idle timer, installed models
  *   comfy_stop_server - free VRAM
  *
  * Configuration: environment variables or ~/.config/opencode/comfy.json
@@ -14,14 +15,17 @@
  *   COMFYUI_LOG, COMFYUI_START_TIMEOUT_MS, COMFYUI_GENERATION_TIMEOUT_MS
  */
 import { Plugin } from "@opencode/plugin"
+import { readFileSync } from "node:fs"
 import { basename, extname, resolve } from "node:path"
 import {
   ASPECTS,
   NEGATIVE_PRESETS,
   STYLES,
+  crop,
   describeConfig,
   edit,
   generate,
+  getQueueSummary,
   isRunning,
   listRenders,
   loadConfig,
@@ -31,7 +35,29 @@ import {
   stopServer,
   upscale,
 } from "./core.ts"
-import type { LoraSpec } from "./core.ts"
+import type { CropAnchor, LoraSpec } from "./core.ts"
+
+/** Image-producing tools return text plus PNG file content for TUI/desktop thumbnails. */
+function imageResult(text: string, paths: string[]) {
+  const content: Array<
+    | { type: "text"; text: string }
+    | { type: "file"; uri: string; mime: string; name: string }
+  > = [{ type: "text", text }]
+  for (const path of paths) {
+    try {
+      const bytes = readFileSync(path)
+      content.push({
+        type: "file",
+        uri: `data:image/png;base64,${bytes.toString("base64")}`,
+        mime: "image/png",
+        name: basename(path),
+      })
+    } catch {
+      // The text still reports the path if the file moved between render and reply.
+    }
+  }
+  return { content }
+}
 
 const IMAGE_SCHEMA = {
   type: "object",
@@ -293,7 +319,7 @@ export default Plugin.define({
             )
           }
           for (const warning of first.warnings ?? []) lines.push(`Warning: ${warning}`)
-          return { content: lines.join("\n") }
+          return imageResult(lines.join("\n"), results.map((result) => result.path))
         },
       })
 
@@ -513,21 +539,22 @@ export default Plugin.define({
             }
           }
           for (const warning of first.warnings ?? []) lines.push(`Warning: ${warning}`)
-          return { content: lines.join("\n") }
+          return imageResult(lines.join("\n"), results.map((result) => result.path))
         },
       })
 
       editor.add({
         name: "comfy_status",
         description:
-          "Report the local ComfyUI setup: whether the server is running, where it lives, which image models, upscalers, LoRAs, ControlNets and prompt upsamplers are installed, configured style packs, and where images are saved.",
+          "Report the local ComfyUI setup: whether the server is running, the live queue depth, idle-shutdown timer, where it lives, which image models, upscalers, LoRAs, ControlNets and prompt upsamplers are installed, configured style packs, and where images are saved.",
         input: { type: "object", properties: {}, additionalProperties: false },
         options: { codemode: true },
         execute: async () => {
           const info = describeConfig(cfg, sessionDir)
           const running = await isRunning(cfg)
+          const queue = running ? await getQueueSummary(cfg) : null
           return {
-            content: JSON.stringify({ ...info, running }, null, 2),
+            content: JSON.stringify({ ...info, running, queue }, null, 2),
           }
         },
       })
@@ -581,7 +608,9 @@ export default Plugin.define({
                     ? `PIXELATE ${render.pixelate?.size ?? "?"}px/${render.pixelate?.colors ?? "?"}c`
                     : render.kind === "posterize"
                       ? `POSTERIZE ${(render.posterize?.colors ?? 0) > 0 ? `${render.posterize?.colors}c` : `${render.posterize?.levels ?? "?"}l`}`
-                      : steps
+                      : render.kind === "crop"
+                        ? `CROP ${render.crop?.outputWidth ?? render.width ?? "?"}x${render.crop?.outputHeight ?? render.height ?? "?"} from ${render.crop?.from ? basename(render.crop.from) : "?"}`
+                        : steps
             lines.push(
               `seed ${render.seed ?? "?"} | ${model} | ${size} | ${detail} | ${new Date(render.mtimeMs).toISOString()}`,
             )
@@ -790,7 +819,7 @@ export default Plugin.define({
                 : "none"
           lines.push(`Mask: ${maskNote} | From: ${result.from}`)
           lines.push(`Saved to: ${result.path}`)
-          return { content: lines.join("\n") }
+          return imageResult(lines.join("\n"), [result.path])
         },
       })
 
@@ -847,13 +876,14 @@ export default Plugin.define({
           )
 
           const seconds = (result.durationMs / 1000).toFixed(1)
-          return {
-            content: [
+          return imageResult(
+            [
               `Upscaled ${result.sourceWidth}x${result.sourceHeight} to ${result.width}x${result.height} (${result.factor}x) with ${result.upscaleModel} in ${seconds}s.`,
               `Source: ${result.from}`,
               `Saved to: ${result.path}`,
             ].join("\n"),
-          }
+            [result.path],
+          )
         },
       })
 
@@ -913,13 +943,14 @@ export default Plugin.define({
             path: input.path ? String(input.path) : undefined,
           })
           const seconds = (result.durationMs / 1000).toFixed(1)
-          return {
-            content: [
+          return imageResult(
+            [
               `Pixelated ${result.width}x${result.height} from a ${result.logicalWidth}x${result.logicalHeight} grid (${result.size}px long side, ${result.colors || "no"} colours, ${result.scale}x nearest) in ${seconds}s.`,
               `Source: ${result.from}`,
               `Saved to: ${result.path}`,
             ].join("\n"),
-          }
+            [result.path],
+          )
         },
       })
 
@@ -978,13 +1009,112 @@ export default Plugin.define({
           })
           const seconds = (result.durationMs / 1000).toFixed(1)
           const mode = result.colors > 0 ? `${result.colors} colours` : `${result.levels} levels/channel`
-          return {
-            content: [
+          return imageResult(
+            [
               `Posterized ${result.width}x${result.height} at ${mode}${result.dither ? ", dither" : ""}${result.preserveEdges ? ", edges" : ""} in ${seconds}s.`,
               `Source: ${result.from}`,
               `Saved to: ${result.path}`,
             ].join("\n"),
-          }
+            [result.path],
+          )
+        },
+      })
+
+      editor.add({
+        name: "comfy_crop",
+        description:
+          "Local crop/scale helper for poster, flyer and print layouts: crop to an exact box or an aspect ratio anchored top/bottom/left/right, then optionally scale to an output width/height. Runs locally in PIL with no model or server load. Pair with a typography/spelling checklist: place copy in a real design tool where exact type matters; diffusion models do not produce editable vector logos.",
+        input: {
+          type: "object",
+          properties: {
+            from: {
+              type: "string",
+              description:
+                "Source render: PNG path (or its .png.json), relative to the session directory, or \"last\".",
+            },
+            box: {
+              type: "object",
+              properties: {
+                x: { type: "integer", minimum: 0 },
+                y: { type: "integer", minimum: 0 },
+                width: { type: "integer", minimum: 1 },
+                height: { type: "integer", minimum: 1 },
+              },
+              required: ["x", "y", "width", "height"],
+              additionalProperties: false,
+              description: "Exact crop rectangle in source pixels; mutually exclusive with aspect.",
+            },
+            aspect: {
+              type: "string",
+              description:
+                "Crop ratio: an aspect preset (square, portrait, landscape, phone, wallpaper, wide, banner) or W:H such as 4:5 or 16:9.",
+            },
+            anchor: {
+              type: "string",
+              enum: [
+                "center",
+                "top",
+                "bottom",
+                "left",
+                "right",
+                "top-left",
+                "top-right",
+                "bottom-left",
+                "bottom-right",
+              ],
+              description: "Which part of the source survives an aspect crop. Default center.",
+            },
+            width: {
+              type: "integer",
+              minimum: 1,
+              maximum: 8192,
+              description:
+                "Optional output width. With no height, height preserves the crop aspect; with both, resize exactly.",
+            },
+            height: {
+              type: "integer",
+              minimum: 1,
+              maximum: 8192,
+              description: "Optional output height; same scaling rules as width.",
+            },
+            path: {
+              type: "string",
+              description:
+                "Output PNG. Defaults to <source>-crop-<width>x<height>.png next to the source.",
+            },
+          },
+          required: ["from"],
+          additionalProperties: false,
+        },
+        options: { codemode: true },
+        execute: async (raw) => {
+          const input = raw as Record<string, unknown>
+          const box = input.box && typeof input.box === "object" ? (input.box as Record<string, unknown>) : undefined
+          const result = await crop(cfg, sessionDir, {
+            from: String(input.from ?? ""),
+            box: box
+              ? {
+                  x: Number(box.x),
+                  y: Number(box.y),
+                  width: Number(box.width),
+                  height: Number(box.height),
+                }
+              : undefined,
+            aspect: input.aspect ? String(input.aspect) : undefined,
+            anchor: input.anchor ? (String(input.anchor) as CropAnchor) : undefined,
+            width: typeof input.width === "number" ? input.width : undefined,
+            height: typeof input.height === "number" ? input.height : undefined,
+            path: input.path ? String(input.path) : undefined,
+          })
+          const seconds = (result.durationMs / 1000).toFixed(1)
+          return imageResult(
+            [
+              `Cropped ${result.sourceWidth}x${result.sourceHeight} to ${result.crop.width}x${result.crop.height} at ${result.crop.x},${result.crop.y}; saved ${result.width}x${result.height} in ${seconds}s.`,
+              `Source: ${result.from}`,
+              `Saved to: ${result.path}`,
+            ].join("\n"),
+            [result.path],
+          )
         },
       })
 

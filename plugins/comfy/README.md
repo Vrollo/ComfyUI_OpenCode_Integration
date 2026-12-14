@@ -24,9 +24,13 @@ opencode service restart
 | `comfy_upscale` | Resample an existing render with a local ESRGAN model; keeps the composition. |
 | `comfy_pixelate` | Turn a render into true pixel art: logical grid + palette + nearest-neighbour. |
 | `comfy_posterize` | Full-resolution colour quantization: levels or palette, dither/edges; poster and print looks. |
+| `comfy_crop` | Local crop/scale helper: exact box or aspect/anchor crop, optional output width/height; poster and flyer framing. |
 | `comfy_list` | Recent renders, newest first, with prompt/seed/model/size. |
-| `comfy_status` | Server state, installed models and upscalers, config, output directory. |
+| `comfy_status` | Server state, live queue depth, idle-shutdown timer, installed models and upscalers, config, output directory. |
 | `comfy_stop_server` | Stop ComfyUI to free VRAM. Auto-restarts on the next render. |
+
+Image-producing tools return the text summary **and** PNG file content, so the
+TUI/desktop can render a thumbnail alongside the saved path.
 
 ## Verified setup
 
@@ -235,6 +239,16 @@ await tools.comfy_posterize({
   preserve_edges: true,
 })
 
+// Frame/crop for a poster or flyer and scale to output size (local PIL)
+await tools.comfy_crop({
+  from: "last",
+  aspect: "4:5",
+  anchor: "center",
+  width: 1080,
+  height: 1350,
+  path: "art/poster/framed.png",
+})
+
 // Slower, more traditional model with a negative prompt
 await tools.comfy_generate({
   prompt: "A lighthouse in a storm, cinematic",
@@ -303,6 +317,20 @@ await tools.comfy_stop_server()
 | `dither` | `false` | Floyd–Steinberg dithering in palette mode. |
 | `preserve_edges` | `false` | Overlay detected edges as black lines. |
 | `path` | `<source>-poster-<n>l.png` | Output next to the source. |
+
+`comfy_crop` options:
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `from` | required | PNG path (or sidecar), relative to the session dir, or `"last"`. |
+| `box` | — | `{x, y, width, height}` in source pixels; mutually exclusive with `aspect`. |
+| `aspect` | — | Crop ratio: an aspect preset (`square`, `portrait`, `landscape`, `phone`, `wallpaper`, `wide`, `banner`) or `W:H` such as `4:5`/`16:9`. |
+| `anchor` | `center` | Which part survives an aspect crop: center, top, bottom, left, right or combinations (`top-left`, etc.). |
+| `width` / `height` | crop size | Optional output scale. One side preserves the crop aspect; both resize exactly. |
+| `path` | `<source>-crop-<w>x<h>.png` | Output next to the source. |
+
+Local PIL only, no model/server. `kind: "crop"`; `comfy_list` labels it `CROP`,
+and `replay_from` refuses cropped files.
 
 `comfy_edit` options:
 
@@ -702,6 +730,49 @@ panel at 3 levels keeps the page and cleans the greys (lettering stays
 gibberish); a watercolor at 16 colours flattens into a poster-like wash. Edge
 overlay is optional and best on graphic subjects.
 
+### Posters, flyers and typography
+
+Typography is the part diffusion models still fumble; treat generated assets as
+artwork, not as editable type or logos. Checklist for poster/flyer requests:
+
+1. **Generate the art/background first** (often with `aspect: "portrait"` or
+   `"banner"`), leaving negative space/safe margins for the copy. Use
+   `enhance_prompt: true` for richer concepting, but read the rewritten prompt:
+   the local upsampler can invent pose, clothing, lighting and extra text.
+2. **Set real text in a design tool** (InDesign/Figma/SVG/HTML) for exact
+   spelling, kerning, hierarchy and print bleed. If you ask the model for text,
+   keep it to a short headline, render at high resolution, and spellcheck every
+   word manually; small or dense lettering often turns into pseudo-glyphs.
+3. **Frame and scale with `comfy_crop`** after choosing the art: crop to
+   `4:5`, `16:9`, A-series proportions, or an exact `box`, using `anchor` to
+   keep the subject, then set output `width`/`height` (one side preserves the
+   crop ratio). Use `comfy_upscale` for clean production resolution; never
+   upscale pixel art (`comfy_pixelate` instead).
+4. **Check the layout at final size**: 5–8% safe margins, headline/CTA
+   contrast, no clipped subject, phone-thumbnail legibility for social, and no
+   distorted aspect ratio. Re-render or edit the art if copy space is cramped.
+5. **Do not promise editable vector logos** or exact brand typography from a
+   diffusion model; use real vector/type tools (roadmap #33 covers a possible
+   SVG/layout workflow).
+
+Suggested recipe:
+
+```js
+// 1. Art draft with copy space
+await tools.comfy_generate({
+  prompt: "minimal poster background: mountain lake at dawn, large calm sky area for a headline, cinematic",
+  aspect: "portrait",
+  model: "flux2",
+})
+// 2. Frame + scale for the final placement (exact 4:5 at 1080×1350)
+await tools.comfy_crop({
+  from: "last", aspect: "4:5", anchor: "top", width: 1080, height: 1350,
+  path: "art/poster/background-4x5.png",
+})
+// 3. Add and spellcheck the headline in your design tool; upscale art if needed
+await tools.comfy_upscale({ from: "art/poster/background-4x5.png", scale: 2 })
+```
+
 ### Negative presets
 
 | `negative_preset` | What it merges | Use for |
@@ -1009,6 +1080,7 @@ Resolution order: **environment > `comfy.json` > auto-detection**.
     "home": "/srv/ComfyUI",
     "python": "/srv/ComfyUI/venv/bin/python",
     "url": "http://127.0.0.1:8188",
+    "idleTimeoutMinutes": 15,
     "keepComfyOutput": false
   }
   ```
@@ -1031,6 +1103,7 @@ environment (`opencode service set env NAME value`). They override the file:
 | `COMFYUI_LOG` | `/tmp/opencode-comfyui.log` | Auto-start log. |
 | `COMFYUI_START_TIMEOUT_MS` | `180000` | Server boot timeout. |
 | `COMFYUI_GENERATION_TIMEOUT_MS` | `900000` | Per-image timeout. |
+| `COMFYUI_IDLE_TIMEOUT_MINUTES` | `15` | Auto-stop ComfyUI after this many idle minutes; `0` disables. |
 | `COMFYUI_KEEP_OUTPUT` | unset (delete) | Keep ComfyUI's own `output/opencode_*` duplicate. |
 | `COMFYUI_OUTPUT_DIR` | `<project>/art/comfy` | Default output dir when the project has no config. |
 
@@ -1064,7 +1137,9 @@ always wins. The same project file can also hold `stylePacks` (see
 `comfy_status` reports the resolved `home`, `python`, `configSource`
 (`env`/`config`/`auto`), `configFile`, plus `outputDir`, `outputSource`
 (`project-local`/`project`/`env`/`default`), `outputConfigFile`,
-`outputDirExists` and any `outputError`.
+`outputDirExists` and any `outputError`. When the server is running it also
+reports `queue: {running, pending}` and an `idle` block (`timeoutMinutes`,
+`busy`, `queued`, `lastActivityAt`, `lastIdleStopAt`).
 
 ## Behaviour and notes
 
@@ -1077,9 +1152,23 @@ always wins. The same project file can also hold `stylePacks` (see
   Call `comfy_stop_server` from the chat to release its VRAM immediately; it
   only targets the ComfyUI process for the configured checkout/port. The
   `pkill -f "[C]omfyUI/main.py"` fallback still works.
-- **Progress is coarse** — the status line reports Checking / Queued /
-  Rendering / Waiting, not per-step counts. Rendering a 1024² image takes
-  ~15 s, so this is rarely a problem.
+- **Idle shutdown** — after the last ComfyUI activity, the plugin auto-stops the
+  server after `idleTimeoutMinutes` (default **15**, env
+  `COMFYUI_IDLE_TIMEOUT_MINUTES`, `0` disables). It skips while a local request
+  is active or the ComfyUI queue has running/pending jobs. The next render
+  starts it again. `comfy_status` shows countdown/activity state.
+- **Queue awareness and serialization** — progress lines include queue state
+  (`Rendering (queue: 1 running, 2 pending)`, `Queued: position 2 of 3 (1
+  running)`, etc.). Concurrent calls from different sessions are serialized
+  client-side per server URL instead of interleaving; the waiting call reports
+  `Waiting for another local ComfyUI request to finish`.
+- **Images are returned as file content** — image-producing tools include the
+  PNG as `Tool.FileContent` data URL(s) alongside the text summary, so the
+  TUI/desktop can show thumbnails instead of only paths. Batch calls include all
+  rendered files.
+- **Progress is coarse** — the status line reports queue position, Rendering or
+  Waiting, not per-step counts. Rendering a 1024² image takes ~15 s, so this is
+  rarely a problem.
 - **Upscaling uploads, then cleans up.** The source PNG is posted to ComfyUI's
   `input/` for the pass and deleted once the graph finishes, so `input/` does
   not fill with copies. Its output copy is removed like any other render.
@@ -1175,11 +1264,11 @@ not necessarily lower value — they are newer asks.
 | 4 | **Dynamic model discovery** | Read `UNETLoader` / `CheckpointLoaderSimple` options from `/object_info` instead of hard-coding specs; makes new checkpoints self-registering. | M |
 | 5 | **Sampler/scheduler/CFG/LoRA overrides** | *Done.* LoRA chains plus per-call `sampler`, `scheduler`, `cfg` and `shift` (Z-Image) on generate/edit; actual values recorded. FLUX uses Flux2Scheduler. | S–M |
 | 6 | **Second-pass upscale** | *Done.* `comfy_upscale` runs `UpscaleModelLoader` + `ImageUpscaleWithModel` on an existing render (RealESRGAN 2x/4x), preserving composition; measured 512² → 2048² in 2.8 s. A latent/tiled upscale pass for 4K–8K output remains open. | S |
-| 7 | **Idle shutdown** | `comfy_stop_server` covers manual stops; automatically releasing VRAM after N minutes idle is still missing. | S |
+| 7 | **Idle shutdown** | *Done.* Auto-stops ComfyUI after the last activity once `idleTimeoutMinutes` passes (default 15; env `COMFYUI_IDLE_TIMEOUT_MINUTES`, 0 disables). Skips while a local request is active or the ComfyUI queue is busy; `comfy_status.idle` reports state. | S |
 | 8 | **Per-step progress over WebSocket** | `/ws?clientId=…` gives `progress` events; nicer than polling, and lets long renders show a real bar. | M |
 | 9 | **Cancellation** | *Done.* `context.signal` is wired to `POST /interrupt`; stopping the session aborts the render with `Cancelled`. | S |
 | 10 | **PNG metadata + sidecar + seed reuse** | *Done.* `comfy_local` iTXt chunk plus a `<file>.png.json` sidecar; `seed_from` accepts a path or `"last"` and falls back to ComfyUI's workflow chunk, then the filename. Output caching remains open — a correct cache key needs sampler, scheduler and CFG too. | S |
-| 11 | **Return the image as file content** | TUI/desktop can render a thumbnail instead of only printing a path. | S |
+| 11 | **Return the image as file content** | *Done.* Image-producing tools return a text part plus `Tool.FileContent` PNG data URLs (`mime: image/png`, basename), so the TUI/desktop can render thumbnails; batch/reference/frame-set results include every image. | S |
 | 12 | **JSON config file** | *Done.* `~/.config/opencode/comfy.json` with env overrides, auto-detection, and validation surfaced in `comfy_status`. | S |
 | 13 | **Per-project output directory** | *Done.* `.opencode/comfy.json` (shared) or `.opencode/comfy.local.json` (machine-specific) sets `outputDir`; precedence local > shared > `COMFYUI_OUTPUT_DIR` > `art/comfy`, read per call. Affects generate/edit/list/"last"; status reports the source. | M |
 | 14 | **Recent-render list** (`comfy_list`) | *Done.* Newest-first list with prompt, seed, model, size and steps; uses the same metadata chain, so pre-feature renders show up without sidecars. | S |
@@ -1189,14 +1278,14 @@ not necessarily lower value — they are newer asks.
 | 18 | **Output hygiene** | *Done.* The plugin deletes ComfyUI's `output/opencode_*` duplicate after saving; `keepComfyOutput`/`COMFYUI_KEEP_OUTPUT` opts out. Upscale uploads were already cleaned. | S |
 | 19 | **Portability (Windows/macOS)** | `findServerPids` is Linux-only (`/proc`, `ps -eo`); venv path assumes `bin/python`; log defaults to `/tmp`. Add `Scripts/python.exe`, `tasklist`, `os.tmpdir()`, and document the alternative. Also what makes this repo installable by anyone else. | M |
 | 20 | **Graph regression tests** | *Done.* `test/graphs.test.ts` snapshots generate/edit/enhance/upscale graphs for every model (including references, LoRA chains, ControlNet, masks, batches), plus a golden FLUX2 render at seed 424242 served by a stub HTTP server and checked by IDAT SHA-256. Runs with plain Node; GitHub Actions workflow added. `UPDATE_SNAPSHOTS=1` refreshes snapshots intentionally. | M |
-| 21 | **Queue awareness** | Report ComfyUI queue depth/position in `comfy_status` and progress; serialize concurrent calls from two sessions instead of silently interleaving. | S–M |
+| 21 | **Queue awareness** | *Done.* `comfy_status` reports `queue: {running, pending}`; progress lines include queue depth and our pending position (`Queued: position 2 of 3 (1 running)`); concurrent local calls are serialized per server URL FIFO with a clear waiting status. | S–M |
 | 22 | **Replay from metadata** (`replay_from`) | *Done.* Re-renders with the recorded prompt, model, size, steps and seed, with explicit arguments overriding per field. Pixel-identical on the same setup; useful as a baseline before `comfy_edit` variations. | S |
 | 23 | **Tiled or latent upscale for 4K–8K** | `comfy_upscale` resamples the whole image in one pass, so 2048² → 4x (8192²) will not fit in 24 GB. Tile the ESRGAN pass (with overlap to hide seams) or add a latent upscale model for large prints. | M |
 | 24 | **Reference conditioning** (`comfy_reference`) | *Done (FLUX3/FLUX2).* Accepts 1–4 reference PNGs, VAE-encodes them and chains `ReferenceLatent` on positive and negative conditioning; references are recorded and inherited by `replay_from`. The SDXL IP-Adapter/PhotoMaker path remains open. | M–L |
 | 25 | **Style packs** (LoRA/checkpoint-aware styles) | *Done (SDXL).* Per-call `lora` chains plus project `.opencode/comfy.json` `stylePacks` binding a style id to a LoRA and strengths; `comfy_status` lists installed LoRAs and packs, metadata/list/replay record them. FLUX/Z-Image LoRA loading remains open. | M |
 | 26 | **Extended prompt-only styles** | *Done and tested.* Added `watercolor`, `ink`, `manga`, `manga-color`, `pixel`, `vintage` and `blueprint`; 2026-12-14 three-model comparison added per-style default models (see style table) and FLUX2 references for photoreal finals. FLUX2 gives best colour manga and pen hatching; manga needs a colour-free prompt for pure B/W; SDXL wins watercolor/vintage/graphic/illustration/blueprint; pixel uses lower-res source + `comfy_pixelate` (#32). Blueprint labels remain unreliable. | S |
 | 27 | **Pose/structure control** | *Done (SDXL generate).* `control_image` + `control_strength`/`control_model` wire `ControlNetLoader` + `ControlNetApplyAdvanced`; tested with scribble SDXL. ControlNet on `comfy_edit`/masks remains open. | M |
-| 28 | **Typography/layout assist** | Prompt enhancement plus a spelling/layout checklist and optional crop/scale helpers for posters and flyers. Docs-first; do not promise editable vector logos. | S |
+| 28 | **Typography/layout assist** | *Done (docs + crop helper).* Poster/flyer checklist covers prompt enhancement, safe margins, real-type placement, manual spellcheck and no editable vector logo promises; `comfy_crop` provides local PIL crop/scale (box or aspect+anchor, output width/height, metadata, replay-refused). | S |
 | 29 | **FLUX.2 Klein 4B as the optional fast-draft tier** | *Done.* `flux2` model: distilled 4B fp8, Apache-2.0, 4 steps / CFG 1, measured **3.5 s per 1024² warm**; supports references and edits. FLUX3 stays the final-quality model. | S |
 | 30 | **Face/detail pass** | A full-body frame at the 2048 long-side cap leaves the face around 80 px, and the sampler renders eyes at that scale unreliably: a 2026-12-13 beach test produced a clean face at 3/4 crop (`1797168083134`, 1408×2048) but visibly wrong eyes in the head-to-toe frame (`1797168868811`, 1152×2016, subject ~700 px tall). Same run also showed why a mask alone is not enough: a full-face mask at `strength` 0.55 destroyed the face (`1797158645016`), while 0.15–0.30 on a tight eye mask held it. Design: detect the face (or take a user mask), crop the region, upscale it so the face lands at several hundred px, repaint at low strength, composite back. Availability is gated on #1's inpaint checkpoint; region-local detections need a face/eye detector dependency. | M |
 | 31 | **Multi-shot consistency** | *Done.* `comfy_reference({ views: [...] })` emits one image per label with the same seed/references; paths get a `-<label>` suffix and metadata records `frameSet`/`frameLabel`, shown in `comfy_list`. FLUX2: three 512² views in 8 s. Concept consistency, not measured orthographic projection. | S–M |

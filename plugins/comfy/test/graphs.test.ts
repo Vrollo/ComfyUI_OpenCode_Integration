@@ -18,6 +18,7 @@ import {
   buildGraph,
   buildUpscaleGraph,
   generate,
+  getQueueSummary,
   pngSize,
   readRenderInfo,
 } from "../core.ts"
@@ -65,6 +66,7 @@ const cfg: ComfyConfig = {
   logFile: join(home, "comfy.log"),
   startTimeoutMs: 1000,
   generationTimeoutMs: 5000,
+  idleTimeoutMs: 0,
   keepOutput: true,
   source: "env",
 }
@@ -295,6 +297,109 @@ async function startStubComfy(golden: Buffer) {
       }),
   }
 }
+
+test("concurrent generate calls serialize and report queue progress", async () => {
+  const golden = readFileSync(GOLDEN_PNG)
+  const submitted: Array<{ id: string; at: number }> = []
+  const finishAt = new Map<string, number>()
+  let activeId: string | null = null
+  let firstHistoryReturned = false
+  let firstHistoryReturnedAt = 0
+  const server = createServer(async (req, res) => {
+    const url = new URL(req.url ?? "/", "http://127.0.0.1")
+    if (req.method === "GET" && url.pathname === "/system_stats") {
+      sendJson(res, { system: { os: "stub" } })
+      return
+    }
+    if (req.method === "GET" && url.pathname === "/queue") {
+      sendJson(res, {
+        queue_running: activeId ? [[0, activeId]] : [],
+        queue_pending: [],
+      })
+      return
+    }
+    if (req.method === "GET" && url.pathname.startsWith("/history/")) {
+      const id = decodeURIComponent(url.pathname.slice("/history/".length))
+      const done = finishAt.has(id) && Date.now() >= (finishAt.get(id) as number)
+      if (!done) {
+        sendJson(res, {})
+        return
+      }
+      if (id === "job-1" && !firstHistoryReturned) {
+        firstHistoryReturned = true
+        firstHistoryReturnedAt = Date.now()
+      }
+      if (activeId === id) activeId = null
+      sendJson(res, {
+        [id]: {
+          outputs: {
+            "13": { images: [{ filename: "golden.png", subfolder: "", type: "output" }] },
+          },
+        },
+      })
+      return
+    }
+    if (req.method === "GET" && url.pathname === "/view") {
+      res.writeHead(200, { "content-type": "image/png" })
+      res.end(golden)
+      return
+    }
+    if (req.method === "POST" && url.pathname === "/prompt") {
+      const chunks: Buffer[] = []
+      for await (const chunk of req) chunks.push(Buffer.from(chunk))
+      const id = `job-${submitted.length + 1}`
+      submitted.push({ id, at: Date.now() })
+      activeId = id
+      // First job stays alive through the first poll (~700 ms), long enough to
+      // observe its running state; second finishes on its first poll.
+      finishAt.set(id, Date.now() + (submitted.length === 1 ? 900 : 0))
+      sendJson(res, { prompt_id: id })
+      return
+    }
+    res.writeHead(404)
+    res.end("not found")
+  })
+
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+  const address = server.address()
+  const port = address && typeof address === "object" ? address.port : 0
+  const stubCfg: ComfyConfig = { ...cfg, baseUrl: `http://127.0.0.1:${port}` }
+  const sessionDir = mkdtempSync(join(tmpdir(), "comfy-queue-session-"))
+  try {
+    const progress: string[][] = [[], []]
+    const run = (index: number, seed: number) =>
+      generate(
+        stubCfg,
+        sessionDir,
+        {
+          prompt: GOLDEN_PROMPT,
+          model: "flux2",
+          width: 256,
+          height: 256,
+          steps: 4,
+          seed,
+          path: `out/${index}.png`,
+          autoStart: false,
+        },
+        (status) => {
+          progress[index].push(status)
+        },
+      )
+    const [first, second] = await Promise.all([run(0, 101), run(1, 102)])
+    assert.equal(first.length, 1)
+    assert.equal(second.length, 1)
+    assert.equal(submitted.length, 2)
+    assert.equal(submitted[1].at >= firstHistoryReturnedAt, true, "second job should wait for first")
+    assert.match(progress[0].join(" | "), /Rendering \(queue: 1 running, 0 pending\)/)
+    assert.match(progress[1].join(" | "), /Waiting for another local ComfyUI request to finish/)
+    assert.deepEqual(await getQueueSummary(stubCfg), { running: 0, pending: 0 })
+  } finally {
+    await new Promise<void>((resolve, reject) => {
+      server.close((err) => (err ? reject(err) : resolve()))
+    })
+    rmSync(sessionDir, { recursive: true, force: true })
+  }
+})
 
 test("golden render at fixed seed through a stub ComfyUI server", async () => {
   const golden = readFileSync(GOLDEN_PNG)

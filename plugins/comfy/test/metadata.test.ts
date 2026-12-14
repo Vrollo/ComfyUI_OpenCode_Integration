@@ -17,13 +17,17 @@ import {
   buildEnhanceGraph,
   buildGraph,
   clampMaskBox,
+  cropGeometry,
   describeStylePacks,
   findConventionalMask,
   fitSize,
   generate,
+  idleTimeoutMsFrom,
   listControlnets,
   listLoras,
+  loadConfig,
   pickControlnet,
+  queueProgressStatus,
   resolveLoras,
   resolveStylePack,
   styleWarnings,
@@ -1091,4 +1095,125 @@ test("FLUX2 manga warning fires only when the prompt names colours", () => {
   assert.deepEqual(styleWarnings("manga", "sdxl", false, prompt), [])
   assert.deepEqual(styleWarnings("manga", "flux3", false, prompt), [])
   assert.deepEqual(styleWarnings("manga-color", "flux2", false, prompt), [])
+})
+
+test("cropGeometry handles aspect anchors, boxes and output scaling", () => {
+  assert.deepEqual(cropGeometry(1024, 768, { aspect: "4:5" }), {
+    box: { x: 205, y: 0, width: 614, height: 768 },
+    outputWidth: 614,
+    outputHeight: 768,
+  })
+  assert.deepEqual(cropGeometry(1024, 768, { aspect: "1:1", anchor: "left" }).box, {
+    x: 0,
+    y: 0,
+    width: 768,
+    height: 768,
+  })
+  assert.deepEqual(cropGeometry(1024, 768, { aspect: "1:1", anchor: "right" }).box, {
+    x: 256,
+    y: 0,
+    width: 768,
+    height: 768,
+  })
+  assert.deepEqual(cropGeometry(600, 1000, { aspect: "1:1", anchor: "top" }).box, {
+    x: 0,
+    y: 0,
+    width: 600,
+    height: 600,
+  })
+  assert.deepEqual(cropGeometry(600, 1000, { aspect: "1:1", anchor: "bottom" }).box, {
+    x: 0,
+    y: 400,
+    width: 600,
+    height: 600,
+  })
+
+  const boxed = cropGeometry(1000, 500, {
+    box: { x: 10, y: 20, width: 100, height: 50 },
+    width: 200,
+  })
+  assert.deepEqual(boxed, {
+    box: { x: 10, y: 20, width: 100, height: 50 },
+    outputWidth: 200,
+    outputHeight: 100,
+  })
+
+  const scaled = cropGeometry(1000, 500, { aspect: "16:9", width: 1600 })
+  assert.deepEqual(scaled.box, { x: 56, y: 0, width: 889, height: 500 })
+  assert.deepEqual([scaled.outputWidth, scaled.outputHeight], [1600, 900])
+
+  assert.throws(() => cropGeometry(100, 100, { box: { x: 0, y: 0, width: 10, height: 10 }, aspect: "1:1" }), /either box or aspect/)
+  assert.throws(() => cropGeometry(100, 100, { box: { x: 90, y: 0, width: 20, height: 10 } }), /fit inside/)
+  assert.throws(() => cropGeometry(100, 100, { aspect: "nope" }), /Unknown aspect/)
+  assert.throws(() => cropGeometry(100, 100, { anchor: "middle" as any }), /Unknown anchor/)
+})
+
+test("crop renders expose metadata and are refused by replay_from", () => {
+  const dir = mkdtempSync(join(tmpdir(), "comfy-crop-"))
+  try {
+    const pngPath = join(dir, "8000-1.png")
+    writeFileSync(pngPath, minimalPng())
+    writeFileSync(
+      `${pngPath}.json`,
+      JSON.stringify({
+        version: 1,
+        kind: "crop",
+        seed: 1,
+        prompt: "test",
+        model: "flux2",
+        width: 800,
+        height: 800,
+        crop: {
+          from: "source.png",
+          box: { x: 10, y: 20, width: 400, height: 400 },
+          outputWidth: 800,
+          outputHeight: 800,
+          aspect: "1:1",
+        },
+      }),
+    )
+    const info = readRenderInfo(pngPath)
+    assert.equal(info?.kind, "crop")
+    assert.deepEqual(info?.crop?.box, { x: 10, y: 20, width: 400, height: 400 })
+    assert.throws(() => resolveReplaySource(dir, pngPath), /cropped\/scaled/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("idle timeout parsing and env override", () => {
+  assert.equal(idleTimeoutMsFrom(15), 900_000)
+  assert.equal(idleTimeoutMsFrom("2.5"), 150_000)
+  assert.equal(idleTimeoutMsFrom(0), 0)
+  assert.equal(idleTimeoutMsFrom(-1), 0)
+  assert.equal(idleTimeoutMsFrom("nope"), 0)
+
+  const saved = process.env.COMFYUI_IDLE_TIMEOUT_MINUTES
+  try {
+    process.env.COMFYUI_IDLE_TIMEOUT_MINUTES = "2"
+    assert.equal(loadConfig().idleTimeoutMs, 120_000)
+    process.env.COMFYUI_IDLE_TIMEOUT_MINUTES = "0"
+    assert.equal(loadConfig().idleTimeoutMs, 0)
+  } finally {
+    if (saved === undefined) delete process.env.COMFYUI_IDLE_TIMEOUT_MINUTES
+    else process.env.COMFYUI_IDLE_TIMEOUT_MINUTES = saved
+  }
+})
+
+test("queueProgressStatus reports running, queue position and other jobs", () => {
+  const queue = {
+    queue_running: [[1, "other"]],
+    queue_pending: [
+      [2, "p1"],
+      [3, "p2"],
+    ],
+  }
+  assert.equal(queueProgressStatus(queue, "other"), "Rendering (queue: 1 running, 2 pending)")
+  assert.equal(queueProgressStatus(queue, "p1"), "Queued: position 1 of 2 (1 running)")
+  assert.equal(queueProgressStatus(queue, "p2"), "Queued: position 2 of 2 (1 running)")
+  assert.equal(
+    queueProgressStatus(queue, "missing"),
+    "Waiting (ComfyUI queue: 1 running, 2 pending)",
+  )
+  assert.equal(queueProgressStatus({ queue_running: [], queue_pending: [] }, "x"), "Waiting for a free slot")
 })

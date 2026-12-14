@@ -40,6 +40,8 @@ export interface ComfyConfig {
   startTimeoutMs: number
   /** How long to wait for one generation. */
   generationTimeoutMs: number
+  /** Auto-stop ComfyUI after this many idle milliseconds; 0 disables it. */
+  idleTimeoutMs: number
   /** Keep ComfyUI's own duplicate of each render in its output/ folder. */
   keepOutput: boolean
   /** Where `home` came from. */
@@ -218,6 +220,52 @@ export interface PosterizeResult {
   durationMs: number
 }
 
+export interface CropBox {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+export type CropAnchor =
+  | "center"
+  | "top"
+  | "bottom"
+  | "left"
+  | "right"
+  | "top-left"
+  | "top-right"
+  | "bottom-left"
+  | "bottom-right"
+
+export interface CropInput {
+  /** Source render: PNG path (or its .png.json), relative to `sessionDir`, or "last". */
+  from: string
+  /** Exact crop rectangle in source pixels. Mutually exclusive with `aspect`. */
+  box?: CropBox
+  /** Crop ratio: an ASPECTS id or W:H (e.g. "4:5", "16:9"). */
+  aspect?: string
+  /** Which part of the source survives the aspect crop. Default "center". */
+  anchor?: CropAnchor
+  /** Optional output width; with no height, height follows the crop aspect. */
+  width?: number
+  /** Optional output height; with no width, width follows the crop aspect. */
+  height?: number
+  /** Output path; defaults to <source>-crop-<w>x<h>.png next to the source. */
+  path?: string
+}
+
+export interface CropResult {
+  path: string
+  from: string
+  sourceWidth: number
+  sourceHeight: number
+  crop: CropBox
+  width: number
+  height: number
+  durationMs: number
+}
+
 export interface EditInput {
   /** Source render: PNG path (or its .png.json), relative to `sessionDir`, or "last". */
   from: string
@@ -312,14 +360,23 @@ export interface RenderMetadata {
   shift?: number
   promptId: string
   durationMs: number
-  /** "generate" (default), "upscale", "edit", "pixelate" or "posterize". */
-  kind?: "generate" | "upscale" | "edit" | "pixelate" | "posterize"
+  /** "generate" (default), "upscale", "edit", "pixelate", "posterize" or "crop". */
+  kind?: "generate" | "upscale" | "edit" | "pixelate" | "posterize" | "crop"
   /** Present on upscaled files. */
   upscale?: { model: string; from: string; factor: number }
   /** Present on pixelated files. */
   pixelate?: { from: string; size: number; colors: number; scale: number; dither: boolean }
   /** Present on posterized files. */
   posterize?: { from: string; levels: number; colors: number; dither: boolean; preserveEdges: boolean }
+  /** Present on cropped/scaled files. */
+  crop?: {
+    from: string
+    box: { x: number; y: number; width: number; height: number }
+    outputWidth: number
+    outputHeight: number
+    aspect?: string
+    anchor?: string
+  }
   /** Present on edited files: what changed and how much. */
   edit?: {
     from: string
@@ -357,13 +414,15 @@ export interface RenderInfo {
   /** Reference images recorded with the render. */
   reference?: string[]
   /** Present on upscaled files; absent means a generated render. */
-  kind?: "generate" | "upscale" | "edit" | "pixelate" | "posterize"
+  kind?: "generate" | "upscale" | "edit" | "pixelate" | "posterize" | "crop"
   /** Present on upscaled files: what produced them. */
   upscale?: { model: string; from: string; factor: number }
   /** Present on pixelated files. */
   pixelate?: RenderMetadata["pixelate"]
   /** Present on posterized files. */
   posterize?: RenderMetadata["posterize"]
+  /** Present on cropped/scaled files. */
+  crop?: RenderMetadata["crop"]
   /** Present on edited files. */
   edit?: RenderMetadata["edit"]
   /** Which source supplied the fields: sidecar/PNG metadata, ComfyUI's graph, or the filename. */
@@ -375,6 +434,15 @@ export type Progress = (status: string) => Promise<void> | void
 const DEFAULTS = {
   baseUrl: "http://127.0.0.1:8188",
   logFile: join(tmpdir(), "opencode-comfyui.log"),
+}
+
+/** Default auto-stop delay after the last ComfyUI activity. */
+export const DEFAULT_IDLE_TIMEOUT_MINUTES = 15
+
+/** Convert a minutes value (env/config) into milliseconds; 0 or invalid disables. */
+export function idleTimeoutMsFrom(minutes: unknown): number {
+  const value = Number(minutes)
+  return Number.isFinite(value) && value > 0 ? Math.round(value * 60_000) : 0
 }
 
 /** Common checkout locations, used when neither the environment nor comfy.json says. */
@@ -396,6 +464,7 @@ interface UserConfig {
   log?: string
   startTimeoutMs?: number
   generationTimeoutMs?: number
+  idleTimeoutMinutes?: number
   keepComfyOutput?: boolean
 }
 
@@ -480,6 +549,9 @@ export function loadConfig(): ComfyConfig {
     startTimeoutMs: Number(env.COMFYUI_START_TIMEOUT_MS || config.startTimeoutMs || 180_000),
     generationTimeoutMs: Number(
       env.COMFYUI_GENERATION_TIMEOUT_MS || config.generationTimeoutMs || 900_000,
+    ),
+    idleTimeoutMs: idleTimeoutMsFrom(
+      env.COMFYUI_IDLE_TIMEOUT_MINUTES ?? config.idleTimeoutMinutes ?? DEFAULT_IDLE_TIMEOUT_MINUTES,
     ),
     keepOutput,
     source,
@@ -1515,6 +1587,179 @@ async function getJson(url: string, ms = 5000): Promise<any> {
   }
 }
 
+interface ComfyRuntime {
+  busy: boolean
+  waiters: Array<{ resolve: () => void }>
+  lastActivity: number
+  idleTimer?: ReturnType<typeof setTimeout>
+  lastIdleStopAt?: number
+}
+
+const comfyRuntimes = new Map<string, ComfyRuntime>()
+
+function runtimeFor(cfg: ComfyConfig): ComfyRuntime {
+  let runtime = comfyRuntimes.get(cfg.baseUrl)
+  if (!runtime) {
+    runtime = { busy: false, waiters: [], lastActivity: 0 }
+    comfyRuntimes.set(cfg.baseUrl, runtime)
+  }
+  return runtime
+}
+
+/** Reset the idle-shutdown timer after ComfyUI activity. */
+export function noteComfyActivity(cfg: ComfyConfig): void {
+  const runtime = runtimeFor(cfg)
+  runtime.lastActivity = Date.now()
+  if (runtime.idleTimer) {
+    clearTimeout(runtime.idleTimer)
+    runtime.idleTimer = undefined
+  }
+  const ms = cfg.idleTimeoutMs ?? 0
+  if (ms <= 0) return
+  runtime.idleTimer = setTimeout(() => {
+    void maybeIdleShutdown(cfg)
+  }, ms)
+  runtime.idleTimer.unref?.()
+}
+
+async function maybeIdleShutdown(cfg: ComfyConfig): Promise<void> {
+  const runtime = runtimeFor(cfg)
+  runtime.idleTimer = undefined
+  const ms = cfg.idleTimeoutMs ?? 0
+  if (ms <= 0) return
+  if (runtime.busy || runtime.waiters.length > 0) {
+    noteComfyActivity(cfg)
+    return
+  }
+  const elapsed = Date.now() - runtime.lastActivity
+  if (elapsed < ms) {
+    runtime.idleTimer = setTimeout(() => {
+      void maybeIdleShutdown(cfg)
+    }, ms - elapsed)
+    runtime.idleTimer.unref?.()
+    return
+  }
+  if (!(await isRunning(cfg))) return
+  try {
+    const queue = await getJson(`${cfg.baseUrl}/queue`, 2500)
+    const running = Array.isArray(queue?.queue_running) ? queue.queue_running.length : 0
+    const pending = Array.isArray(queue?.queue_pending) ? queue.queue_pending.length : 0
+    if (running + pending > 0) {
+      noteComfyActivity(cfg)
+      return
+    }
+  } catch {
+    // If the queue cannot be read, fall through to the stop attempt.
+  }
+  const result = await stopServer(cfg)
+  if (result.stopped) runtime.lastIdleStopAt = Date.now()
+}
+
+/** Serialize local requests against one ComfyUI server, FIFO across sessions. */
+async function acquireComfySlot(
+  cfg: ComfyConfig,
+  onProgress?: Progress,
+  signal?: AbortSignal,
+): Promise<() => void> {
+  const runtime = runtimeFor(cfg)
+  const release = () => {
+    runtime.busy = false
+    noteComfyActivity(cfg)
+    const next = runtime.waiters.shift()
+    if (next) {
+      runtime.busy = true
+      next.resolve()
+    }
+  }
+
+  if (!runtime.busy) {
+    runtime.busy = true
+    noteComfyActivity(cfg)
+    return release
+  }
+
+  await onProgress?.("Waiting for another local ComfyUI request to finish")
+  if (signal?.aborted) throw new Error("Cancelled.")
+  await new Promise<void>((resolve, reject) => {
+    let onAbort: () => void
+    const waiter = {
+      resolve: () => {
+        signal?.removeEventListener("abort", onAbort)
+        resolve()
+      },
+    }
+    onAbort = () => {
+      const index = runtime.waiters.indexOf(waiter)
+      if (index >= 0) runtime.waiters.splice(index, 1)
+      reject(new Error("Cancelled."))
+    }
+    signal?.addEventListener("abort", onAbort, { once: true })
+    runtime.waiters.push(waiter)
+  })
+  noteComfyActivity(cfg)
+
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    release()
+  }
+}
+
+export interface IdleState {
+  timeoutMinutes: number
+  busy: boolean
+  queued: number
+  lastActivityAt: number | null
+  lastIdleStopAt: number | null
+}
+
+export function describeIdleState(cfg: ComfyConfig): IdleState {
+  const runtime = runtimeFor(cfg)
+  return {
+    timeoutMinutes: (cfg.idleTimeoutMs ?? 0) / 60_000,
+    busy: runtime.busy,
+    queued: runtime.waiters.length,
+    lastActivityAt: runtime.lastActivity || null,
+    lastIdleStopAt: runtime.lastIdleStopAt ?? null,
+  }
+}
+
+export interface QueueSummary {
+  running: number
+  pending: number
+}
+
+/** Current ComfyUI queue depth, or null when the server is unreachable. */
+export async function getQueueSummary(cfg: ComfyConfig): Promise<QueueSummary | null> {
+  try {
+    const queue = await getJson(`${cfg.baseUrl}/queue`, 2500)
+    return {
+      running: Array.isArray(queue?.queue_running) ? queue.queue_running.length : 0,
+      pending: Array.isArray(queue?.queue_pending) ? queue.queue_pending.length : 0,
+    }
+  } catch {
+    return null
+  }
+}
+
+/** Human-readable progress line for our prompt's place in the ComfyUI queue. */
+export function queueProgressStatus(queue: any, promptId: string): string {
+  const running: any[] = Array.isArray(queue?.queue_running) ? queue.queue_running : []
+  const pending: any[] = Array.isArray(queue?.queue_pending) ? queue.queue_pending : []
+  if (running.some((job) => Array.isArray(job) && job[1] === promptId)) {
+    return `Rendering (queue: ${running.length} running, ${pending.length} pending)`
+  }
+  const pendingIndex = pending.findIndex((job) => Array.isArray(job) && job[1] === promptId)
+  if (pendingIndex >= 0) {
+    return `Queued: position ${pendingIndex + 1} of ${pending.length} (${running.length} running)`
+  }
+  if (running.length + pending.length > 0) {
+    return `Waiting (ComfyUI queue: ${running.length} running, ${pending.length} pending)`
+  }
+  return "Waiting for a free slot"
+}
+
 export async function isRunning(cfg: ComfyConfig, ms = 2500): Promise<boolean> {
   try {
     const stats = await getJson(`${cfg.baseUrl}/system_stats`, ms)
@@ -1939,6 +2184,7 @@ function pickMetadata(meta: Partial<RenderMetadata>): Partial<RenderInfo> {
     "upscale",
     "pixelate",
     "posterize",
+    "crop",
     "edit",
   ] as const) {
     if (meta[key] !== undefined) out[key] = meta[key] as never
@@ -2117,6 +2363,11 @@ export function resolveReplaySource(sessionDir: string, spec: string): RenderInf
       `${source} is a posterized post-process, not a generation. Replay its source render, or run comfy_posterize again.`,
     )
   }
+  if (info.kind === "crop") {
+    throw new Error(
+      `${source} is a cropped/scaled copy, not a generation. Replay its source render, or crop again with comfy_crop.`,
+    )
+  }
   if (!info.prompt?.trim()) {
     throw new Error(`No prompt recorded in ${source}. Pass prompt explicitly.`)
   }
@@ -2163,61 +2414,64 @@ async function submitAndWait(
   signal?: AbortSignal,
 ): Promise<{ promptId: string; entry: any }> {
   if (signal?.aborted) throw new Error("Cancelled.")
-  const clientId = `opencode-${Date.now()}-${Math.floor(Math.random() * 1e6)}`
-  const submit = await fetch(`${cfg.baseUrl}/prompt`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ prompt: graph, client_id: clientId }),
-    signal,
-  })
-  const submitted = await submit.json().catch(() => ({}))
-  if (!submit.ok || !submitted?.prompt_id) {
-    const detail = submitted?.error?.message || submitted?.node_errors || submitted
-    throw new Error(`ComfyUI rejected the workflow: ${JSON.stringify(detail).slice(0, 800)}`)
-  }
-  const promptId: string = submitted.prompt_id
+  const release = await acquireComfySlot(cfg, onProgress, signal)
+  let promptId = ""
+  try {
+    const clientId = `opencode-${Date.now()}-${Math.floor(Math.random() * 1e6)}`
+    const submit = await fetch(`${cfg.baseUrl}/prompt`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ prompt: graph, client_id: clientId }),
+      signal,
+    })
+    const submitted = await submit.json().catch(() => ({}))
+    if (!submit.ok || !submitted?.prompt_id) {
+      const detail = submitted?.error?.message || submitted?.node_errors || submitted
+      throw new Error(`ComfyUI rejected the workflow: ${JSON.stringify(detail).slice(0, 800)}`)
+    }
+    promptId = submitted.prompt_id
 
-  const deadline = started + cfg.generationTimeoutMs
-  let entry: any
-  let lastStatus = ""
-  let failures = 0
-  while (Date.now() < deadline) {
-    if (signal?.aborted) throw new Error("Cancelled.")
-    await sleep(700)
-    try {
-      const history = await getJson(`${cfg.baseUrl}/history/${promptId}`, 5000)
-      entry = history?.[promptId]
-      if (entry) break
-      const queue = await getJson(`${cfg.baseUrl}/queue`, 5000)
-      failures = 0
-      const running = [...(queue?.queue_running ?? []), ...(queue?.queue_pending ?? [])].some(
-        (job: any[]) => job?.[1] === promptId,
-      )
-      const status = running ? "Rendering" : "Waiting for a free slot"
-      if (status !== lastStatus) {
-        lastStatus = status
-        await onProgress?.(status)
-      }
-    } catch {
-      // A few missed polls are normal while the server swaps models; a long
-      // run of them means it died, and waiting for the 15-minute deadline
-      // would just look like a hang.
-      if (++failures >= 5) {
-        throw new Error(
-          `ComfyUI stopped responding during the render (it may have crashed). Check ${cfg.logFile}, then retry.`,
-        )
+    const deadline = started + cfg.generationTimeoutMs
+    let entry: any
+    let lastStatus = ""
+    let failures = 0
+    while (Date.now() < deadline) {
+      if (signal?.aborted) throw new Error("Cancelled.")
+      await sleep(700)
+      try {
+        const history = await getJson(`${cfg.baseUrl}/history/${promptId}`, 5000)
+        entry = history?.[promptId]
+        if (entry) break
+        const queue = await getJson(`${cfg.baseUrl}/queue`, 5000)
+        failures = 0
+        const status = queueProgressStatus(queue, promptId)
+        if (status !== lastStatus) {
+          lastStatus = status
+          await onProgress?.(status)
+        }
+      } catch {
+        // A few missed polls are normal while the server swaps models; a long
+        // run of them means it died, and waiting for the 15-minute deadline
+        // would just look like a hang.
+        if (++failures >= 5) {
+          throw new Error(
+            `ComfyUI stopped responding during the render (it may have crashed). Check ${cfg.logFile}, then retry.`,
+          )
+        }
       }
     }
-  }
 
-  if (!entry) {
-    throw new Error(
-      `Timed out after ${Math.round((Date.now() - started) / 1000)}s waiting for ComfyUI.`,
-    )
+    if (!entry) {
+      throw new Error(
+        `Timed out after ${Math.round((Date.now() - started) / 1000)}s waiting for ComfyUI.`,
+      )
+    }
+    const failure = executionError(entry)
+    if (failure) throw new Error(`ComfyUI failed: ${failure}`)
+    return { promptId, entry }
+  } finally {
+    release()
   }
-  const failure = executionError(entry)
-  if (failure) throw new Error(`ComfyUI failed: ${failure}`)
-  return { promptId, entry }
 }
 
 async function downloadImage(cfg: ComfyConfig, image: SavedImage): Promise<Buffer> {
@@ -3023,6 +3277,237 @@ export async function posterize(
   }
 }
 
+const CROP_ANCHORS = new Set<CropAnchor>([
+  "center",
+  "top",
+  "bottom",
+  "left",
+  "right",
+  "top-left",
+  "top-right",
+  "bottom-left",
+  "bottom-right",
+])
+
+function cropAspectRatio(aspect: string): number {
+  const preset = ASPECTS[aspect as AspectId]
+  if (preset) return preset.width / preset.height
+  const match = aspect.trim().match(/^(\d+(?:\.\d+)?)\s*[:x/]\s*(\d+(?:\.\d+)?)$/i)
+  if (!match) {
+    throw new Error(
+      `Unknown aspect "${aspect}". Use an aspect preset (${aspectIds().join(", ")}) or W:H such as 4:5 or 16:9.`,
+    )
+  }
+  const width = Number(match[1])
+  const height = Number(match[2])
+  if (!(width > 0 && height > 0)) throw new Error(`Invalid aspect "${aspect}".`)
+  return width / height
+}
+
+function cropBoxFromAnchor(
+  sourceWidth: number,
+  sourceHeight: number,
+  ratio: number,
+  anchor: CropAnchor,
+): CropBox {
+  let cropWidth: number
+  let cropHeight: number
+  if (sourceWidth / sourceHeight > ratio) {
+    cropHeight = sourceHeight
+    cropWidth = Math.max(1, Math.round(cropHeight * ratio))
+  } else {
+    cropWidth = sourceWidth
+    cropHeight = Math.max(1, Math.round(cropWidth / ratio))
+  }
+  const alignLeft = anchor.includes("left")
+  const alignRight = anchor.includes("right")
+  const alignTop = anchor.includes("top")
+  const alignBottom = anchor.includes("bottom")
+  return {
+    x: alignLeft ? 0 : alignRight ? sourceWidth - cropWidth : Math.round((sourceWidth - cropWidth) / 2),
+    y: alignTop ? 0 : alignBottom ? sourceHeight - cropHeight : Math.round((sourceHeight - cropHeight) / 2),
+    width: cropWidth,
+    height: cropHeight,
+  }
+}
+
+/**
+ * Resolve a crop/scaling request against a source size. Crop first (box or
+ * aspect/anchor), then compute output size (exact, or one side preserving the
+ * crop's aspect ratio).
+ */
+export function cropGeometry(
+  sourceWidth: number,
+  sourceHeight: number,
+  opts: Pick<CropInput, "box" | "aspect" | "anchor" | "width" | "height">,
+): { box: CropBox; outputWidth: number; outputHeight: number } {
+  if (!(sourceWidth > 0 && sourceHeight > 0)) {
+    throw new Error(`Invalid source size ${sourceWidth}x${sourceHeight}.`)
+  }
+  if (opts.box && opts.aspect) throw new Error("Pass either box or aspect, not both.")
+  if (opts.anchor !== undefined && !CROP_ANCHORS.has(opts.anchor)) {
+    throw new Error(`Unknown anchor "${opts.anchor}".`)
+  }
+
+  let box: CropBox
+  if (opts.box) {
+    const raw = opts.box
+    if (![raw.x, raw.y, raw.width, raw.height].every((value) => Number.isFinite(value))) {
+      throw new Error("box needs numeric x, y, width and height.")
+    }
+    const x = Math.round(raw.x)
+    const y = Math.round(raw.y)
+    const width = Math.round(raw.width)
+    const height = Math.round(raw.height)
+    if (width <= 0 || height <= 0) throw new Error("box width and height must be positive.")
+    if (x < 0 || y < 0 || x + width > sourceWidth || y + height > sourceHeight) {
+      throw new Error(`box must fit inside the ${sourceWidth}x${sourceHeight} source.`)
+    }
+    box = { x, y, width, height }
+  } else {
+    let ratio: number | undefined
+    if (opts.aspect) {
+      ratio = cropAspectRatio(opts.aspect)
+    } else if (opts.width !== undefined && opts.height !== undefined) {
+      ratio = opts.width / opts.height
+    }
+    const anchor = opts.anchor ?? "center"
+    box = cropBoxFromAnchor(sourceWidth, sourceHeight, ratio ?? sourceWidth / sourceHeight, anchor)
+  }
+
+  const checkSide = (label: string, value: number | undefined): number | undefined => {
+    if (value === undefined) return undefined
+    const rounded = Math.round(value)
+    if (!Number.isFinite(rounded) || rounded < 1 || rounded > 8192) {
+      throw new Error(`${label} must be between 1 and 8192 pixels.`)
+    }
+    return rounded
+  }
+  const requestedWidth = checkSide("width", opts.width)
+  const requestedHeight = checkSide("height", opts.height)
+  let outputWidth = box.width
+  let outputHeight = box.height
+  if (requestedWidth !== undefined && requestedHeight !== undefined) {
+    outputWidth = requestedWidth
+    outputHeight = requestedHeight
+  } else if (requestedWidth !== undefined) {
+    outputWidth = requestedWidth
+    outputHeight = Math.max(1, Math.round((requestedWidth * box.height) / box.width))
+  } else if (requestedHeight !== undefined) {
+    outputHeight = requestedHeight
+    outputWidth = Math.max(1, Math.round((requestedHeight * box.width) / box.height))
+  }
+  if (outputWidth > 8192 || outputHeight > 8192) {
+    throw new Error(`Output size ${outputWidth}x${outputHeight} exceeds 8192 pixels.`)
+  }
+  return { box, outputWidth, outputHeight }
+}
+
+const CROP_SCRIPT = `
+import sys
+from PIL import Image
+src, dst, x, y, w, h, ow, oh = sys.argv[1:]
+x, y, w, h, ow, oh = map(int, (x, y, w, h, ow, oh))
+im = Image.open(src)
+if im.mode not in ("RGB", "RGBA"):
+    im = im.convert("RGB")
+crop = im.crop((x, y, x + w, y + h))
+if (w, h) != (ow, oh):
+    crop = crop.resize((ow, oh), getattr(Image, "Resampling", Image).LANCZOS)
+crop.save(dst)
+`
+
+/** Crop to a box or aspect ratio, then optionally resize. Local PIL, no GPU. */
+export async function crop(
+  cfg: ComfyConfig,
+  sessionDir: string,
+  input: CropInput,
+): Promise<CropResult> {
+  const started = Date.now()
+  const sourcePath = resolveImageSource(sessionDir, input.from, "crop")
+  const sourceSize = pngSize(readFileSync(sourcePath))
+  if (!sourceSize) throw new Error(`Not a PNG: ${sourcePath}`)
+  const geometry = cropGeometry(sourceSize.width, sourceSize.height, input)
+
+  const stem = basename(sourcePath).replace(/\.png$/i, "")
+  const target = input.path
+    ? isAbsolute(input.path)
+      ? input.path
+      : resolve(sessionDir, input.path)
+    : join(dirname(sourcePath), `${stem}-crop-${geometry.outputWidth}x${geometry.outputHeight}.png`)
+  const finalPath = extname(target) ? target : `${target}.png`
+  if (resolve(finalPath) === resolve(sourcePath)) {
+    throw new Error("Crop output would overwrite the source; pass a different path.")
+  }
+  await mkdir(dirname(finalPath), { recursive: true })
+
+  try {
+    execFileSync(
+      cfg.python,
+      [
+        "-c",
+        CROP_SCRIPT,
+        sourcePath,
+        finalPath,
+        String(geometry.box.x),
+        String(geometry.box.y),
+        String(geometry.box.width),
+        String(geometry.box.height),
+        String(geometry.outputWidth),
+        String(geometry.outputHeight),
+      ],
+      { encoding: "utf8", timeout: 120_000 },
+    )
+  } catch (error) {
+    throw new Error(`Crop failed (${cfg.python} + PIL): ${(error as Error).message}`)
+  }
+
+  const outSize =
+    pngSize(readFileSync(finalPath)) ?? {
+      width: geometry.outputWidth,
+      height: geometry.outputHeight,
+    }
+  const sourceMeta = readRenderInfo(sourcePath)
+  const metadata: RenderMetadata = {
+    version: 1,
+    createdAt: Date.now(),
+    file: basename(finalPath),
+    prompt: sourceMeta?.prompt ?? "",
+    negativePrompt: sourceMeta?.negativePrompt ?? "",
+    model: sourceMeta?.model ?? "unknown",
+    modelLabel: sourceMeta?.model ?? "Cropped",
+    seed: sourceMeta?.seed ?? 0,
+    width: outSize.width,
+    height: outSize.height,
+    steps: 0,
+    sampler: "crop",
+    scheduler: "lanczos",
+    promptId: "crop",
+    durationMs: Date.now() - started,
+    kind: "crop",
+    crop: {
+      from: sourcePath,
+      box: geometry.box,
+      outputWidth: outSize.width,
+      outputHeight: outSize.height,
+      ...(input.aspect ? { aspect: input.aspect } : {}),
+      ...(input.anchor ? { anchor: input.anchor } : {}),
+    },
+  }
+  await writeRenderFiles(finalPath, readFileSync(finalPath), metadata)
+
+  return {
+    path: finalPath,
+    from: sourcePath,
+    sourceWidth: sourceSize.width,
+    sourceHeight: sourceSize.height,
+    crop: geometry.box,
+    width: outSize.width,
+    height: outSize.height,
+    durationMs: Date.now() - started,
+  }
+}
+
 /**
  * Resample an existing render with a local upscale model. Composition is
  * preserved because the prompt never runs again: this is not a re-generation.
@@ -3430,6 +3915,7 @@ export function describeConfig(cfg: ComfyConfig, sessionDir?: string) {
     loras: listLoras(cfg),
     controlnets: listControlnets(cfg),
     promptUpsamplers: listPromptUpsamplers(cfg),
+    idle: describeIdleState(cfg),
     stylePacks: describeStylePacks(sessionDir ?? process.cwd()),
     styles: Object.entries(STYLES).map(([id, style]) => ({
       id,

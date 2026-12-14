@@ -12,9 +12,8 @@ Free, offline, GPU-only, no uploads, no per-image cost.
 ```
 plugins/comfy/            the plugin (installed to ~/.config/opencode/plugins/comfy)
 ├── index.ts              tool definitions: comfy_generate, comfy_edit, comfy_reference,
-│                         comfy_upscale, comfy_pixelate, comfy_posterize,
-│                         comfy_list, comfy_status,
-│                         comfy_stop_server
+│                         comfy_upscale, comfy_pixelate, comfy_posterize, comfy_crop,
+│                         comfy_list, comfy_status, comfy_stop_server
 ├── core.ts               ComfyUI client, graphs, server lifecycle, config, render metadata
 ├── test/metadata.test.ts  metadata, presets, edit graphs, upscale tests (no GPU)
 ├── test/graphs.test.ts    graph snapshots + golden-render stub-server test (no GPU)
@@ -250,6 +249,7 @@ renders; `comfy_generate` restarts it when needed.
 | Black-and-white manga | `flux2` style `manga` with a colour-free prompt, or `sdxl` for clean line art |
 | Pixel art | `flux2` style `pixel` at 384–512, then `comfy_pixelate` |
 | Poster/print or flat comic bands | any render, then `comfy_posterize` |
+| Crop/scale for a poster or flyer | `comfy_crop` (local PIL; aspect/anchor or box, optional width/height) |
 | Highest quality, best prompt following, editing | `flux3` (~35 s per 1024², 30 steps) |
 | Same character or product across images | `comfy_reference` on `flux3`/`flux2` (1–4 references) |
 | Short text in the image | `z-image-turbo`, then check the spelling |

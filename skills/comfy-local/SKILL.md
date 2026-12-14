@@ -25,9 +25,10 @@ nothing after setup.
 | `comfy_upscale` | Resample an existing render (2x/4x ESRGAN); same image, more pixels. |
 | `comfy_pixelate` | True pixel art: logical grid + palette + nearest-neighbour; no model load. |
 | `comfy_posterize` | Full-resolution colour bands: levels/palette + optional dither/edges; no model load. |
+| `comfy_crop` | Local crop/scale for poster/flyer framing: box or aspect+anchor, optional output size. |
 | `comfy_list` | Recent renders with prompt, seed, model and size. |
-| `comfy_status` | Server state, installed models, resolved output dir. |
-| `comfy_stop_server` | Stop ComfyUI to free VRAM; the next render restarts it. |
+| `comfy_status` | Server state, queue depth, idle timer, installed models, resolved output dir. |
+| `comfy_stop_server` | Stop ComfyUI to free VRAM; the next render restarts it. Idle auto-stop defaults to 15 min. |
 
 Typical call:
 
@@ -133,6 +134,21 @@ no model load. Never `comfy_upscale` pixel art — it smooths the grid.
 resolution and flattens colour into bands: levels 2–16 per channel or a palette
 2–256, optional dither/edge overlay. Use it for print/poster/comic looks; use
 `comfy_pixelate` for a sprite grid. No model load.
+
+`comfy_crop({ from, box? | aspect?, anchor?, width?, height?, path? })` is the
+local crop/scale helper for posters and flyers: exact `box` or aspect ratio (`4:5`,
+`16:9`, or presets) with `anchor` (center/top/bottom/left/right/combinations),
+then optional output width/height (one side preserves crop ratio; both resize
+exactly). No model/server; `kind: "crop"` is refused by `replay_from`.
+
+Poster/flyer typography checklist: generate art/background first with copy
+space; add exact headlines/CTAs in a real design tool; if the model renders text
+keep it to a short headline and spellcheck at full size; keep 5–8% safe margins
+and check thumbnail legibility; use `comfy_crop` for placement and
+`comfy_upscale` for clean resolution. Never promise editable vector logos or
+exact brand typography from a diffusion model. Image tools also return PNG file
+content for thumbnails; `comfy_status` shows queue/idle state, and concurrent
+calls are serialized across sessions.
 
 ## Where images go
 
