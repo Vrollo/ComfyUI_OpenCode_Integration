@@ -106,7 +106,8 @@ Suggested routing:
 | The best-looking still, product/portrait/hero banner | `flux3` | Highest detail and prompt adherence; ~35 s per 1024² at 30 steps. |
 | Fast drafts and iteration | `flux2` | 3.5 s per 1024² at 4 steps, Apache-2.0; repeat the chosen prompt on FLUX3 for the final. |
 | Cartoon, anime, comic panel, sticker | `sdxl` + an anime fine-tune/LoRA | Base SDXL is a draft; tuned weights make the look dependable. |
-| Manga panel (colour) | `flux2` with `style: "anime"` plus manga wording in the prompt | Tested 2026-12-13: FLUX2 gave the cleanest colour manga page — white page border, ink outlines, cel shading, screentone. SDXL is close but reads as retro comic ink; FLUX3 plus a photo reference returns a posterised photo, and its `manga` preset is black-and-white only. |
+| Colour manga panel | `flux2` style `manga-color` (or `anime` + manga wording) | Tested 2026-12-13: FLUX2 gave the cleanest colour manga page — white border, ink outlines, cel shading. SDXL is close but retro; FLUX3 plus a reference returns a posterised photo. |
+| Black-and-white manga | `flux3` style `manga`, text-only prompt | No reference: FLUX3 draws a B/W panel; SDXL is the clean line-art fallback. |
 | Watercolor, gouache, printmaking | `sdxl` style `watercolor` (+ a LoRA) | Tested: SDXL keeps paper/wash edges; FLUX3 turns into a soft painterly photo. |
 | Ink drawing/wash | `sdxl` style `ink` (+ a LoRA) | Tested: SDXL gives ink wash and strong blacks; FLUX3 reads as graphite. |
 | Pixel art, retro game sprites | `sdxl` style `pixel` + LoRA, then `comfy_pixelate` | Tested: the LoRA gives the look; pixelate gives the square grid. |
@@ -531,6 +532,7 @@ A fixed enum for now; project-file overrides are a later addition.
 | `watercolor` | Translucent washes, paper texture, soft edges. |
 | `ink` | Ink drawing/wash: brush strokes, high contrast, paper. |
 | `manga` | Black-and-white manga: line art, screentone, hatching. |
+| `manga-color` | Full-colour manga page: cel shading, ink line art, flat fills, page border. |
 | `pixel` | Pixel-art sprite: limited palette, crisp pixels, no smoothing. |
 | `vintage` | Vintage/editorial film: grain, faded colour, soft contrast. |
 | `blueprint` | White line work on blue, orthographic, grid. |
@@ -553,13 +555,23 @@ Same subject ("a red fox sitting in a misty pine forest at dawn"), same seed,
 | --- | --- | --- | --- |
 | `watercolor` | Paper texture, wash edges, committed watercolour | Soft painterly photo; edges too clean | **SDXL** |
 | `ink` | Ink wash, brush strokes, strong blacks | Graphite/pencil detail, less ink | **SDXL** |
-| `manga` | Clean grayscale line art, no panel furniture | Actual panel: screentone + speech bubbles (text gibberish) | **FLUX3** for panels, SDXL for clean line art |
+| `manga` | Clean grayscale line art, no panel furniture | Actual black-and-white panel (screentone + speech bubbles; text gibberish) — **without a reference** | **FLUX3** for B/W, SDXL for line art |
+| `manga-color` | Colour ink-comic page; close but retro | Posterised photo once a reference is attached; keep to text-only prompts | **FLUX2** (`manga-color` or `anime` + manga wording) for colour pages |
 | `vintage` | Warm, faded film; closest to vintage stock | Dark, heavy vignette; moodier than vintage | **SDXL** for film; FLUX3 for dark mood |
 | `blueprint` | White line work on blue, grid, orthographic feel; stricter preset adds views/dimensions/title block | Ignored the style; blue-tinted photo | **SDXL** + `control_image` for geometry; objects/architecture only, never animals |
 
 FLUX3 style placement is a natural-language lead-in, which is not enough for
 strong media styles; route watercolour, ink, vintage and blueprint to SDXL.
-Manga is the exception — FLUX3 builds a panel, but its lettering is unusable.
+Manga results depend on both the model and whether a reference is attached
+(2026-12-13 retest):
+
+- **Black-and-white manga:** FLUX3 `style: "manga"` with a text-only prompt.
+- **Colour manga:** FLUX2 with `style: "manga-color"` (or `style: "anime"` plus
+  manga wording). With a reference attached, FLUX3 drifts to a posterised photo;
+  FLUX2 keeps the page layout and colour. SDXL is the nearest fallback but reads
+  as retro ink-comic.
+- The plugin now emits a warning when `style` is `manga`, `manga-color`, `anime`
+  or `illustration`, the model is `flux3`, and references are attached.
 
 ### Style packs (LoRA)
 
@@ -1097,11 +1109,11 @@ always wins. The same project file can also hold `stylePacks` (see
   the same beach prompt: FLUX 2 produced a page-framed colour manga panel, SDXL
   a retro ink-comic variant, while FLUX 3 — even with `style: "anime"` and
   photo-suppressing negatives — kept returning a posterised photograph once a
-  reference image was attached. The `manga` preset is itself black-and-white
-  (lead-in `A black-and-white manga panel of`, `colour` as a negative on SDXL),
-  so colour manga is `style: "anime"` plus explicit manga wording. Smooth
-  shading likewise comes from dropping "screentone dots" and asking for flat cel
-  fills — FLUX 2 at CFG 1 ignores negatives.
+  reference image was attached. `manga` is black-and-white by design; use
+  `manga-color` on FLUX2 for colour pages (or `anime` plus manga wording).
+  Smooth shading likewise comes from dropping "screentone dots" and asking for
+  flat cel fills — FLUX2 at CFG 1 ignores negatives. The plugin warns on
+  illustrated styles + FLUX3 + references.
 - **Small subjects lose facial detail.** With the 2048 long-side cap, a
   head-to-toe frame puts the face near 80 px — below what FLUX3 resolves at 30
   steps, so eyes and expression can come out wrong even when the rest of the
@@ -1109,8 +1121,9 @@ always wins. The same project file can also hold `stylePacks` (see
   the latent never had. Framing changes re-roll the face; changing resolution
   does too. See roadmap 30/31 for the detail pass and the paired-framing
   workflow.
-- **Fixed sampling recipes.** Sampler, scheduler, CFG and shift come from the
-  model spec; there is no per-call override or LoRA chain.
+- **Model-specific sampling quirks remain.** Per-call sampler/scheduler/CFG/
+  shift overrides and LoRA chains exist, but FLUX always uses Flux2Scheduler,
+  `shift` is Z-Image only, and FLUX2 negatives are a no-op at CFG 1.
 - **MiniMax `int8_convrot` weights are unverified here.** The 21 GB diffusion
   model plus 27 GB text encoder (48 GB total) will stream through 24 GB VRAM at
   a significant speed penalty, and the `convrot` int8 variant has been reported
@@ -1149,7 +1162,7 @@ not necessarily lower value — they are newer asks.
 | 23 | **Tiled or latent upscale for 4K–8K** | `comfy_upscale` resamples the whole image in one pass, so 2048² → 4x (8192²) will not fit in 24 GB. Tile the ESRGAN pass (with overlap to hide seams) or add a latent upscale model for large prints. | M |
 | 24 | **Reference conditioning** (`comfy_reference`) | *Done (FLUX3/FLUX2).* Accepts 1–4 reference PNGs, VAE-encodes them and chains `ReferenceLatent` on positive and negative conditioning; references are recorded and inherited by `replay_from`. The SDXL IP-Adapter/PhotoMaker path remains open. | M–L |
 | 25 | **Style packs** (LoRA/checkpoint-aware styles) | *Done (SDXL).* Per-call `lora` chains plus project `.opencode/comfy.json` `stylePacks` binding a style id to a LoRA and strengths; `comfy_status` lists installed LoRAs and packs, metadata/list/replay record them. FLUX/Z-Image LoRA loading remains open. | M |
-| 26 | **Extended prompt-only styles** | *Done and tested.* Added `watercolor`, `ink`, `manga`, `pixel`, `vintage` and `blueprint`. Matrix at 768²/seed 7001: SDXL wins watercolor/ink/vintage/blueprint, FLUX3 wins manga panels. `pixel` also has a true-grid post-process (#32); blueprint labels remain unreliable. | S |
+| 26 | **Extended prompt-only styles** | *Done and tested.* Added `watercolor`, `ink`, `manga`, `manga-color`, `pixel`, `vintage` and `blueprint`. 768² seed 7001 matrix: SDXL wins watercolor/ink/vintage/blueprint; FLUX3 `manga` is B/W only. 2026-12-13 retest with references: FLUX2 gives colour manga pages, FLUX3 posterises the photo — route colour manga to FLUX2. `pixel` has a post-process (#32); blueprint labels remain unreliable. | S |
 | 27 | **Pose/structure control** | *Done (SDXL generate).* `control_image` + `control_strength`/`control_model` wire `ControlNetLoader` + `ControlNetApplyAdvanced`; tested with scribble SDXL. ControlNet on `comfy_edit`/masks remains open. | M |
 | 28 | **Typography/layout assist** | Prompt enhancement plus a spelling/layout checklist and optional crop/scale helpers for posters and flyers. Docs-first; do not promise editable vector logos. | S |
 | 29 | **FLUX.2 Klein 4B as the optional fast-draft tier** | *Done.* `flux2` model: distilled 4B fp8, Apache-2.0, 4 steps / CFG 1, measured **3.5 s per 1024² warm**; supports references and edits. FLUX3 stays the final-quality model. | S |

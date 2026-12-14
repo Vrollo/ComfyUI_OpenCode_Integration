@@ -235,7 +235,9 @@ renders; `comfy_generate` restarts it when needed.
 | Illustration, cartoon/comic, concept art, 3D/isometric | `sdxl` |
 | Watercolor, ink, vintage, blueprint | `sdxl` style presets (LoRA optional) |
 | Technical drawings/layouts | `sdxl` `blueprint` + a ControlNet sketch; labels are decorative |
-| Manga panel | `flux3` style `manga`, or `sdxl` for clean line art |
+| Colour manga | `flux2` style `manga-color` (or `anime` + manga wording) |
+| Black-and-white manga | `flux3` style `manga`, text-only prompt |
+| Clean manga/comic line art | `sdxl` style `manga` |
 | Pixel art | `sdxl` style `pixel` + LoRA, then `comfy_pixelate` |
 | Poster/print or flat comic bands | any render, then `comfy_posterize` |
 | Highest quality, best prompt following, editing | `flux3` (~35 s per 1024², 30 steps) |

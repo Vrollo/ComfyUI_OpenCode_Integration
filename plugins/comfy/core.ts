@@ -111,6 +111,8 @@ export interface GenerateResult {
   durationMs: number
   /** True when the prompt was rewritten by the local upsampler. */
   enhanced?: boolean
+  /** Non-fatal warnings about the chosen model/style combination. */
+  warnings?: string[]
   /** File whose seed was reused, when `seedFrom` was used. */
   seedFrom?: string
   /** File whose settings were replayed, when `replayFrom` was used. */
@@ -282,6 +284,8 @@ export interface RenderMetadata {
   basePrompt?: string
   /** True when the prompt was rewritten by the local upsampler. */
   enhanced?: boolean
+  /** Non-fatal warnings about the chosen model/style combination. */
+  warnings?: string[]
   /** Aspect and style presets used for this render. */
   aspect?: string
   style?: string
@@ -993,6 +997,14 @@ export const STYLES: Record<string, StylePreset> = {
     keywords: "manga, screentone, ink line art, high contrast, hatching",
     negatives: "colour, photo, 3d render",
   },
+  "manga-color": {
+    label: "Colour manga",
+    description: "Full-colour manga page: cel shading, ink line art, flat fills, page border.",
+    leadIn: "A full-colour manga page of",
+    keywords:
+      "colour manga, full colour manga page, clean ink line art, cel shading, flat cel fills, vivid colours, dynamic composition, white page border, detailed background",
+    negatives: "black and white, monochrome, screentone dots, grayscale, photo, 3d render, realistic shading",
+  },
   pixel: {
     label: "Pixel art",
     description: "Pixel-art sprite look: limited palette, crisp pixels, no smoothing.",
@@ -1094,8 +1106,21 @@ export function applyStyle(
   }
 }
 
-/** Aspect preset + optional explicit width/height -> a model-safe size. */
-export function resolveSize(
+const ILLUSTRATED_STYLES = new Set(["manga", "manga-color", "anime", "illustration"])
+
+/**
+ * Warn about known bad combinations: FLUX3 treats an attached reference as a
+ * photo and posterises illustrated styles, while FLUX2 keeps the colour manga
+ * look.
+ */
+export function styleWarnings(style: string, model: string, hasReferences: boolean): string[] {
+  if (!hasReferences || model !== "flux3" || !ILLUSTRATED_STYLES.has(style)) return []
+  return [
+    `FLUX3 drifts to a posterised photo for illustrated styles when a reference image is attached. Use model "flux2" with style "manga-color" (or "anime") for colour manga, "manga" without a reference for black-and-white, or SDXL for clean line art.`,
+  ]
+}
+
+/** Aspect preset + optional explicit width/height -> a model-safe size. */export function resolveSize(
   request: { aspect?: string; width?: number; height?: number },
   multiple: number,
   maxSide: number,
@@ -3134,6 +3159,10 @@ export async function generate(
     controlSpec = { path, model: controlModel, strength }
   }
 
+  const warnings = input.style
+    ? styleWarnings(input.style, model, referencePaths.length > 0)
+    : []
+
   const started = Date.now()
   const aspectOnly = input.aspect && input.width === undefined && input.height === undefined
   const { width, height } = resolveSize(
@@ -3244,6 +3273,7 @@ export async function generate(
       modelLabel: spec.label,
       basePrompt: requested.prompt !== prompt ? requested.prompt : undefined,
       enhanced: enhanced || undefined,
+      warnings: warnings.length ? warnings : undefined,
       aspect: input.aspect,
       style,
       negativePreset,
@@ -3280,6 +3310,7 @@ export async function generate(
       steps,
       durationMs: Date.now() - started,
       ...(enhanced ? { enhanced: true } : {}),
+      ...(warnings.length ? { warnings } : {}),
       ...(seedFrom ? { seedFrom } : {}),
       ...(style ? { style } : {}),
       ...(negativePreset ? { negativePreset } : {}),

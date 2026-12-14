@@ -292,6 +292,7 @@ export default Plugin.define({
               "Note: the size differs from the recorded render, so this is a new generation, not the same image larger. Use comfy_upscale to keep the composition and gain resolution.",
             )
           }
+          for (const warning of first.warnings ?? []) lines.push(`Warning: ${warning}`)
           return { content: lines.join("\n") }
         },
       })
@@ -511,6 +512,7 @@ export default Plugin.define({
               )
             }
           }
+          for (const warning of first.warnings ?? []) lines.push(`Warning: ${warning}`)
           return { content: lines.join("\n") }
         },
       })

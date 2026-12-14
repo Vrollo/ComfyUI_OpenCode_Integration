@@ -47,8 +47,8 @@ requested; the model caps the long side at 2048 and scales both proportionally),
 repeats prompt/model/size/steps/seed, explicit fields override), `aspect`
 (`square`, `portrait`, `landscape`, `phone`, `wallpaper`, `wide` 3:1, `banner`
 1920×432), `style` (`photoreal`, `cinematic`, `illustration`, `anime`, `3d`,
-`product`, `graphic`, `watercolor`, `ink`, `manga`, `pixel`, `vintage`,
-`blueprint`), `negative_preset` (`clean-textures`, SDXL/FLUX3 only), `lora`
+`product`, `graphic`, `watercolor`, `ink`, `manga`, `manga-color`, `pixel`,
+`vintage`, `blueprint`), `negative_preset` (`clean-textures`, SDXL/FLUX3 only), `lora`
 (`[{name, strength, strength_clip}]`, SDXL only), `control_image` /
 `control_strength` / `control_model` (SDXL ControlNet guide),
 `sampler`/`scheduler`/`cfg`/`shift` overrides, `enhance_prompt` (local qwen3.5
@@ -70,8 +70,10 @@ the pack. LoRAs are SDXL-only for now; `comfy_status` lists installed files and
 packs, and `replay_from` inherits the chain.
 
 Measured style matrix (768², seed 7001): SDXL wins **watercolor, ink, vintage,
-blueprint**; FLUX3 wins **manga panels** (with gibberish lettering); pixel is
-LoRA + `comfy_pixelate`. Pixelating watercolor loses the paper/wash texture;
+blueprint**; **colour manga** is **FLUX2** with `style: "anime"` or
+`"manga-color"` (FLUX3 + reference drifts to a posterised photo); FLUX3
+`style: "manga"` is black-and-white only and best without a reference; SDXL is
+clean line art. Pixel is LoRA + `comfy_pixelate`. Pixelating watercolor loses the paper/wash texture;
 pixelating manga makes speech text unreadable, so letter after pixelating.
 
 `enhance_prompt: true` rewrites the prompt with the installed qwen3.5_9b
@@ -159,8 +161,8 @@ resolution and flattens colour into bands: levels 2–16 per channel or a palett
 | --- | --- | --- |
 | `z-image-turbo` (default) | Photoreal product, food, macro, portraits, architecture, soft light, short readable text; ~15 s per 1024². | Heavy illustration/anime styling, negative prompts, strict multi-subject composition. |
 | `sdxl` | Illustration, cartoon/comic, concept art, 3D/isometric, negatives, LoRA/ControlNet ecosystem. | Photoreal detail, text, hands; the base checkpoint alone is dated. |
-| `flux2` | Fast drafts: 4 steps, ~3.5 s per 1024², Apache-2.0, references and edits; good prompt following for 4B. | Lower detail than FLUX3; negatives are a no-op at CFG 1; distilled, less steerable. |
-| `flux3` | Best overall: photoreal detail, materials, lighting, prompt following, local edits; clean wide banners. | ~35 s per 1024² at 30 steps; fine textures carry single-pixel grain even at 30 (20 adds a 4 px grid); no LoRA/ControlNet ecosystem yet. |
+| `flux2` | Fast drafts: 4 steps, ~3.5 s per 1024², Apache-2.0, references and edits; good prompt following for 4B. **Best colour manga/anime panels** with `style: "anime"`/`"manga-color"`. | Lower detail than FLUX3; negatives are a no-op at CFG 1; distilled, less steerable; use it for illustrated finals too. |
+| `flux3` | Best overall: photoreal detail, materials, lighting, prompt following, local edits; clean wide banners. | ~35 s per 1024² at 30 steps; fine textures carry single-pixel grain even at 30 (20 adds a 4 px grid); no LoRA/ControlNet ecosystem yet; do **not** use for illustrated styles with a reference image (posterises the photo). |
 
 Describe photographs as photographs (subject, material, light, lens). Describe
 stylised work with style keywords and a `negative_prompt` on SDXL. When the
@@ -181,7 +183,8 @@ Limits to state plainly:
   territory; bare SDXL is a draft. LoRA chains/style packs work on SDXL; only
   the pixel test LoRA is installed, so other media styles need their own LoRA.
   FLUX/Z-Image LoRA loading is not wired. For true pixel grids use
-  `comfy_pixelate` after the render. Manga panels are the FLUX3 exception;
+  `comfy_pixelate` after the render. Colour manga is FLUX2 (`anime` or
+  `manga-color`); FLUX3 `manga` is black-and-white without a reference;
   watercolor/ink/vintage/blueprint route to SDXL.
 - Blueprints, maps and technical diagrams are SDXL + `blueprint` + a ControlNet
   guide now; labels remain pseudo-text, so a real drawing needs CAD/SVG.

@@ -25,6 +25,7 @@ import {
   pickControlnet,
   resolveLoras,
   resolveStylePack,
+  styleWarnings,
   injectPngText,
   listRenders,
   mergeReplayInput,
@@ -1049,4 +1050,19 @@ test("buildEnhanceGraph uses the local prompt upsampler", () => {
   const save = nodes.find(([, n]) => n.class_type === "SaveText")!
   assert.deepEqual(save[1].inputs.text, [gen[0], 0])
   rmSync(home, { recursive: true, force: true })
+})
+
+test("manga-color tokens and FLUX3 illustrated-style warning", () => {
+  const flux = applyStyle("manga-color", "flux2", "a fox", "")
+  assert.equal(flux.prompt, "A full-colour manga page of a fox")
+
+  const sdxl = applyStyle("manga-color", "sdxl", "a fox", "")
+  assert.match(sdxl.prompt, /^a fox, colour manga, full colour manga page/)
+  assert.match(sdxl.negativePrompt, /black and white, monochrome/)
+
+  assert.deepEqual(styleWarnings("manga", "flux3", false), [])
+  assert.match(styleWarnings("manga", "flux3", true)[0] ?? "", /flux2/)
+  assert.match(styleWarnings("manga-color", "flux3", true)[0] ?? "", /posterised/)
+  assert.deepEqual(styleWarnings("manga", "flux2", true), [])
+  assert.deepEqual(styleWarnings("watercolor", "flux3", true), [])
 })
