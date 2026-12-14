@@ -124,7 +124,8 @@ The same file can bind a LoRA to a style:
 { "stylePacks": { "pixel": { "lora": "pixel-art-xl.safetensors", "strength": 0.9 } } }
 ```
 
-SDXL only; LoRAs go in `models/loras`, and `comfy_status` lists what is installed.
+SDXL only; pass `model: "sdxl"` with SDXL style packs (the `pixel` default model
+is `flux2`). LoRAs go in `models/loras`, and `comfy_status` lists what is installed.
 
 ## Usage
 
@@ -231,14 +232,16 @@ renders; `comfy_generate` restarts it when needed.
 
 | You want | Use |
 | --- | --- |
-| Product, food, macro, portraits, interiors, soft light | `z-image-turbo` (default) |
-| Illustration, cartoon/comic, concept art, 3D/isometric | `sdxl` |
-| Watercolor, ink, vintage, blueprint | `sdxl` style presets (LoRA optional) |
+| Product, food, macro, portraits, interiors, soft light | `z-image-turbo` (unstyled default) |
+| Illustration, graphic, watercolor, vintage, blueprint | `sdxl` style presets (LoRA optional) |
+| Photoreal | `flux2` style `photoreal` draft → `flux3` reference pass for the final |
+| Cinematic | `flux2` style `cinematic` |
+| Anime, 3D render | `flux2` style `anime` / `3d` |
+| Ink drawing/wash | `flux2` style `ink` (pen hatching); `sdxl` for a wash look |
 | Technical drawings/layouts | `sdxl` `blueprint` + a ControlNet sketch; labels are decorative |
 | Colour manga | `flux2` style `manga-color` (or `anime` + manga wording) |
-| Black-and-white manga | `flux3` style `manga`, text-only prompt |
-| Clean manga/comic line art | `sdxl` style `manga` |
-| Pixel art | `sdxl` style `pixel` + LoRA, then `comfy_pixelate` |
+| Black-and-white manga | `flux2` style `manga` with a colour-free prompt, or `sdxl` for clean line art |
+| Pixel art | `flux2` style `pixel` at 384–512, then `comfy_pixelate` |
 | Poster/print or flat comic bands | any render, then `comfy_posterize` |
 | Highest quality, best prompt following, editing | `flux3` (~35 s per 1024², 30 steps) |
 | Same character or product across images | `comfy_reference` on `flux3`/`flux2` (1–4 references) |
@@ -247,6 +250,12 @@ renders; `comfy_generate` restarts it when needed.
 | A website hero banner (3:1–4.5:1) | `z-image-turbo` for photoreal, `sdxl` for illustration |
 | A larger version of a render you liked | `comfy_upscale` (keeps the composition) |
 | Negative prompts | `sdxl` |
+
+Style presets choose their own default model when `model` is omitted: `flux2`
+for photoreal, cinematic, anime, 3d, ink, manga, manga-color and pixel; `sdxl`
+for illustration, product, graphic, watercolor, vintage and blueprint. Pass
+`model` explicitly to override; unstyled prompts still default to
+`z-image-turbo`.
 
 Full strengths/weaknesses table: [Model profiles](plugins/comfy/README.md#model-profiles).
 

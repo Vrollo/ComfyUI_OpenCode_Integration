@@ -72,7 +72,7 @@ guarantees: a `/16` is worth spending before believing any of it.
 | --- | --- | --- | --- |
 | `z-image-turbo` | Photoreal product, food, macro, portraits, architecture; soft/overcast light; short readable text; clean 1024² renders in ~15 s. | Heavy stylisation (anime, comic) without a LoRA; strong negative-prompt control; fine-grained multi-subject composition; very large scenes. CFG 1 and 8 steps leave little room to steer. | Describe the photograph: subject, material, lighting, lens, mood. "50mm photo, overcast window light, shallow depth of field" beats "masterpiece, 8k". |
 | `sdxl` | Stylised illustration, cartoon/comic, concept art, 3D/isometric render, and anything with community LoRAs or ControlNet; negatives actually work; CFG 7 follows long prompts more literally. | Photoreal detail and skin at 1024²; text rendering; hands and small faces; the base checkpoint alone is dated against Z-Image. | Pile on style keywords and negatives ("illustration, thick ink outlines, flat colour, no gradients"); use `negative_prompt` for what to remove. |
-| `flux2` | Fast FLUX drafts: 4 steps, CFG 1, ~3.5 s per 1024², Apache-2.0, references and edits; good prompt following for its size. Best colour manga/anime panels of the three — `style: "anime"` with manga wording produces a page-framed, cel-shaded panel that FLUX3 and SDXL cannot match for style accuracy. | Lower detail than FLUX3; negatives have no effect at CFG 1; distilled model, so fewer steps/less steering; not a final-quality model. | Natural sentences. Use it to iterate, then repeat the chosen prompt on `flux3` for the final — except for illustrated styles, where FLUX2 stays the better choice. |
+| `flux2` | Fast FLUX drafts: 4 steps, CFG 1, ~3.5 s per 1024², Apache-2.0, references and edits; good prompt following for its size. Preferred photoreal/cinematic/anime/manga/pixel drafts; best colour manga/anime panels of the three — `style: "manga-color"` or `"anime"` produces a page-framed, cel-shaded panel that FLUX3 and SDXL cannot match for style accuracy. | Lower detail than FLUX3; negatives have no effect at CFG 1; distilled model, so fewer steps/less steering; not a final-quality model. | Natural sentences. Use it to iterate, then either repeat the prompt on `flux3` or pass the FLUX2 draft to `comfy_reference` on FLUX3 for a composition-preserving final — except for illustrated styles, where FLUX2 stays the better choice. |
 | `flux3` | Best overall: photoreal detail, materials, lighting, prompt adherence, and local edits (recolour one object, keep the rest). Handles wide banners cleanly. | Speed (~35 s per 1024²); needs 30 steps for fine texture; no LoRA/ControlNet ecosystem yet; heaviest model on disk. Do not use it for illustrated styles: a photo reference overrides manga/comic styling, and the `manga` preset hard-codes a black-and-white lead-in. | Describe the image in natural sentences, including what should stay ("the same car, now blue"). It is the least keyword-driven model. |
 
 FLUX 3 needs enough steps for fine texture, but steps only remove the coarse
@@ -105,16 +105,17 @@ Suggested routing:
 | Product shot, food, macro, portrait, real-estate interior | `z-image-turbo` | Best realism per second; soft light is its home turf. |
 | The best-looking still, product/portrait/hero banner | `flux3` | Highest detail and prompt adherence; ~35 s per 1024² at 30 steps. |
 | Fast drafts and iteration | `flux2` | 3.5 s per 1024² at 4 steps, Apache-2.0; repeat the chosen prompt on FLUX3 for the final. |
-| Cartoon, anime, comic panel, sticker | `sdxl` + an anime fine-tune/LoRA | Base SDXL is a draft; tuned weights make the look dependable. |
-| Colour manga panel | `flux2` style `manga-color` (or `anime` + manga wording) | Tested 2026-12-13: FLUX2 gave the cleanest colour manga page — white border, ink outlines, cel shading. SDXL is close but retro; FLUX3 plus a reference returns a posterised photo. |
-| Black-and-white manga | `flux3` style `manga`, text-only prompt | No reference: FLUX3 draws a B/W panel; SDXL is the clean line-art fallback. |
+| Photoreal draft → production final | `flux2` draft, then `comfy_reference` with that draft on `flux3` + `style: "photoreal"` | 2026-12-14 test: FLUX3 kept FLUX2's composition and lighting while adding realistic detail and a better face. |
+| Cartoon, anime, comic panel, sticker | `flux2` `style: "anime"` for prompt-only, or `sdxl` + an anime fine-tune/LoRA | FLUX2 had the best anime result in the 2026-12-14 style test; SDXL + tuned weights makes the look dependable for LoRA workflows. |
+| Colour manga panel | `flux2` style `manga-color` (or `anime` + manga wording) | Tested 2026-12-13/14: FLUX2 gave the cleanest colour manga page — white border, ink outlines, cel shading. SDXL is close but retro; FLUX3 plus a reference returns a posterised photo. |
+| Black-and-white manga | `flux2` style `manga` with a colour-free prompt, or `sdxl` for clean line art | 2026-12-14: FLUX2 has the best manga page layout, but prompt colour words leave hair/eye accents at CFG 1; remove them for pure B/W. SDXL is the guaranteed B/W line-art fallback. FLUX3 text-only gave B/W on the fox test, but kept colour accents with colour words here. |
 | Watercolor, gouache, printmaking | `sdxl` style `watercolor` (+ a LoRA) | Tested: SDXL keeps paper/wash edges; FLUX3 turns into a soft painterly photo. |
-| Ink drawing/wash | `sdxl` style `ink` (+ a LoRA) | Tested: SDXL gives ink wash and strong blacks; FLUX3 reads as graphite. |
-| Pixel art, retro game sprites | `sdxl` style `pixel` + LoRA, then `comfy_pixelate` | Tested: the LoRA gives the look; pixelate gives the square grid. |
+| Ink drawing/wash | `flux2` style `ink` (or `sdxl` for ink wash) | 2026-12-14 test: FLUX2 has nicer pen-style hatching; SDXL gives ink wash/strong blacks but can read slightly watercolour. |
+| Pixel art, retro game sprites | `flux2` style `pixel`, generate at 384–512, then `comfy_pixelate` | Tested 2026-12-14: FLUX2 looked most pixel-like; lower-res generation + pixelate (128 grid / 64c / 8x) is cleanest. |
 | Vintage film, editorial photography | `sdxl` style `vintage` | Tested: SDXL is warm/faded film; FLUX3 is darker and moodier. A LoRA can commit the stock. |
 | Blueprints, maps, diagrams, technical line art | `sdxl` style `blueprint` | Tested: SDXL produces blue/white line work; FLUX3 ignores the style. Labels remain unreliable (roadmap 27). |
 | Logo-like graphic (draft) | `sdxl` or `flux3` | A model makes a logo-*like* image, not an editable vector logo; check lettering and layout by hand. |
-| 3D render, isometric, low-poly, toy/vinyl look | `sdxl` | CFG 7 + style keywords handle "render" aesthetics better than the turbo model. |
+| 3D render, isometric, low-poly, toy/vinyl look | `flux2` or `sdxl` | Default style routing uses `flux2`; all three models were weak at `3d` in the 2026-12-14 test — refine keywords or use a LoRA/checkpoint. |
 | Poster/flyer with a short headline | `z-image-turbo` | Better text than SDXL, but check spelling on every render. |
 | Many quick variations of one idea | `z-image-turbo` | 15 s per 1024² image; SDXL costs ~2–3× the steps. |
 | Recolour or edit one object, keep the frame | `flux3` (best) or `sdxl` (faster) | `comfy_edit` with a mask; FLUX3 masks blend cleanly. |
@@ -249,11 +250,11 @@ await tools.comfy_stop_server()
 | --- | --- | --- |
 | `prompt` | required | What to draw. |
 | `negative_prompt` | `""` | SDXL only; ignored by Z-Image. |
-| `model` | `z-image-turbo` | `z-image-turbo`, `sdxl`, `flux3` or `flux2` (fast drafts). |
+| `model` | style default, else `z-image-turbo` | `z-image-turbo`, `sdxl`, `flux3` or `flux2` (fast drafts). Pass explicitly to override the style default. |
 | `width` / `height` | 1024 | 256–4096 requested; a model caps the long side at 2048 and scales both sides proportionally (4096×2048 → 2048×1024). |
 | `steps` | model default | 1–60. |
 | `aspect` | — | `square`, `portrait`, `landscape`, `phone`, `wallpaper`, `wide` (3:1), `banner` (1920×432). Fills missing width/height; one explicit side scales the other. |
-| `style` | — | `photoreal`, `cinematic`, `illustration`, `anime`, `3d`, `product`, `graphic`. Placed per model; skip it if the prompt already names the style. |
+| `style` | — | `photoreal`, `cinematic`, `illustration`, `anime`, `3d`, `product`, `graphic`, `watercolor`, `ink`, `manga`, `manga-color`, `pixel`, `vintage`, `blueprint`. Placed per model and selects the default model when `model` is omitted (see style table); skip it if the prompt already names the style. |
 | `negative_preset` | — | `clean-textures`: merges dithering/grid negatives (SDXL/FLUX3 only; FLUX2 runs at CFG 1). |
 | `lora` | — | LoRA chain: `[{name, strength, strength_clip}]`, SDXL only; applied after any style pack. |
 | `control_image` | — | ControlNet guide image (SDXL): line drawing/sketch/edges. Locks structure. |
@@ -520,58 +521,82 @@ Pony LoRAs do not match the SDXL base.
 
 A fixed enum for now; project-file overrides are a later addition.
 
-| `style` | Look |
-| --- | --- |
-| `photoreal` | Natural light, sharp focus, real materials. |
-| `cinematic` | Film still: contrast, atmosphere, lens character. |
-| `illustration` | Bold linework, flat colour, graphic shapes. |
-| `anime` | Cel shading, clean line art, vivid colour, detailed backgrounds. |
-| `3d` | CGI finish: soft studio light, clean geometry, subsurface scattering. |
-| `product` | Studio product shot: seamless background, controlled light. |
-| `graphic` | Flat vector/poster design: bold shapes, limited palette. |
-| `watercolor` | Translucent washes, paper texture, soft edges. |
-| `ink` | Ink drawing/wash: brush strokes, high contrast, paper. |
-| `manga` | Black-and-white manga: line art, screentone, hatching. |
-| `manga-color` | Full-colour manga page: cel shading, ink line art, flat fills, page border. |
-| `pixel` | Pixel-art sprite: limited palette, crisp pixels, no smoothing. |
-| `vintage` | Vintage/editorial film: grain, faded colour, soft contrast. |
-| `blueprint` | White line work on blue, orthographic, grid. |
+| `style` | Default model | Look |
+| --- | --- | --- |
+| `photoreal` | `flux2` | Natural light, sharp focus, real materials. |
+| `cinematic` | `flux2` | Film still: contrast, atmosphere, lens character. |
+| `illustration` | `sdxl` | Bold linework, flat colour, graphic shapes. |
+| `anime` | `flux2` | Cel shading, clean line art, vivid colour, detailed backgrounds. |
+| `3d` | `flux2` | CGI finish: soft studio light, clean geometry, subsurface scattering. |
+| `product` | `sdxl` | Studio product shot: seamless background, controlled light. |
+| `graphic` | `sdxl` | Flat vector/poster design: bold shapes, limited palette. |
+| `watercolor` | `sdxl` | Translucent washes, paper texture, soft edges. |
+| `ink` | `flux2` | Ink drawing/wash: brush strokes, high contrast, paper. |
+| `manga` | `flux2` | Black-and-white manga: line art, screentone, hatching. |
+| `manga-color` | `flux2` | Full-colour manga page: cel shading, ink line art, flat fills, page border. |
+| `pixel` | `flux2` | Pixel-art sprite: limited palette, crisp pixels, no smoothing. |
+| `vintage` | `sdxl` | Vintage/editorial film: grain, faded colour, soft contrast. |
+| `blueprint` | `sdxl` | White line work on blue, orthographic, grid. |
+
+When `comfy_generate` is called with a `style` and no `model`, it uses the
+style's default model; pass `model` explicitly to override it (for example
+`style: "photoreal", model: "flux3"` for a final pass). Without a style the
+default remains `z-image-turbo`. `comfy_edit` still inherits the source model,
+and `comfy_reference` still defaults to `flux3` unless `model: "flux2"` is
+passed.
 
 Placement follows the model, not the preset: Z-Image and FLUX 2/3 get a
 natural-language lead-in ("A cinematic film still of …"), SDXL gets a keyword
 suffix ("…, illustration, thick ink outlines") plus style negatives merged with
 the caller's own. The user prompt always keeps the subject. The applied id is
-recorded in the metadata (`style`), and `comfy_status` lists the presets.
+recorded in the metadata (`style`), and `comfy_status` lists the presets with
+their default models.
 
 If the prompt already names a style, skip the preset — stacking "anime,
 cel shading" onto "a photorealistic photo" gives mush.
 
 ### Measured style matrix
 
-Same subject ("a red fox sitting in a misty pine forest at dawn"), same seed,
-768²; SDXL 25 steps, FLUX3 30 steps.
+Two same-prompt/seed comparisons at 768²: the original fox matrix (seed 7001,
+SDXL + FLUX3) and the 2026-12-14 woman-at-a-mountain-lake comparison (seed 8100,
+SDXL + FLUX2 + FLUX3, all 13 non-blueprint presets; outputs in
+`art/comfy/style-woman/`).
 
-| Style | SDXL | FLUX3 | Use |
-| --- | --- | --- | --- |
-| `watercolor` | Paper texture, wash edges, committed watercolour | Soft painterly photo; edges too clean | **SDXL** |
-| `ink` | Ink wash, brush strokes, strong blacks | Graphite/pencil detail, less ink | **SDXL** |
-| `manga` | Clean grayscale line art, no panel furniture | Actual black-and-white panel (screentone + speech bubbles; text gibberish) — **without a reference** | **FLUX3** for B/W, SDXL for line art |
-| `manga-color` | Colour ink-comic page; close but retro | Posterised photo once a reference is attached; keep to text-only prompts | **FLUX2** (`manga-color` or `anime` + manga wording) for colour pages |
-| `vintage` | Warm, faded film; closest to vintage stock | Dark, heavy vignette; moodier than vintage | **SDXL** for film; FLUX3 for dark mood |
-| `blueprint` | White line work on blue, grid, orthographic feel; stricter preset adds views/dimensions/title block | Ignored the style; blue-tinted photo | **SDXL** + `control_image` for geometry; objects/architecture only, never animals |
+- **Photoreal:** FLUX2 is the preferred draft/default. FLUX3 has the best
+  photographic detail, but text-only FLUX3 made the face look slightly odd;
+  passing the FLUX2 draft as a reference to FLUX3 (`comfy_reference`,
+  `model: "flux3"`, `style: "photoreal"`) kept FLUX2's composition and added
+  production detail. Use FLUX2 → FLUX3 reference as the draft-to-final path.
+- **Cinematic:** FLUX2 produced the strongest composition; FLUX3 was a close
+  second. **Anime / manga-color:** FLUX2 gives the best pages. FLUX3 with a
+  reference drifts to a posterised photo (warning emitted); use FLUX2.
+- **Illustration / graphic / watercolor:** SDXL clearly matched the media;
+  FLUX2/FLUX3 drifted toward soft illustration or photo. **Vintage:** SDXL is
+  the warm faded-film pick; FLUX3 was close but produced wrong hands.
+- **Product:** SDXL was closest to a studio portrait (none of the models made a
+  true product shot for a person prompt). **3D:** FLUX2 was closest, but all
+  three remain weak; refine the style keywords or add a LoRA.
+- **Ink:** FLUX2 is the default for its nicer pen-style hatching; SDXL reads
+  slightly watercolour-like.
+- **Manga:** FLUX2 has the best page layout and screentone, but at CFG 1 it
+  keeps colour accents when the prompt names colours (e.g. red hair, green
+  eyes). A colour-free prompt gives complete B/W
+  (`manga-flux2-bw-no-color-words.png`). SDXL is the clean B/W line-art
+  fallback; on the earlier fox test FLUX3 text-only gave a B/W panel, but with
+  colour words in this prompt it kept hair/eye colour. The plugin warns when
+  FLUX2 `manga` is used with colour words in the prompt.
+- **Pixel:** FLUX2 looks the most like pixel art. `comfy_pixelate` is still
+  required for a true grid; generating the source at 384–512 then pixelating
+  (128 grid / 64 colours / 8x) gives cleaner pixels than 768². Pre-downscaling
+  a 768² render adds little because `comfy_pixelate` boxes down internally.
+  A 64 logical grid is chunkier and loses facial detail.
+- **Blueprint:** SDXL produces blue/white line work; FLUX3 ignored the style.
+  Use SDXL + `control_image`; objects/architecture only, never animals.
 
 FLUX3 style placement is a natural-language lead-in, which is not enough for
-strong media styles; route watercolour, ink, vintage and blueprint to SDXL.
-Manga results depend on both the model and whether a reference is attached
-(2026-12-13 retest):
-
-- **Black-and-white manga:** FLUX3 `style: "manga"` with a text-only prompt.
-- **Colour manga:** FLUX2 with `style: "manga-color"` (or `style: "anime"` plus
-  manga wording). With a reference attached, FLUX3 drifts to a posterised photo;
-  FLUX2 keeps the page layout and colour. SDXL is the nearest fallback but reads
-  as retro ink-comic.
-- The plugin now emits a warning when `style` is `manga`, `manga-color`, `anime`
-  or `illustration`, the model is `flux3`, and references are attached.
+strong media styles; route watercolour, vintage and blueprint to SDXL. Ink
+defaults to FLUX2. Illustrated styles still emit a warning when combined with
+FLUX3 and references.
 
 ### Style packs (LoRA)
 
@@ -590,8 +615,10 @@ A project can bind a LoRA to a style id in `.opencode/comfy.json`:
 ```
 
 Selecting `style: "pixel"` then applies the prompt tokens **and** the LoRA.
-`.opencode/comfy.local.json` overrides the shared file. The LoRA must exist in
-ComfyUI's `models/loras`; a missing file fails with the installed list.
+Pass `model: "sdxl"` with an SDXL LoRA/style pack, since the `pixel` default
+model is now `flux2`. `.opencode/comfy.local.json` overrides the shared file.
+The LoRA must exist in ComfyUI's `models/loras`; a missing file fails with the
+installed list.
 
 - **SDXL only for now.** FLUX/Z-Image LoRA support is still open.
 - **Per-call chains:** `lora: [{ name, strength, strength_clip }]` applies after
@@ -633,6 +660,11 @@ await tools.comfy_pixelate({
 - Do **not** run `comfy_upscale` on pixel art — it smooths the grid and invents
   detail; the tool now refuses pixelated sources with a pointer to
   `comfy_pixelate`.
+- For cleaner pixel art, generate the pixel-style source at **384–512** before
+  pixelating. In the 2026-12-14 FLUX2 test, 384² → 128 grid / 64c / 8x was
+  cleaner than 768²; pre-downscaling an existing 768² PNG to 384 first looked
+  close to pixelating 768² directly, because pixelate already box-downscales.
+  A 64 logical grid is chunkier and loses facial detail.
 
 Tested on the style matrix:
 
@@ -1151,7 +1183,7 @@ not necessarily lower value — they are newer asks.
 | 12 | **JSON config file** | *Done.* `~/.config/opencode/comfy.json` with env overrides, auto-detection, and validation surfaced in `comfy_status`. | S |
 | 13 | **Per-project output directory** | *Done.* `.opencode/comfy.json` (shared) or `.opencode/comfy.local.json` (machine-specific) sets `outputDir`; precedence local > shared > `COMFYUI_OUTPUT_DIR` > `art/comfy`, read per call. Affects generate/edit/list/"last"; status reports the source. | M |
 | 14 | **Recent-render list** (`comfy_list`) | *Done.* Newest-first list with prompt, seed, model, size and steps; uses the same metadata chain, so pre-feature renders show up without sidecars. | S |
-| 15 | **Model profiles + style presets** | *Done (fixed enum).* `style` offers photoreal, cinematic, illustration, anime, 3d, product and graphic; tokens are placed per model (Z-Image lead-in, SDXL suffix + negatives) and the id is recorded. Project-file overrides remain open. | S–M |
+| 15 | **Model profiles + style presets** | *Done (fixed enum + default model routing).* All 14 presets; each style selects a default model when `model` is omitted (`flux2` for photoreal/cinematic/anime/3d/ink/manga/manga-color/pixel; `sdxl` for illustration/product/graphic/watercolor/vintage/blueprint), and an explicit `model` still overrides. Tokens are placed per model and the id is recorded; project-file overrides remain open. | S–M |
 | 16 | **Aspect-ratio presets** | *Done.* `square`, `portrait`, `landscape`, `phone`, `wallpaper`, `wide` (3:1) and `banner` (1920×432); one explicit side scales the other. | S |
 | 17 | **Prompt enhancement** | *Done.* `enhance_prompt: true` runs the installed qwen3.5_9b upsampler locally via `TextGenerate` (the ComfyUI Prompt Enhance blueprint uses Gemini instead). Original kept as `basePrompt`. | S |
 | 18 | **Output hygiene** | *Done.* The plugin deletes ComfyUI's `output/opencode_*` duplicate after saving; `keepComfyOutput`/`COMFYUI_KEEP_OUTPUT` opts out. Upscale uploads were already cleaned. | S |
@@ -1162,13 +1194,13 @@ not necessarily lower value — they are newer asks.
 | 23 | **Tiled or latent upscale for 4K–8K** | `comfy_upscale` resamples the whole image in one pass, so 2048² → 4x (8192²) will not fit in 24 GB. Tile the ESRGAN pass (with overlap to hide seams) or add a latent upscale model for large prints. | M |
 | 24 | **Reference conditioning** (`comfy_reference`) | *Done (FLUX3/FLUX2).* Accepts 1–4 reference PNGs, VAE-encodes them and chains `ReferenceLatent` on positive and negative conditioning; references are recorded and inherited by `replay_from`. The SDXL IP-Adapter/PhotoMaker path remains open. | M–L |
 | 25 | **Style packs** (LoRA/checkpoint-aware styles) | *Done (SDXL).* Per-call `lora` chains plus project `.opencode/comfy.json` `stylePacks` binding a style id to a LoRA and strengths; `comfy_status` lists installed LoRAs and packs, metadata/list/replay record them. FLUX/Z-Image LoRA loading remains open. | M |
-| 26 | **Extended prompt-only styles** | *Done and tested.* Added `watercolor`, `ink`, `manga`, `manga-color`, `pixel`, `vintage` and `blueprint`. 768² seed 7001 matrix: SDXL wins watercolor/ink/vintage/blueprint; FLUX3 `manga` is B/W only. 2026-12-13 retest with references: FLUX2 gives colour manga pages, FLUX3 posterises the photo — route colour manga to FLUX2. `pixel` has a post-process (#32); blueprint labels remain unreliable. | S |
+| 26 | **Extended prompt-only styles** | *Done and tested.* Added `watercolor`, `ink`, `manga`, `manga-color`, `pixel`, `vintage` and `blueprint`; 2026-12-14 three-model comparison added per-style default models (see style table) and FLUX2 references for photoreal finals. FLUX2 gives best colour manga and pen hatching; manga needs a colour-free prompt for pure B/W; SDXL wins watercolor/vintage/graphic/illustration/blueprint; pixel uses lower-res source + `comfy_pixelate` (#32). Blueprint labels remain unreliable. | S |
 | 27 | **Pose/structure control** | *Done (SDXL generate).* `control_image` + `control_strength`/`control_model` wire `ControlNetLoader` + `ControlNetApplyAdvanced`; tested with scribble SDXL. ControlNet on `comfy_edit`/masks remains open. | M |
 | 28 | **Typography/layout assist** | Prompt enhancement plus a spelling/layout checklist and optional crop/scale helpers for posters and flyers. Docs-first; do not promise editable vector logos. | S |
 | 29 | **FLUX.2 Klein 4B as the optional fast-draft tier** | *Done.* `flux2` model: distilled 4B fp8, Apache-2.0, 4 steps / CFG 1, measured **3.5 s per 1024² warm**; supports references and edits. FLUX3 stays the final-quality model. | S |
 | 30 | **Face/detail pass** | A full-body frame at the 2048 long-side cap leaves the face around 80 px, and the sampler renders eyes at that scale unreliably: a 2026-12-13 beach test produced a clean face at 3/4 crop (`1797168083134`, 1408×2048) but visibly wrong eyes in the head-to-toe frame (`1797168868811`, 1152×2016, subject ~700 px tall). Same run also showed why a mask alone is not enough: a full-face mask at `strength` 0.55 destroyed the face (`1797158645016`), while 0.15–0.30 on a tight eye mask held it. Design: detect the face (or take a user mask), crop the region, upscale it so the face lands at several hundred px, repaint at low strength, composite back. Availability is gated on #1's inpaint checkpoint; region-local detections need a face/eye detector dependency. | M |
 | 31 | **Multi-shot consistency** | *Done.* `comfy_reference({ views: [...] })` emits one image per label with the same seed/references; paths get a `-<label>` suffix and metadata records `frameSet`/`frameLabel`, shown in `comfy_list`. FLUX2: three 512² views in 8 s. Concept consistency, not measured orthographic projection. | S–M |
-| 32 | **Pixel-art post-process** (`comfy_pixelate`) | *Done.* Box-downscale to a logical grid (16–512), optional palette (0–256; 256 max), nearest-neighbour upscale. Runs locally with PIL, no model/server. Guards `comfy_upscale` against smoothing pixel art. | S |
+| 32 | **Pixel-art post-process** (`comfy_pixelate`) | *Done.* Box-downscale to a logical grid (16–512), optional palette (0–256; 256 max), nearest-neighbour upscale. Runs locally with PIL, no model/server. Guards `comfy_upscale` against smoothing pixel art. 2026-12-14: for cleaner pixels generate pixel-style sources at 384–512 before pixelating; pre-downscaling 768² adds little because pixelate box-downscales internally. | S |
 | 33 | **Vector/SVG generation tool** | *Future investigation.* A separate tool, not a diffusion model: agent-written SVG/TikZ/Mermaid/Draw.io or StarVector/OmniSVG, producing editable, text-accurate layouts. Scope the preview/export workflow and decide whether it belongs in this plugin or a companion skill/tool. | M–L |
 | 34 | **Posterize post-process** (`comfy_posterize`) | *Done.* Full-resolution levels (2–16) or palette (2–256), optional dither/edge overlay; no downscale. Local PIL, no model/server. Tested: photoreal → print/poster, manga → cleaned plates, watercolor → flat bands. `kind: "posterize"`, `comfy_list` labels `POSTERIZE 4l`, `replay_from` refuses it. | S |
 
@@ -1186,11 +1218,12 @@ file.
 
 Implemented as item 15; the notes below document the decisions.
 
-- **Source: a fixed enum now.** `photoreal`, `cinematic`, `illustration`,
-  `anime`, `3d`, `product`, `graphic`, defined in `core.ts`. A project-level
-  override (`.opencode/comfy.json` extending or replacing entries) is still a
-  later addition; the lookup is structured so it can be added without changing
-  call sites.
+- **Source: a fixed enum now.** All 14 presets are defined in `core.ts`. Each
+  has a default model (`STYLE_DEFAULT_MODELS`) used when `model` is omitted;
+  explicit `model` always wins. A project-level override
+  (`.opencode/comfy.json` extending or replacing entries) is still a later
+  addition; the lookup is structured so it can be added without changing call
+  sites.
 - **Token placement is per model, not global.**
   - `z-image-turbo`: the preset becomes a natural-language lead-in
     ("A cinematic photograph of …"), because the model follows sentences better

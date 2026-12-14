@@ -40,7 +40,8 @@ await tools.comfy_generate({
 ```
 
 Options: `negative_prompt` (SDXL/FLUX; ignored by Z-Image), `model`
-(`z-image-turbo` default, `sdxl`, `flux3`, `flux2`), `width`/`height` (256–4096
+(`sdxl`, `flux3`, `flux2`, or `z-image-turbo`; defaults to the style's model
+when `style` is set, else `z-image-turbo`), `width`/`height` (256–4096
 requested; the model caps the long side at 2048 and scales both proportionally),
 `steps` (1–60), `seed`,
 `seed_from` (PNG path, its `.png.json`, or `"last"`), `replay_from` (same inputs;
@@ -54,9 +55,12 @@ repeats prompt/model/size/steps/seed, explicit fields override), `aspect`
 `sampler`/`scheduler`/`cfg`/`shift` overrides, `enhance_prompt` (local qwen3.5
 upsampler), `count` (1–4 variations), `path`, `auto_start`.
 
-Skip `style` when the prompt already names the style. Style placement is per
-model: Z-Image/FLUX get a natural-language lead-in, SDXL a keyword suffix plus
-style negatives merged with yours.
+Skip `style` when the prompt already names the style. When `model` is omitted,
+the style chooses its default: `flux2` for photoreal, cinematic, anime, 3d, ink,
+manga, manga-color and pixel; `sdxl` for illustration, product, graphic,
+watercolor, vintage and blueprint. Pass `model` explicitly to override. Style
+placement is per model: Z-Image/FLUX get a natural-language lead-in, SDXL a
+keyword suffix plus style negatives merged with yours.
 
 For dependable media/pixel looks, bind a LoRA to a style in
 `.opencode/comfy.json`:
@@ -65,16 +69,21 @@ For dependable media/pixel looks, bind a LoRA to a style in
 { "stylePacks": { "pixel": { "lora": "pixel-art-xl.safetensors", "strength": 0.9 } } }
 ```
 
-`style: "pixel"` then applies tokens + LoRA. Per-call `lora` chains apply after
-the pack. LoRAs are SDXL-only for now; `comfy_status` lists installed files and
+`style: "pixel"` then applies tokens + LoRA; pass `model: "sdxl"` because the
+`pixel` default model is now `flux2`. Per-call `lora` chains apply after the
+pack. LoRAs are SDXL-only for now; `comfy_status` lists installed files and
 packs, and `replay_from` inherits the chain.
 
-Measured style matrix (768², seed 7001): SDXL wins **watercolor, ink, vintage,
-blueprint**; **colour manga** is **FLUX2** with `style: "anime"` or
-`"manga-color"` (FLUX3 + reference drifts to a posterised photo); FLUX3
-`style: "manga"` is black-and-white only and best without a reference; SDXL is
-clean line art. Pixel is LoRA + `comfy_pixelate`. Pixelating watercolor loses the paper/wash texture;
-pixelating manga makes speech text unreadable, so letter after pixelating.
+Measured style routing (768², seed 7001 fox matrix + 2026-12-14 woman/lake
+three-model test): **FLUX2** is default for photoreal (draft → FLUX3 reference
+pass for final), cinematic, anime, 3d, ink (pen hatching), manga (best page
+layout; use a colour-free prompt for true B/W — colour words leave accents at
+CFG 1), manga-color and pixel. **SDXL** wins illustration, product, graphic,
+watercolor, vintage and blueprint. FLUX3 + reference drifts to a posterised
+photo for illustrated styles (warning emitted). Pixel art needs `comfy_pixelate`
+and cleaner results come from a 384–512 source than 768²; pixelating watercolor
+loses the paper/wash texture and pixelating manga makes speech text unreadable,
+so letter after pixelating.
 
 `enhance_prompt: true` rewrites the prompt with the installed qwen3.5_9b
 upsampler (`CLIPLoader type=flux3` → `TextGenerate`) before rendering. It is
@@ -115,8 +124,10 @@ same seed/references, `-<label>` filenames, `frameSet`/`frameLabel` metadata.
 `comfy_pixelate({ from, size, colors, scale, dither })` turns a pixel-style
 render into true pixel art: box-downscale to a logical long side (16–512),
 optional palette (0–256; 256 max; 0 = none), then nearest-neighbour upscale.
-64/96/128 logical sizes; 8/16/24/32/64/128/256 colours. Runs locally, no model
-load. Never `comfy_upscale` pixel art — it smooths the grid.
+64/96/128 logical sizes; 8/16/24/32/64/128/256 colours. Generate pixel-style
+sources at 384–512 for cleaner pixels than 768²; pre-downscaling an existing
+768² PNG adds little because pixelate box-downscales internally. Runs locally,
+no model load. Never `comfy_upscale` pixel art — it smooths the grid.
 
 `comfy_posterize({ from, levels, colors, dither, preserve_edges })` keeps full
 resolution and flattens colour into bands: levels 2–16 per channel or a palette
@@ -161,8 +172,8 @@ resolution and flattens colour into bands: levels 2–16 per channel or a palett
 | --- | --- | --- |
 | `z-image-turbo` (default) | Photoreal product, food, macro, portraits, architecture, soft light, short readable text; ~15 s per 1024². | Heavy illustration/anime styling, negative prompts, strict multi-subject composition. |
 | `sdxl` | Illustration, cartoon/comic, concept art, 3D/isometric, negatives, LoRA/ControlNet ecosystem. | Photoreal detail, text, hands; the base checkpoint alone is dated. |
-| `flux2` | Fast drafts: 4 steps, ~3.5 s per 1024², Apache-2.0, references and edits; good prompt following for 4B. **Best colour manga/anime panels** with `style: "anime"`/`"manga-color"`. | Lower detail than FLUX3; negatives are a no-op at CFG 1; distilled, less steerable; use it for illustrated finals too. |
-| `flux3` | Best overall: photoreal detail, materials, lighting, prompt following, local edits; clean wide banners. | ~35 s per 1024² at 30 steps; fine textures carry single-pixel grain even at 30 (20 adds a 4 px grid); no LoRA/ControlNet ecosystem yet; do **not** use for illustrated styles with a reference image (posterises the photo). |
+| `flux2` | Fast drafts: 4 steps, ~3.5 s per 1024², Apache-2.0, references and edits; good prompt following for 4B. Default for photoreal/cinematic/anime/3d/ink/manga/manga-color/pixel; **best colour manga/anime panels** with `style: "anime"`/`"manga-color"` and best pen hatching on `ink`. | Lower detail than FLUX3; negatives are a no-op at CFG 1; distilled, less steerable; use it for illustrated finals too. Manga with colour words in the prompt keeps colour accents. |
+| `flux3` | Best overall: photoreal detail, materials, lighting, prompt following, local edits; clean wide banners. Use as the production pass for a FLUX2 draft via `comfy_reference` (`model: "flux3"`), preserving composition. | ~35 s per 1024² at 30 steps; fine textures carry single-pixel grain even at 30 (20 adds a 4 px grid); no LoRA/ControlNet ecosystem yet; do **not** use for illustrated styles with a reference image (posterises the photo). |
 
 Describe photographs as photographs (subject, material, light, lens). Describe
 stylised work with style keywords and a `negative_prompt` on SDXL. When the
@@ -183,9 +194,10 @@ Limits to state plainly:
   territory; bare SDXL is a draft. LoRA chains/style packs work on SDXL; only
   the pixel test LoRA is installed, so other media styles need their own LoRA.
   FLUX/Z-Image LoRA loading is not wired. For true pixel grids use
-  `comfy_pixelate` after the render. Colour manga is FLUX2 (`anime` or
-  `manga-color`); FLUX3 `manga` is black-and-white without a reference;
-  watercolor/ink/vintage/blueprint route to SDXL.
+  `comfy_pixelate` after a 384–512 pixel-style source. Colour manga is FLUX2
+  (`anime` or `manga-color`); FLUX2 `manga` is best with a colour-free prompt
+  (SDXL is clean B/W line-art fallback); ink defaults to FLUX2; watercolor,
+  vintage and blueprint route to SDXL.
 - Blueprints, maps and technical diagrams are SDXL + `blueprint` + a ControlNet
   guide now; labels remain pseudo-text, so a real drawing needs CAD/SVG.
   Blueprint is for objects/architecture, never animals or people.

@@ -11,6 +11,7 @@ import { join } from "node:path"
 import {
   applyNegativePreset,
   applyStyle,
+  defaultModelForStyle,
   ensureOutputDir,
   buildEditGraph,
   buildEnhanceGraph,
@@ -1065,4 +1066,29 @@ test("manga-color tokens and FLUX3 illustrated-style warning", () => {
   assert.match(styleWarnings("manga-color", "flux3", true)[0] ?? "", /posterised/)
   assert.deepEqual(styleWarnings("manga", "flux2", true), [])
   assert.deepEqual(styleWarnings("watercolor", "flux3", true), [])
+})
+
+test("style default model routing resolves with explicit override", () => {
+  assert.equal(defaultModelForStyle("photoreal"), "flux2")
+  assert.equal(defaultModelForStyle("illumination"), "z-image-turbo")
+  assert.equal(defaultModelForStyle("illustration"), "sdxl")
+  assert.equal(defaultModelForStyle("anime"), "flux2")
+  assert.equal(defaultModelForStyle("graphic"), "sdxl")
+  assert.equal(defaultModelForStyle("watercolor"), "sdxl")
+  assert.equal(defaultModelForStyle("manga"), "flux2")
+  assert.equal(defaultModelForStyle("manga-color"), "flux2")
+  assert.equal(defaultModelForStyle("pixel"), "flux2")
+  assert.equal(defaultModelForStyle("vintage"), "sdxl")
+  assert.equal(defaultModelForStyle("blueprint"), "sdxl")
+  assert.equal(defaultModelForStyle("ink"), "flux2")
+  assert.equal(defaultModelForStyle(), "z-image-turbo")
+})
+
+test("FLUX2 manga warning fires only when the prompt names colours", () => {
+  const prompt = "a young woman with vivid green eyes and long red braided hair"
+  assert.match(styleWarnings("manga", "flux2", false, prompt)[0] ?? "", /colour-free/)
+  assert.deepEqual(styleWarnings("manga", "flux2", false, "a woman with braided hair"), [])
+  assert.deepEqual(styleWarnings("manga", "sdxl", false, prompt), [])
+  assert.deepEqual(styleWarnings("manga", "flux3", false, prompt), [])
+  assert.deepEqual(styleWarnings("manga-color", "flux2", false, prompt), [])
 })

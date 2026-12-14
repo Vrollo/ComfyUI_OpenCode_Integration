@@ -49,7 +49,7 @@ const IMAGE_SCHEMA = {
       type: "string",
       enum: ["z-image-turbo", "sdxl", "flux3", "flux2"],
       description:
-        "Local model family. z-image-turbo is fastest, sdxl has the strongest LoRA/ControlNet ecosystem, flux3 is the highest quality (~35 s per 1024² at 30 steps), flux2 is the 4-step fast-draft FLUX (~3–5 s). Defaults to z-image-turbo.",
+        "Local model family. z-image-turbo is fastest, sdxl has the strongest LoRA/ControlNet ecosystem, flux3 is the highest quality (~35 s per 1024² at 30 steps), flux2 is the 4-step fast-draft FLUX (~3–5 s). When omitted, uses the style's default model if a style is set (see comfy_status), otherwise z-image-turbo. Pass model explicitly to override.",
     },
     width: {
       type: "integer",
@@ -81,7 +81,7 @@ const IMAGE_SCHEMA = {
       type: "string",
       enum: Object.keys(STYLES),
       description:
-        "Style preset. Z-Image and FLUX get a natural-language lead-in; SDXL gets a keyword suffix and style negatives merged with yours. Skip it when the prompt already names the style.",
+        "Style preset; when model is omitted, the style's default model is used (flux2 for photoreal/cinematic/anime/3d/ink/manga/manga-color/pixel, sdxl for illustration/product/graphic/watercolor/vintage/blueprint). Z-Image and FLUX get a natural-language lead-in; SDXL gets a keyword suffix and style negatives merged with yours. Pass model explicitly to override. Skip it when the prompt already names the style.",
     },
     negative_preset: {
       type: "string",
@@ -860,7 +860,7 @@ export default Plugin.define({
       editor.add({
         name: "comfy_pixelate",
         description:
-          "Turn a render into true pixel art: box-downscale to a logical grid, optionally quantize the palette, then nearest-neighbour upscale. Runs locally in the ComfyUI Python (PIL), with no model or server load. Use this after a pixel-style/LoRA render; do not use comfy_upscale for pixel art.",
+          "Turn a render into true pixel art: box-downscale to a logical grid, optionally quantize the palette, then nearest-neighbour upscale. Runs locally in the ComfyUI Python (PIL), with no model or server load. Use this after a pixel-style/LoRA render; generate pixel-style sources at 384–512 for cleaner pixels than 768+, and do not use comfy_upscale for pixel art.",
         input: {
           type: "object",
           properties: {

@@ -1030,6 +1030,33 @@ export const STYLES: Record<string, StylePreset> = {
   },
 }
 
+/**
+ * Default model per style when `comfy_generate` is called without `model`.
+ * Measured on the 2026-12-14 woman/lake style comparison; explicit `model`
+ * always overrides.
+ */
+export const STYLE_DEFAULT_MODELS: Record<string, string> = {
+  photoreal: "flux2",
+  cinematic: "flux2",
+  illustration: "sdxl",
+  anime: "flux2",
+  "3d": "flux2",
+  product: "sdxl",
+  graphic: "sdxl",
+  watercolor: "sdxl",
+  ink: "flux2",
+  manga: "flux2",
+  "manga-color": "flux2",
+  pixel: "flux2",
+  vintage: "sdxl",
+  blueprint: "sdxl",
+}
+
+/** Model used when the caller leaves `model` unset: style default, else Z-Image. */
+export function defaultModelForStyle(style?: string): string {
+  return (style && STYLE_DEFAULT_MODELS[style]) || "z-image-turbo"
+}
+
 /** Negative-prompt presets. Only models with a negative branch use these. */
 export interface NegativePreset {
   label: string
@@ -1108,16 +1135,31 @@ export function applyStyle(
 
 const ILLUSTRATED_STYLES = new Set(["manga", "manga-color", "anime", "illustration"])
 
+const COLOUR_WORDS = /\b(?:red|orange|yellow|green|blue|indigo|violet|purple|pink|brown|gold|golden|amber|crimson|scarlet|emerald|teal|cyan|magenta|sepia|vivid|warm|blonde|brunette)\b/i
+
 /**
  * Warn about known bad combinations: FLUX3 treats an attached reference as a
  * photo and posterises illustrated styles, while FLUX2 keeps the colour manga
- * look.
+ * look but retains colour accents when the prompt names colours.
  */
-export function styleWarnings(style: string, model: string, hasReferences: boolean): string[] {
-  if (!hasReferences || model !== "flux3" || !ILLUSTRATED_STYLES.has(style)) return []
-  return [
-    `FLUX3 drifts to a posterised photo for illustrated styles when a reference image is attached. Use model "flux2" with style "manga-color" (or "anime") for colour manga, "manga" without a reference for black-and-white, or SDXL for clean line art.`,
-  ]
+export function styleWarnings(
+  style: string,
+  model: string,
+  hasReferences: boolean,
+  prompt?: string,
+): string[] {
+  const warnings: string[] = []
+  if (hasReferences && model === "flux3" && ILLUSTRATED_STYLES.has(style)) {
+    warnings.push(
+      `FLUX3 drifts to a posterised photo for illustrated styles when a reference image is attached. Use model "flux2" with style "manga-color" (or "anime") for colour manga, "manga" without a reference for black-and-white, or SDXL for clean line art.`,
+    )
+  }
+  if (style === "manga" && model === "flux2" && prompt && COLOUR_WORDS.test(prompt)) {
+    warnings.push(
+      `FLUX2 keeps colour accents (hair, eyes, lighting) in manga style when the prompt mentions colours; it runs at CFG 1, so use a colour-free prompt for pure black-and-white, or use model "sdxl" for clean B/W line art.`,
+    )
+  }
+  return warnings
 }
 
 /** Aspect preset + optional explicit width/height -> a model-safe size. */export function resolveSize(
@@ -3080,7 +3122,7 @@ export async function generate(
 ): Promise<GenerateResult[]> {
   const replay = input.replayFrom ? resolveReplaySource(sessionDir, input.replayFrom) : undefined
   const requested = mergeReplayInput(input, replay)
-  const model = requested.model ?? "z-image-turbo"
+  const model = requested.model ?? defaultModelForStyle(input.style)
   const spec = MODELS[model]
   if (!spec) throw new Error(`Unknown model "${model}". Available: ${Object.keys(MODELS).join(", ")}`)
 
@@ -3160,7 +3202,7 @@ export async function generate(
   }
 
   const warnings = input.style
-    ? styleWarnings(input.style, model, referencePaths.length > 0)
+    ? styleWarnings(input.style, model, referencePaths.length > 0, prompt)
     : []
 
   const started = Date.now()
@@ -3393,6 +3435,7 @@ export function describeConfig(cfg: ComfyConfig, sessionDir?: string) {
       id,
       label: style.label,
       description: style.description,
+      defaultModel: STYLE_DEFAULT_MODELS[id] ?? null,
     })),
     negativePresets: Object.entries(NEGATIVE_PRESETS).map(([id, preset]) => ({
       id,
