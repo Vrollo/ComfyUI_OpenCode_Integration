@@ -1,0 +1,8 @@
+{
+  "name": "comfyui-opencode-integration",
+  "private": true,
+  "scripts": {
+    "test": "node --experimental-strip-types --test plugins/comfy/test/metadata.test.ts plugins/comfy/test/graphs.test.ts",
+    "test:update-snapshots": "UPDATE_SNAPSHOTS=1 node --experimental-strip-types --test plugins/comfy/test/graphs.test.ts"
+  }
+}

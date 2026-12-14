@@ -2339,7 +2339,7 @@ async function uploadImage(
   return { name: filename, subfolder, inputPath: join(cfg.home, "input", subfolder, filename) }
 }
 
-function buildUpscaleGraph(loadedName: string, modelName: string): Graph {
+export function buildUpscaleGraph(loadedName: string, modelName: string): Graph {
   return {
     "1": { class_type: "LoadImage", inputs: { image: loadedName } },
     "2": { class_type: "UpscaleModelLoader", inputs: { model_name: modelName } },

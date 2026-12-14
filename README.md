@@ -17,6 +17,9 @@ plugins/comfy/            the plugin (installed to ~/.config/opencode/plugins/co
 │                         comfy_stop_server
 ├── core.ts               ComfyUI client, graphs, server lifecycle, config, render metadata
 ├── test/metadata.test.ts  metadata, presets, edit graphs, upscale tests (no GPU)
+├── test/graphs.test.ts    graph snapshots + golden-render stub-server test (no GPU)
+├── test/snapshots/        checked-in workflow graph snapshots
+├── test/fixtures/         golden FLUX2 fixture (seed 424242)
 └── README.md             reference: verified timings, options, limitations, roadmap
 skills/comfy-local/
 └── SKILL.md              discoverability for agents (installed under ~/.config/opencode/skills)
@@ -24,11 +27,15 @@ install.sh                copies or symlinks both trees into the OpenCode config
 comfy.json.example        optional config file (comfy.json)
 ```
 
-Tests run on plain Node:
+Tests run on plain Node (no GPU, no ComfyUI server):
 
 ```sh
-node --experimental-strip-types --test plugins/comfy/test/metadata.test.ts
+npm test
+# or: node --experimental-strip-types --test plugins/comfy/test/metadata.test.ts plugins/comfy/test/graphs.test.ts
 ```
+
+Graph snapshots live in `plugins/comfy/test/snapshots/`; after an intentional
+graph change, review the diff and run `npm run test:update-snapshots`.
 
 ## Requirements
 

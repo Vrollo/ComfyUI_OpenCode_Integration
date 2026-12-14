@@ -1188,7 +1188,7 @@ not necessarily lower value — they are newer asks.
 | 17 | **Prompt enhancement** | *Done.* `enhance_prompt: true` runs the installed qwen3.5_9b upsampler locally via `TextGenerate` (the ComfyUI Prompt Enhance blueprint uses Gemini instead). Original kept as `basePrompt`. | S |
 | 18 | **Output hygiene** | *Done.* The plugin deletes ComfyUI's `output/opencode_*` duplicate after saving; `keepComfyOutput`/`COMFYUI_KEEP_OUTPUT` opts out. Upscale uploads were already cleaned. | S |
 | 19 | **Portability (Windows/macOS)** | `findServerPids` is Linux-only (`/proc`, `ps -eo`); venv path assumes `bin/python`; log defaults to `/tmp`. Add `Scripts/python.exe`, `tasklist`, `os.tmpdir()`, and document the alternative. Also what makes this repo installable by anyone else. | M |
-| 20 | **Graph regression tests** | Snapshot tests per model graph plus one golden render at a fixed seed (hash or perceptual diff), run against a stub HTTP server. Protects the JSON wiring from refactors and gives the repo real CI. | M |
+| 20 | **Graph regression tests** | *Done.* `test/graphs.test.ts` snapshots generate/edit/enhance/upscale graphs for every model (including references, LoRA chains, ControlNet, masks, batches), plus a golden FLUX2 render at seed 424242 served by a stub HTTP server and checked by IDAT SHA-256. Runs with plain Node; GitHub Actions workflow added. `UPDATE_SNAPSHOTS=1` refreshes snapshots intentionally. | M |
 | 21 | **Queue awareness** | Report ComfyUI queue depth/position in `comfy_status` and progress; serialize concurrent calls from two sessions instead of silently interleaving. | S–M |
 | 22 | **Replay from metadata** (`replay_from`) | *Done.* Re-renders with the recorded prompt, model, size, steps and seed, with explicit arguments overriding per field. Pixel-identical on the same setup; useful as a baseline before `comfy_edit` variations. | S |
 | 23 | **Tiled or latent upscale for 4K–8K** | `comfy_upscale` resamples the whole image in one pass, so 2048² → 4x (8192²) will not fit in 24 GB. Tile the ESRGAN pass (with overlap to hide seams) or add a latent upscale model for large prints. | M |
@@ -1304,6 +1304,9 @@ ComfyUI_OpenCode_Integration/
 │   ├── index.ts            plugin definition, tool schemas, progress plumbing
 │   ├── core.ts             HTTP client, graphs, server lifecycle, config, metadata
 │   ├── test/metadata.test.ts  metadata, presets, edit graph and upscaler tests (no GPU)
+│   ├── test/graphs.test.ts    graph snapshots + golden-render stub-server test (no GPU)
+│   ├── test/snapshots/        checked-in workflow graph snapshots
+│   ├── test/fixtures/         golden FLUX2 fixture (seed 424242)
 │   └── README.md           this file
 └── skills/comfy-local/
     └── SKILL.md            advertises the tools and points here for details
@@ -1317,12 +1320,25 @@ Installed layout:
 ~/.config/opencode/comfy.json          optional config
 ```
 
-Run the metadata tests with plain Node (18+ for the test runner, 22+ for type
-stripping):
+Run the tests with plain Node (18+ for the test runner, 22+ for type
+stripping; no GPU or ComfyUI server needed):
 
 ```sh
-node --experimental-strip-types --test plugins/comfy/test/metadata.test.ts
+npm test
+# or explicitly:
+node --experimental-strip-types --test plugins/comfy/test/metadata.test.ts plugins/comfy/test/graphs.test.ts
 ```
+
+`graphs.test.ts` checks snapshots for every model graph (generate, edit,
+enhance, upscale; references, LoRA chains, ControlNet, masks, batches) and runs
+one golden FLUX2 render through a stub HTTP server (seed 424242, IDAT SHA-256
+checked). After an intentional graph change, review the snapshot diff and run:
+
+```sh
+npm run test:update-snapshots
+```
+
+CI runs `npm test` on Node 22 via `.github/workflows/tests.yml`.
 
 The skill is what makes this discoverable: OpenCode lists it to every session,
 so a future agent finds the tools, the output convention, and this roadmap

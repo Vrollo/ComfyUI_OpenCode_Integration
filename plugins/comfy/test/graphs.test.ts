@@ -1,0 +1,343 @@
+/**
+ * Graph snapshot + golden-render regression tests. No GPU needed.
+ *
+ *   node --experimental-strip-types --test plugins/comfy/test/graphs.test.ts
+ *   UPDATE_SNAPSHOTS=1 node --experimental-strip-types --test plugins/comfy/test/graphs.test.ts
+ */
+import test, { after } from "node:test"
+import assert from "node:assert/strict"
+import { createHash } from "node:crypto"
+import { createServer } from "node:http"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { dirname, join } from "node:path"
+import { fileURLToPath } from "node:url"
+import {
+  buildEditGraph,
+  buildEnhanceGraph,
+  buildGraph,
+  buildUpscaleGraph,
+  generate,
+  pngSize,
+  readRenderInfo,
+} from "../core.ts"
+import type { ComfyConfig } from "../core.ts"
+
+const HERE = dirname(fileURLToPath(import.meta.url))
+const SNAPSHOT_DIR = join(HERE, "snapshots")
+const FIXTURE_DIR = join(HERE, "fixtures")
+const GOLDEN_PNG = join(FIXTURE_DIR, "golden-flux2-seed-424242.png")
+const GOLDEN_PROMPT = "a red fox sitting in a misty pine forest at dawn"
+// SHA-256 of the concatenated PNG IDAT chunks of the golden FLUX2 render.
+const GOLDEN_IDAT_SHA256 = "b7b81e61730592d758f93aa881c81869293e086adf95c8b58217aeef8cee2996"
+
+// Keep model selection deterministic even when the developer's shell has
+// COMFYUI_* file overrides configured.
+for (const key of [
+  "COMFYUI_ZIMAGE_UNET",
+  "COMFYUI_ZIMAGE_CLIP",
+  "COMFYUI_ZIMAGE_VAE",
+  "COMFYUI_SDXL_CKPT",
+  "COMFYUI_FLUX3_UNET",
+  "COMFYUI_FLUX3_CLIP",
+  "COMFYUI_FLUX3_VAE",
+  "COMFYUI_FLUX2_UNET",
+  "COMFYUI_FLUX2_CLIP",
+  "COMFYUI_FLUX2_VAE",
+  "COMFYUI_PROMPT_UPSAMPLER",
+  "COMFYUI_PROMPT_UPSAMPLER_TYPE",
+]) {
+  delete process.env[key]
+}
+
+const home = mkdtempSync(join(tmpdir(), "comfy-graph-test-"))
+mkdirSync(join(home, "models", "text_encoders"), { recursive: true })
+writeFileSync(
+  join(home, "models", "text_encoders", "qwen3.5_9b_flux3_prompt_upsampler_w4a8.safetensors"),
+  "",
+)
+after(() => rmSync(home, { recursive: true, force: true }))
+
+const cfg: ComfyConfig = {
+  home,
+  python: join(home, "python"),
+  baseUrl: "http://127.0.0.1:1",
+  logFile: join(home, "comfy.log"),
+  startTimeoutMs: 1000,
+  generationTimeoutMs: 5000,
+  keepOutput: true,
+  source: "env",
+}
+
+function expectSnapshot(name: string, value: unknown): void {
+  const text = `${JSON.stringify(value, null, 2)}\n`
+  const file = join(SNAPSHOT_DIR, `${name}.json`)
+  if (process.env.UPDATE_SNAPSHOTS === "1") {
+    mkdirSync(SNAPSHOT_DIR, { recursive: true })
+    writeFileSync(file, text)
+    return
+  }
+  const expected = readFileSync(file, "utf8")
+  if (text !== expected) {
+    assert.fail(
+      `Graph snapshot ${name}.json changed.\nReview the diff, then update with:\n` +
+        `  UPDATE_SNAPSHOTS=1 node --experimental-strip-types --test plugins/comfy/test/graphs.test.ts`,
+    )
+  }
+}
+
+const generateBase = {
+  prompt: "a lighthouse on a rocky coast at dusk",
+  negativePrompt: "blurry",
+  width: 1024,
+  height: 1024,
+  seed: 12345,
+}
+
+test("generate graph snapshot: z-image-turbo", () => {
+  expectSnapshot("generate-z-image-turbo", buildGraph(cfg, "z-image-turbo", { ...generateBase, steps: 8 }))
+})
+
+test("generate graph snapshot: sdxl", () => {
+  expectSnapshot("generate-sdxl", buildGraph(cfg, "sdxl", { ...generateBase, steps: 25 }))
+})
+
+test("generate graph snapshot: sdxl LoRA chain + ControlNet + batch", () => {
+  expectSnapshot(
+    "generate-sdxl-lora-control",
+    buildGraph(
+      cfg,
+      "sdxl",
+      {
+        ...generateBase,
+        width: 768,
+        height: 768,
+        steps: 25,
+        loras: [
+          {
+            name: "pixel-art-xl.safetensors",
+            strength: 0.9,
+            strengthClip: 0.9,
+          },
+        ],
+        control: {
+          image: "guide.png",
+          model: "controlnet-scribble-sdxl-1.0.safetensors",
+          strength: 0.8,
+        },
+      },
+      2,
+    ),
+  )
+})
+
+test("generate graph snapshot: flux3", () => {
+  expectSnapshot("generate-flux3", buildGraph(cfg, "flux3", { ...generateBase, steps: 30 }))
+})
+
+test("generate graph snapshot: flux3 references", () => {
+  expectSnapshot(
+    "generate-flux3-references",
+    buildGraph(cfg, "flux3", {
+      ...generateBase,
+      width: 768,
+      height: 768,
+      steps: 30,
+      references: ["ref-a.png", "ref-b.png"],
+    }),
+  )
+})
+
+test("generate graph snapshot: flux2", () => {
+  expectSnapshot("generate-flux2", buildGraph(cfg, "flux2", { ...generateBase, steps: 4 }))
+})
+
+const editBase = {
+  image: "source.png",
+  prompt: "make it snow at night",
+  negativePrompt: "blurry",
+  width: 768,
+  height: 768,
+  seed: 12345,
+  strength: 0.35,
+}
+
+test("edit graph snapshots: one per model", () => {
+  for (const [model, steps] of [
+    ["z-image-turbo", 8],
+    ["sdxl", 25],
+    ["flux3", 30],
+    ["flux2", 4],
+  ] as const) {
+    expectSnapshot(`edit-${model}`, buildEditGraph(cfg, model, { ...editBase, steps }))
+  }
+})
+
+test("edit graph snapshot: sdxl box mask + LoRA chain", () => {
+  expectSnapshot(
+    "edit-sdxl-masked-lora",
+    buildEditGraph(cfg, "sdxl", {
+      ...editBase,
+      steps: 25,
+      strength: 0.6,
+      mask: { kind: "box", x: 16, y: 24, width: 160, height: 120, invert: false },
+      grow: 4,
+      feather: 8,
+      loras: [
+        {
+          name: "pixel-art-xl.safetensors",
+          strength: 0.9,
+          strengthClip: 0.9,
+        },
+      ],
+    }),
+  )
+})
+
+test("edit graph snapshot: flux3 file mask + invert", () => {
+  expectSnapshot(
+    "edit-flux3-file-mask",
+    buildEditGraph(cfg, "flux3", {
+      ...editBase,
+      steps: 30,
+      mask: { kind: "file", name: "mask.png", invert: true },
+      grow: 2,
+    }),
+  )
+})
+
+test("enhance-prompt graph snapshot", () => {
+  expectSnapshot("enhance-prompt", buildEnhanceGraph(cfg, "a fox in a forest"))
+})
+
+test("upscale graph snapshot", () => {
+  expectSnapshot("upscale-graph", buildUpscaleGraph("uploaded.png", "RealESRGAN_x4plus.pth"))
+})
+
+function pngIdatSha256(buf: Buffer): string {
+  assert.equal(buf.length >= 24 && buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])), true)
+  const idat: Buffer[] = []
+  let offset = 8
+  while (offset + 12 <= buf.length) {
+    const length = buf.readUInt32BE(offset)
+    const type = buf.toString("latin1", offset + 4, offset + 8)
+    if (type === "IDAT") idat.push(buf.subarray(offset + 8, offset + 8 + length))
+    offset += 12 + length
+    if (type === "IEND") break
+  }
+  return createHash("sha256").update(Buffer.concat(idat)).digest("hex")
+}
+
+function sendJson(res: any, body: unknown, status = 200): void {
+  res.writeHead(status, { "content-type": "application/json" })
+  res.end(JSON.stringify(body))
+}
+
+async function startStubComfy(golden: Buffer) {
+  let submittedGraph: any
+  const promptId = "stub-prompt-1"
+  const server = createServer(async (req, res) => {
+    const url = new URL(req.url ?? "/", "http://127.0.0.1")
+    if (req.method === "GET" && url.pathname === "/system_stats") {
+      sendJson(res, { system: { os: "stub" } })
+      return
+    }
+    if (req.method === "GET" && url.pathname === `/history/${promptId}`) {
+      if (!submittedGraph) {
+        sendJson(res, {})
+        return
+      }
+      const save = Object.entries(submittedGraph).find(
+        ([, node]: any) => node.class_type === "SaveImage",
+      )
+      const nodeId = save?.[0] ?? "1"
+      sendJson(res, {
+        [promptId]: {
+          outputs: {
+            [nodeId]: {
+              images: [{ filename: "golden.png", subfolder: "", type: "output" }],
+            },
+          },
+        },
+      })
+      return
+    }
+    if (req.method === "GET" && url.pathname === "/queue") {
+      sendJson(res, { queue_running: [], queue_pending: [] })
+      return
+    }
+    if (req.method === "GET" && url.pathname === "/view") {
+      res.writeHead(200, { "content-type": "image/png" })
+      res.end(golden)
+      return
+    }
+    if (req.method === "POST" && url.pathname === "/prompt") {
+      const chunks: Buffer[] = []
+      for await (const chunk of req) chunks.push(Buffer.from(chunk))
+      const payload = JSON.parse(Buffer.concat(chunks).toString("utf8"))
+      submittedGraph = payload.prompt
+      sendJson(res, { prompt_id: promptId })
+      return
+    }
+    res.writeHead(404)
+    res.end("not found")
+  })
+
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+  const address = server.address()
+  const port = address && typeof address === "object" ? address.port : 0
+  return {
+    baseUrl: `http://127.0.0.1:${port}`,
+    graph: () => submittedGraph,
+    close: () =>
+      new Promise<void>((resolve, reject) => {
+        server.close((err) => (err ? reject(err) : resolve()))
+      }),
+  }
+}
+
+test("golden render at fixed seed through a stub ComfyUI server", async () => {
+  const golden = readFileSync(GOLDEN_PNG)
+  assert.equal(pngIdatSha256(golden), GOLDEN_IDAT_SHA256, "golden fixture changed unexpectedly")
+
+  const stub = await startStubComfy(golden)
+  const sessionDir = mkdtempSync(join(tmpdir(), "comfy-stub-session-"))
+  try {
+    const stubCfg: ComfyConfig = { ...cfg, baseUrl: stub.baseUrl }
+    const results = await generate(stubCfg, sessionDir, {
+      prompt: GOLDEN_PROMPT,
+      model: "flux2",
+      width: 256,
+      height: 256,
+      steps: 4,
+      seed: 424242,
+      path: "out/golden.png",
+      autoStart: false,
+    })
+
+    assert.equal(results.length, 1)
+    assert.equal(results[0].model, "FLUX 2 Klein 4B")
+    assert.equal(results[0].seed, 424242)
+
+    // The submitted workflow is wired to the fixed seed and FLUX2 loaders.
+    const graph = stub.graph()
+    assert.equal(graph["1"].inputs.unet_name, "flux-2-klein-4b-fp8.safetensors")
+    assert.equal(graph["4"].inputs.text, GOLDEN_PROMPT)
+    assert.equal(graph["6"].inputs.width, 256)
+    assert.equal(graph["6"].inputs.height, 256)
+    assert.equal(graph["10"].inputs.noise_seed, 424242)
+
+    // The saved PNG contains the same image data as the golden render (only
+    // the iTXt metadata chunk is added), and the sidecar records the run.
+    const output = readFileSync(results[0].path)
+    assert.deepEqual(pngSize(output), { width: 256, height: 256 })
+    assert.equal(pngIdatSha256(output), GOLDEN_IDAT_SHA256)
+    const info = readRenderInfo(results[0].path)
+    assert.equal(info?.seed, 424242)
+    assert.equal(info?.prompt, GOLDEN_PROMPT)
+    assert.equal(info?.model, "flux2")
+  } finally {
+    await stub.close()
+    rmSync(sessionDir, { recursive: true, force: true })
+  }
+})
