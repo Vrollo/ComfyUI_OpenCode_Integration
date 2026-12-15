@@ -164,6 +164,8 @@ export interface UpscaleResult {
   width: number
   height: number
   factor: number
+  /** True when ComfyUI's internal tiled pass handled a source > 512 px. */
+  tiled: boolean
   durationMs: number
 }
 
@@ -368,7 +370,7 @@ export interface RenderMetadata {
   /** "generate" (default), "upscale", "edit", "pixelate", "posterize" or "crop". */
   kind?: "generate" | "upscale" | "edit" | "pixelate" | "posterize" | "crop"
   /** Present on upscaled files. */
-  upscale?: { model: string; from: string; factor: number }
+  upscale?: { model: string; from: string; factor: number; tiled?: boolean }
   /** Present on pixelated files. */
   pixelate?: { from: string; size: number; colors: number; scale: number; dither: boolean }
   /** Present on posterized files. */
@@ -422,7 +424,7 @@ export interface RenderInfo {
   /** Present on upscaled files; absent means a generated render. */
   kind?: "generate" | "upscale" | "edit" | "pixelate" | "posterize" | "crop"
   /** Present on upscaled files: what produced them. */
-  upscale?: { model: string; from: string; factor: number }
+  upscale?: { model: string; from: string; factor: number; tiled?: boolean }
   /** Present on pixelated files. */
   pixelate?: RenderMetadata["pixelate"]
   /** Present on posterized files. */
@@ -3045,6 +3047,15 @@ export function listUpscalers(cfg: ComfyConfig): string[] {
   }
 }
 
+/**
+ * ComfyUI's ImageUpscaleWithModel tiles inputs larger than 512 px internally
+ * (512 px tiles, 32 px overlap, auto-halving on OOM), so large outputs are
+ * already seam-blended; expose that in metadata/results.
+ */
+export function upscaleIsTiled(sourceWidth: number, sourceHeight: number): boolean {
+  return sourceWidth > 512 || sourceHeight > 512
+}
+
 /** Pick an installed upscaler, preferring the RealESRGAN for the asked factor. */
 export function pickUpscaler(cfg: ComfyConfig, requested: string | undefined, factor: number): string {
   const available = listUpscalers(cfg)
@@ -4131,6 +4142,7 @@ export async function crop(
     height: sourceSize.height * requestedScale,
   }
   const factor = Math.max(1, Math.round(outSize.width / sourceSize.width))
+  const tiled = upscaleIsTiled(sourceSize.width, sourceSize.height)
 
   const baseName = basename(sourcePath).replace(/\.png$/i, "")
   const target = input.path
@@ -4159,7 +4171,7 @@ export async function crop(
     promptId,
     durationMs: Date.now() - started,
     kind: "upscale",
-    upscale: { model: modelName, from: sourcePath, factor },
+    upscale: { model: modelName, from: sourcePath, factor, ...(tiled ? { tiled: true } : {}) },
   }
   await writeRenderFiles(finalPath, bytes, metadata)
   await removeComfyDuplicate(cfg, image)
@@ -4173,6 +4185,7 @@ export async function crop(
     width: outSize.width,
     height: outSize.height,
     factor,
+    tiled,
     durationMs: Date.now() - started,
   }
 }

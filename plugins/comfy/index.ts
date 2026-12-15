@@ -841,7 +841,7 @@ export default Plugin.define({
       editor.add({
         name: "comfy_upscale",
         description:
-          "Upscale an existing render with a local ESRGAN-family model. Composition is preserved because the prompt does not run again, so this is the way to turn a fast low-resolution concept into a production-resolution image. Saved next to the source as <name>-<factor>x.png by default. Refuses pixelated files; use comfy_pixelate for those.",
+          "Upscale an existing render with a local ESRGAN-family model. Composition is preserved because the prompt does not run again, so this is the way to turn a fast low-resolution concept into a production-resolution image. ComfyUI tiles inputs >512 px internally (512 px tiles, 32 px overlap, auto-downshift on OOM), so 4K–8K outputs work on a 24 GB card. Saved next to the source as <name>-<factor>x.png by default. Refuses pixelated files; use comfy_pixelate for those.",
         input: {
           type: "object",
           properties: {
@@ -891,14 +891,15 @@ export default Plugin.define({
           )
 
           const seconds = (result.durationMs / 1000).toFixed(1)
-          return imageResult(
-            [
-              `Upscaled ${result.sourceWidth}x${result.sourceHeight} to ${result.width}x${result.height} (${result.factor}x) with ${result.upscaleModel} in ${seconds}s.`,
-              `Source: ${result.from}`,
-              `Saved to: ${result.path}`,
-            ].join("\n"),
-            [result.path],
-          )
+          const lines = [
+            `Upscaled ${result.sourceWidth}x${result.sourceHeight} to ${result.width}x${result.height} (${result.factor}x) with ${result.upscaleModel} in ${seconds}s.`,
+          ]
+          if (result.tiled) {
+            lines.push("Tiled: ComfyUI internal tile loop (512 px tiles, 32 px overlap, auto-downshift on OOM).")
+          }
+          lines.push(`Source: ${result.from}`)
+          lines.push(`Saved to: ${result.path}`)
+          return imageResult(lines.join("\n"), [result.path])
         },
       })
 

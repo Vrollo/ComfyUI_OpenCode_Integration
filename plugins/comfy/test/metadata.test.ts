@@ -57,6 +57,7 @@ import {
   resolveReplaySource,
   resolveSize,
   resolveUpscaleSource,
+  upscaleIsTiled,
 } from "../core.ts"
 import type { ComfyConfig, RenderInfo } from "../core.ts"
 
@@ -346,7 +347,7 @@ test("upscaled renders are identifiable and refused by replay_from", () => {
         height: 1024,
         steps: 0,
         kind: "upscale",
-        upscale: { model: "RealESRGAN_x4plus.pth", from: source, factor: 4 },
+        upscale: { model: "RealESRGAN_x4plus.pth", from: source, factor: 4, tiled: true },
       }),
     )
 
@@ -354,11 +355,19 @@ test("upscaled renders are identifiable and refused by replay_from", () => {
     assert.equal(info?.kind, "upscale")
     assert.equal(info?.upscale?.factor, 4)
     assert.equal(info?.upscale?.model, "RealESRGAN_x4plus.pth")
+    assert.equal(info?.upscale?.tiled, true)
 
     assert.throws(() => resolveReplaySource(sessionDir, upscaled), /is an upscaled render/)
   } finally {
     rmSync(sessionDir, { recursive: true, force: true })
   }
+})
+
+test("upscaleIsTiled flags sources over 512 px for ComfyUI's internal tile loop", () => {
+  assert.equal(upscaleIsTiled(512, 512), false)
+  assert.equal(upscaleIsTiled(513, 512), true)
+  assert.equal(upscaleIsTiled(512, 2048), true)
+  assert.equal(upscaleIsTiled(2048, 2048), true)
 })
 
 test("fitSize keeps the aspect ratio when a request exceeds the model cap", () => {

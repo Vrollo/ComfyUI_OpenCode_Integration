@@ -110,7 +110,10 @@ Inspect the rewrite when exact details matter; it invents pose/clothing/light.
 - If one still mangles: generate 2:1, crop the middle band, then `comfy_upscale`.
 
 `comfy_upscale({ from, scale, model?, path?, auto_start? })` uses
-`RealESRGAN_x2plus`/`x4plus` from ComfyUI's `models/upscale_models`. It never
+`RealESRGAN_x2plus`/`x4plus` from ComfyUI's `models/upscale_models`. Inputs over
+512 px are tiled internally by ComfyUI (512 px tiles, 32 px overlap, OOM tile
+halving), so 4K–8K works in one job (2048² → 8192² verified in ~51 s); results
+mark `upscale.tiled` when tiled. It never
 runs the prompt, so the composition survives. Upscaled files are labelled
 `UPSCALE <n>x` in `comfy_list` and rejected by `replay_from`.
 
@@ -312,9 +315,9 @@ model recommendations:
 
 Read it when the user asks about enhancements, per-project output directories,
 licences, or which models to add next. Top planned items: an SDXL
-IP-Adapter/PhotoMaker identity path, ControlNet on edits/masks, tiled 4K
-upscale, and a face/detail pass (small-subject faces lose their eyes at the
-2048 cap; needs the inpaint checkpoint). A separate vector/SVG generation
+IP-Adapter/PhotoMaker identity path, ControlNet on edits/masks, and a
+face/detail pass (small-subject faces lose their eyes at the 2048 cap; needs
+the inpaint checkpoint). A separate vector/SVG generation
 tool is under investigation for editable, text-accurate layouts. Text generation
 and in-image lettering is also a future investigation (#35): compare a
 deterministic local `comfy_text` typesetting overlay (layers, anchors/safe
