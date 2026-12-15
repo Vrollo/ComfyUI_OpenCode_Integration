@@ -177,7 +177,9 @@ calls are serialized across sessions.
   ~15 s at 1024² (Z-Image) and faster at 768².
 - Progress reports queue position (`Queued: position 2 of 3`) then per-step counts
   over WebSocket (`Rendering 12/30`), with polling fallback; `comfy_status`
-  includes live queue depth.
+  includes live queue depth. Caveat: OpenCode 2.5.1 Desktop/Code Mode discards
+  nested tool progress and only shows Working until completion — Backend emits
+  the step statuses for clients that render tool progress.
 - Stopping the session calls `POST /interrupt`; the render aborts with
   `Cancelled` instead of running on in the background.
 - Configuration resolves in this order: `COMFYUI_*` environment variables, then
