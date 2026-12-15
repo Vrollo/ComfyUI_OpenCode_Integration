@@ -9,6 +9,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync }
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import {
+  ComfyProgressTracker,
   applyNegativePreset,
   applyStyle,
   defaultModelForStyle,
@@ -1216,4 +1217,56 @@ test("queueProgressStatus reports running, queue position and other jobs", () =>
     "Waiting (ComfyUI queue: 1 running, 2 pending)",
   )
   assert.equal(queueProgressStatus({ queue_running: [], queue_pending: [] }, "x"), "Waiting for a free slot")
+})
+
+test("ComfyProgressTracker parses step events, progress_state and filters prompts", () => {
+  const tracker = new ComfyProgressTracker()
+  assert.equal(tracker.handleRaw("not json"), undefined)
+  assert.equal(tracker.hasStepProgress(), false)
+  assert.equal(
+    tracker.handleRaw(
+      JSON.stringify({ type: "progress", data: { value: 3, max: 10, prompt_id: "p1", node: "8" } }),
+    ),
+    "Rendering 3/10",
+  )
+  assert.equal(tracker.hasStepProgress(), true)
+  // Duplicate value is ignored.
+  assert.equal(
+    tracker.handleRaw(
+      JSON.stringify({ type: "progress", data: { value: 3, max: 10, prompt_id: "p1", node: "8" } }),
+    ),
+    undefined,
+  )
+  // progress_state picks the running sampler (max > 1), not a 0/1 utility node.
+  assert.equal(
+    tracker.handleRaw(
+      JSON.stringify({
+        type: "progress_state",
+        data: {
+          prompt_id: "p1",
+          nodes: {
+            a: { state: "running", value: 0, max: 1, node_id: "a" },
+            b: { state: "running", value: 4, max: 10, node_id: "b" },
+            c: { state: "finished", value: 10, max: 10, node_id: "c" },
+          },
+        },
+      }),
+    ),
+    "Rendering 4/10",
+  )
+  tracker.setPromptId("p1")
+  assert.equal(
+    tracker.handleRaw(
+      JSON.stringify({ type: "progress", data: { value: 9, max: 10, prompt_id: "other" } }),
+    ),
+    undefined,
+  )
+  assert.equal(tracker.handle("status", { status: { exec_info: { queue_remaining: 0 } } }), undefined)
+  assert.equal(
+    tracker.handle("progress_state", {
+      prompt_id: "p1",
+      nodes: { util: { state: "running", value: 0, max: 1 } },
+    }),
+    undefined,
+  )
 })

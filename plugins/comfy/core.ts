@@ -1760,6 +1760,139 @@ export function queueProgressStatus(queue: any, promptId: string): string {
   return "Waiting for a free slot"
 }
 
+/**
+ * Tracks ComfyUI WebSocket execution events for one prompt and turns them into
+ * concise status text. Pure (no socket code) so it is easy to test.
+ */
+export class ComfyProgressTracker {
+  private promptId?: string
+  private lastStatus = ""
+  private stepProgressSeen = false
+
+  constructor(promptId?: string) {
+    this.promptId = promptId
+  }
+
+  setPromptId(promptId: string): void {
+    this.promptId = promptId
+  }
+
+  hasStepProgress(): boolean {
+    return this.stepProgressSeen
+  }
+
+  handleRaw(raw: string): string | undefined {
+    try {
+      const message = JSON.parse(raw)
+      return this.handle(message?.type, message?.data)
+    } catch {
+      return undefined
+    }
+  }
+
+  handle(type: unknown, data: any): string | undefined {
+    if (typeof type !== "string" || !data || typeof data !== "object") return undefined
+    const eventPrompt = typeof data.prompt_id === "string" ? data.prompt_id : undefined
+    if (this.promptId && eventPrompt && eventPrompt !== this.promptId) return undefined
+
+    if (type === "progress") {
+      return this.emitProgress(Number(data.value), Number(data.max))
+    }
+    if (type === "progress_state") {
+      const nodes =
+        data.nodes && typeof data.nodes === "object" ? (Object.values(data.nodes) as any[]) : []
+      // Ignore 0/1 utility-node transitions (encode/decode); keep real step
+      // progress from sampler nodes. The dedicated `progress` event still
+      // covers single-step samplers.
+      const running = nodes.filter(
+        (node) =>
+          node &&
+          node.state === "running" &&
+          Number.isFinite(Number(node.value)) &&
+          Number.isFinite(Number(node.max)) &&
+          Number(node.max) > 1,
+      )
+      const active = running[0]
+      if (!active) return undefined
+      return this.emitProgress(Number(active.value), Number(active.max))
+    }
+    return undefined
+  }
+
+  private emitProgress(value: number, max: number): string | undefined {
+    if (!Number.isFinite(value) || !Number.isFinite(max) || max <= 0) return undefined
+    const clean = (n: number) => (Number.isInteger(n) ? String(n) : String(Math.round(n * 10) / 10))
+    const status = `Rendering ${clean(Math.max(0, value))}/${clean(max)}`
+    this.stepProgressSeen = true
+    if (status === this.lastStatus) return undefined
+    this.lastStatus = status
+    return status
+  }
+}
+
+interface ComfySocketHandle {
+  ready: Promise<void>
+  close: () => void
+}
+
+function openComfySocket(
+  cfg: ComfyConfig,
+  clientId: string,
+  onMessage: (raw: string) => void,
+): ComfySocketHandle | undefined {
+  if (typeof WebSocket !== "function") return undefined
+  let url: string
+  try {
+    const base = new URL(cfg.baseUrl)
+    base.protocol = base.protocol === "https:" ? "wss:" : "ws:"
+    base.pathname = `${base.pathname.replace(/\/+$/, "")}/ws`
+    base.search = `clientId=${encodeURIComponent(clientId)}`
+    url = base.toString()
+  } catch {
+    return undefined
+  }
+  let socket: WebSocket
+  try {
+    socket = new WebSocket(url)
+  } catch {
+    return undefined
+  }
+
+  let settled = false
+  const ready = new Promise<void>((resolve) => {
+    const timer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      resolve()
+    }, 1000)
+    timer.unref?.()
+    const finish = () => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve()
+    }
+    socket.addEventListener("open", finish, { once: true })
+    socket.addEventListener("error", finish, { once: true })
+    socket.addEventListener("close", finish, { once: true })
+  })
+  socket.addEventListener("message", (event: MessageEvent) => {
+    if (typeof event.data === "string") onMessage(event.data)
+  })
+  socket.addEventListener("error", () => {})
+
+  return {
+    ready,
+    close: () => {
+      try {
+        socket.close()
+      } catch {
+        // Already closed.
+      }
+    },
+  }
+}
+
 export async function isRunning(cfg: ComfyConfig, ms = 2500): Promise<boolean> {
   try {
     const stats = await getJson(`${cfg.baseUrl}/system_stats`, ms)
@@ -2416,8 +2549,33 @@ async function submitAndWait(
   if (signal?.aborted) throw new Error("Cancelled.")
   const release = await acquireComfySlot(cfg, onProgress, signal)
   let promptId = ""
+  let socket: ComfySocketHandle | undefined
+  let socketDone = false
+  let lastStatus = ""
+  let progressChain: Promise<void> = Promise.resolve()
+  const tracker = new ComfyProgressTracker()
+  const emitStatus = (status: string): Promise<void> => {
+    if (!status || status === lastStatus) return progressChain
+    lastStatus = status
+    progressChain = progressChain
+      .then(async () => {
+        await onProgress?.(status)
+      })
+      .catch(() => {})
+    return progressChain
+  }
+
   try {
     const clientId = `opencode-${Date.now()}-${Math.floor(Math.random() * 1e6)}`
+    if (onProgress) {
+      socket = openComfySocket(cfg, clientId, (raw) => {
+        if (socketDone) return
+        const status = tracker.handleRaw(raw)
+        if (status) void emitStatus(status)
+      })
+      if (socket) await socket.ready
+    }
+    if (signal?.aborted) throw new Error("Cancelled.")
     const submit = await fetch(`${cfg.baseUrl}/prompt`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -2430,10 +2588,10 @@ async function submitAndWait(
       throw new Error(`ComfyUI rejected the workflow: ${JSON.stringify(detail).slice(0, 800)}`)
     }
     promptId = submitted.prompt_id
+    tracker.setPromptId(promptId)
 
     const deadline = started + cfg.generationTimeoutMs
     let entry: any
-    let lastStatus = ""
     let failures = 0
     while (Date.now() < deadline) {
       if (signal?.aborted) throw new Error("Cancelled.")
@@ -2445,9 +2603,10 @@ async function submitAndWait(
         const queue = await getJson(`${cfg.baseUrl}/queue`, 5000)
         failures = 0
         const status = queueProgressStatus(queue, promptId)
-        if (status !== lastStatus) {
-          lastStatus = status
-          await onProgress?.(status)
+        // Once the socket has delivered real step counts, don't overwrite them
+        // with the coarser queue-only "Rendering" status.
+        if (!(tracker.hasStepProgress() && status.startsWith("Rendering (queue:"))) {
+          await emitStatus(status)
         }
       } catch {
         // A few missed polls are normal while the server swaps models; a long
@@ -2466,10 +2625,13 @@ async function submitAndWait(
         `Timed out after ${Math.round((Date.now() - started) / 1000)}s waiting for ComfyUI.`,
       )
     }
+    await progressChain
     const failure = executionError(entry)
     if (failure) throw new Error(`ComfyUI failed: ${failure}`)
     return { promptId, entry }
   } finally {
+    socketDone = true
+    socket?.close()
     release()
   }
 }

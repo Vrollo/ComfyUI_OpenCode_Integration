@@ -1166,9 +1166,12 @@ reports `queue: {running, pending}` and an `idle` block (`timeoutMinutes`,
   PNG as `Tool.FileContent` data URL(s) alongside the text summary, so the
   TUI/desktop can show thumbnails instead of only paths. Batch calls include all
   rendered files.
-- **Progress is coarse** — the status line reports queue position, Rendering or
-  Waiting, not per-step counts. Rendering a 1024² image takes ~15 s, so this is
-  rarely a problem.
+- **Per-step progress over WebSocket** — before/while waiting the status line
+  reports queue position (`Queued: position 2 of 3 (1 running)`); once execution
+  starts, a WebSocket connected to `/ws?clientId=…` reads ComfyUI `progress` and
+  `progress_state` events and reports real step counts
+  (`Rendering 12/30`). If the socket cannot connect, polling `/queue` and
+  `/history` still provides Rendering/Waiting fallback status.
 - **Upscaling uploads, then cleans up.** The source PNG is posted to ComfyUI's
   `input/` for the pass and deleted once the graph finishes, so `input/` does
   not fill with copies. Its output copy is removed like any other render.
@@ -1265,7 +1268,7 @@ not necessarily lower value — they are newer asks.
 | 5 | **Sampler/scheduler/CFG/LoRA overrides** | *Done.* LoRA chains plus per-call `sampler`, `scheduler`, `cfg` and `shift` (Z-Image) on generate/edit; actual values recorded. FLUX uses Flux2Scheduler. | S–M |
 | 6 | **Second-pass upscale** | *Done.* `comfy_upscale` runs `UpscaleModelLoader` + `ImageUpscaleWithModel` on an existing render (RealESRGAN 2x/4x), preserving composition; measured 512² → 2048² in 2.8 s. A latent/tiled upscale pass for 4K–8K output remains open. | S |
 | 7 | **Idle shutdown** | *Done.* Auto-stops ComfyUI after the last activity once `idleTimeoutMinutes` passes (default 15; env `COMFYUI_IDLE_TIMEOUT_MINUTES`, 0 disables). Skips while a local request is active or the ComfyUI queue is busy; `comfy_status.idle` reports state. | S |
-| 8 | **Per-step progress over WebSocket** | `/ws?clientId=…` gives `progress` events; nicer than polling, and lets long renders show a real bar. | M |
+| 8 | **Per-step progress over WebSocket** | *Done.* `submitAndWait` connects `/ws?clientId=…` with the submitting client id, parses `progress` and `progress_state` events into `Rendering 12/30` statuses, filters prompt ids and duplicate/utility 0/1 transitions, and keeps polling `/queue` + `/history` as fallback. Verified live (FLUX2: `Rendering 1/4` → `4/4`) and with a stub WebSocket in tests. | M |
 | 9 | **Cancellation** | *Done.* `context.signal` is wired to `POST /interrupt`; stopping the session aborts the render with `Cancelled`. | S |
 | 10 | **PNG metadata + sidecar + seed reuse** | *Done.* `comfy_local` iTXt chunk plus a `<file>.png.json` sidecar; `seed_from` accepts a path or `"last"` and falls back to ComfyUI's workflow chunk, then the filename. Output caching remains open — a correct cache key needs sampler, scheduler and CFG too. | S |
 | 11 | **Return the image as file content** | *Done.* Image-producing tools return a text part plus `Tool.FileContent` PNG data URLs (`mime: image/png`, basename), so the TUI/desktop can render thumbnails; batch/reference/frame-set results include every image. | S |

@@ -235,6 +235,61 @@ function sendJson(res: any, body: unknown, status = 200): void {
   res.end(JSON.stringify(body))
 }
 
+function attachStubWebSocket(server: any) {
+  const sockets = new Map<string, any>()
+  server.on("upgrade", (req: any, socket: any) => {
+    const key = String(req.headers["sec-websocket-key"] ?? "")
+    const accept = createHash("sha1")
+      .update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
+      .digest("base64")
+    socket.write(
+      [
+        "HTTP/1.1 101 Switching Protocols",
+        "Upgrade: websocket",
+        "Connection: Upgrade",
+        `Sec-WebSocket-Accept: ${accept}`,
+        "",
+        "",
+      ].join("\r\n"),
+    )
+    const url = new URL(req.url ?? "/", "http://127.0.0.1")
+    const clientId = url.searchParams.get("clientId") ?? ""
+    sockets.set(clientId, socket)
+    socket.on("data", () => {})
+    socket.on("close", () => {
+      if (sockets.get(clientId) === socket) sockets.delete(clientId)
+    })
+    socket.on("error", () => {})
+  })
+  return {
+    send(clientId: string, message: unknown): boolean {
+      const socket = sockets.get(clientId)
+      if (!socket || socket.destroyed) return false
+      const payload = Buffer.from(JSON.stringify(message))
+      let header: Buffer
+      if (payload.length < 126) {
+        header = Buffer.from([0x81, payload.length])
+      } else if (payload.length < 65536) {
+        header = Buffer.alloc(4)
+        header[0] = 0x81
+        header[1] = 126
+        header.writeUInt16BE(payload.length, 2)
+      } else {
+        header = Buffer.alloc(10)
+        header[0] = 0x81
+        header[1] = 127
+        header.writeBigUInt64BE(BigInt(payload.length), 2)
+      }
+      socket.write(Buffer.concat([header, payload]))
+      return true
+    },
+    destroyAll() {
+      for (const socket of sockets.values()) socket.destroy()
+      sockets.clear()
+    },
+  }
+}
+
 async function startStubComfy(golden: Buffer) {
   let submittedGraph: any
   const promptId = "stub-prompt-1"
@@ -279,11 +334,24 @@ async function startStubComfy(golden: Buffer) {
       const payload = JSON.parse(Buffer.concat(chunks).toString("utf8"))
       submittedGraph = payload.prompt
       sendJson(res, { prompt_id: promptId })
+      ws.send(payload.client_id, {
+        type: "execution_start",
+        data: { prompt_id: promptId },
+      })
+      ws.send(payload.client_id, {
+        type: "progress",
+        data: { value: 1, max: 4, prompt_id: promptId, node: "10" },
+      })
+      ws.send(payload.client_id, {
+        type: "progress",
+        data: { value: 2, max: 4, prompt_id: promptId, node: "10" },
+      })
       return
     }
     res.writeHead(404)
     res.end("not found")
   })
+  const ws = attachStubWebSocket(server)
 
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
   const address = server.address()
@@ -291,10 +359,12 @@ async function startStubComfy(golden: Buffer) {
   return {
     baseUrl: `http://127.0.0.1:${port}`,
     graph: () => submittedGraph,
-    close: () =>
-      new Promise<void>((resolve, reject) => {
+    close: async () => {
+      ws.destroyAll()
+      await new Promise<void>((resolve, reject) => {
         server.close((err) => (err ? reject(err) : resolve()))
-      }),
+      })
+    },
   }
 }
 
@@ -359,6 +429,7 @@ test("concurrent generate calls serialize and report queue progress", async () =
     res.writeHead(404)
     res.end("not found")
   })
+  const ws = attachStubWebSocket(server)
 
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
   const address = server.address()
@@ -394,6 +465,7 @@ test("concurrent generate calls serialize and report queue progress", async () =
     assert.match(progress[1].join(" | "), /Waiting for another local ComfyUI request to finish/)
     assert.deepEqual(await getQueueSummary(stubCfg), { running: 0, pending: 0 })
   } finally {
+    ws.destroyAll()
     await new Promise<void>((resolve, reject) => {
       server.close((err) => (err ? reject(err) : resolve()))
     })
@@ -409,20 +481,30 @@ test("golden render at fixed seed through a stub ComfyUI server", async () => {
   const sessionDir = mkdtempSync(join(tmpdir(), "comfy-stub-session-"))
   try {
     const stubCfg: ComfyConfig = { ...cfg, baseUrl: stub.baseUrl }
-    const results = await generate(stubCfg, sessionDir, {
-      prompt: GOLDEN_PROMPT,
-      model: "flux2",
-      width: 256,
-      height: 256,
-      steps: 4,
-      seed: 424242,
-      path: "out/golden.png",
-      autoStart: false,
-    })
+    const progress: string[] = []
+    const results = await generate(
+      stubCfg,
+      sessionDir,
+      {
+        prompt: GOLDEN_PROMPT,
+        model: "flux2",
+        width: 256,
+        height: 256,
+        steps: 4,
+        seed: 424242,
+        path: "out/golden.png",
+        autoStart: false,
+      },
+      (status) => {
+        progress.push(status)
+      },
+    )
 
     assert.equal(results.length, 1)
     assert.equal(results[0].model, "FLUX 2 Klein 4B")
     assert.equal(results[0].seed, 424242)
+    assert.equal(progress.includes("Rendering 1/4"), true)
+    assert.equal(progress.includes("Rendering 2/4"), true)
 
     // The submitted workflow is wired to the fixed seed and FLUX2 loaders.
     const graph = stub.graph()
