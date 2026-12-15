@@ -112,9 +112,8 @@ const IMAGE_SCHEMA = {
     },
     style: {
       type: "string",
-      enum: Object.keys(STYLES),
       description:
-        "Style preset; when model is omitted, the style's default model is used (flux2 for photoreal/cinematic/anime/3d/ink/manga/manga-color/pixel, sdxl for illustration/product/graphic/watercolor/vintage/blueprint). Z-Image and FLUX get a natural-language lead-in; SDXL gets a keyword suffix and style negatives merged with yours. Pass model explicitly to override. Skip it when the prompt already names the style.",
+        "Style preset; project .opencode/comfy.json can override or add style ids (comfy_status lists the active catalog). Built-ins: photoreal, cinematic, illustration, anime, 3d, product, graphic, watercolor, ink, manga, manga-color, pixel, vintage, blueprint. When model is omitted, the style's default model is used (flux2 for photoreal/cinematic/anime/3d/ink/manga/manga-color/pixel, sdxl for illustration/product/graphic/watercolor/vintage/blueprint). Z-Image and FLUX get a natural-language lead-in; SDXL gets a keyword suffix and style negatives merged with yours. Pass model explicitly to override. Skip it when the prompt already names the style.",
     },
     negative_preset: {
       type: "string",
@@ -136,7 +135,7 @@ const IMAGE_SCHEMA = {
         additionalProperties: false,
       },
       description:
-        "LoRA chain applied in order (SDXL only). A project stylePacks entry can bind a LoRA to a style; explicit loras are applied after it.",
+        "LoRA chain applied in order (SDXL, FLUX2/FLUX3 and Z-Image via LoraLoader; use LoRAs compatible with the selected model family). A project stylePacks entry can bind a LoRA to a style; explicit loras are applied after it.",
     },
     control_image: {
       type: "string",
@@ -387,8 +386,8 @@ export default Plugin.define({
             },
             style: {
               type: "string",
-              enum: Object.keys(STYLES),
-              description: "Optional style preset.",
+              description:
+                "Optional style preset (built-in or project-defined; comfy_status lists the active catalog).",
             },
             negative_preset: {
               type: "string",
@@ -720,8 +719,8 @@ export default Plugin.define({
             },
             style: {
               type: "string",
-              enum: Object.keys(STYLES),
-              description: "Optional style preset applied to the edit prompt.",
+              description:
+                "Optional style preset applied to the edit prompt (built-in or project-defined; comfy_status lists the active catalog).",
             },
             negative_preset: {
               type: "string",
@@ -742,7 +741,7 @@ export default Plugin.define({
                 required: ["name"],
                 additionalProperties: false,
               },
-              description: "LoRA chain for the edit (SDXL only).",
+              description: "LoRA chain for the edit (SDXL, FLUX2/FLUX3, Z-Image; match the LoRA to the model family).",
             },
             sampler: { type: "string", description: "Sampler override." },
             scheduler: { type: "string", description: "Scheduler override (Z-Image/SDXL)." },

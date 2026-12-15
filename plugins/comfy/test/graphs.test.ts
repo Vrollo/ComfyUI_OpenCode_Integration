@@ -154,6 +154,35 @@ test("generate graph snapshot: flux2", () => {
   expectSnapshot("generate-flux2", buildGraph(cfg, "flux2", { ...generateBase, steps: 4 }))
 })
 
+test("generate graph snapshots: LoRA chain on Z-Image and FLUX families", () => {
+  const lora = [
+    {
+      name: "style-lora.safetensors",
+      strength: 0.8,
+      strengthClip: 0.6,
+    },
+  ]
+  expectSnapshot(
+    "generate-z-image-turbo-lora",
+    buildGraph(cfg, "z-image-turbo", { ...generateBase, steps: 8, loras: lora }),
+  )
+  expectSnapshot(
+    "generate-flux2-lora",
+    buildGraph(cfg, "flux2", { ...generateBase, steps: 4, loras: lora }),
+  )
+  expectSnapshot(
+    "generate-flux3-lora-references",
+    buildGraph(cfg, "flux3", {
+      ...generateBase,
+      width: 768,
+      height: 768,
+      steps: 30,
+      loras: lora,
+      references: ["ref-a.png"],
+    }),
+  )
+})
+
 const editBase = {
   image: "source.png",
   prompt: "make it snow at night",
@@ -190,6 +219,23 @@ test("edit graph snapshot: sdxl box mask + LoRA chain", () => {
           name: "pixel-art-xl.safetensors",
           strength: 0.9,
           strengthClip: 0.9,
+        },
+      ],
+    }),
+  )
+})
+
+test("edit graph snapshot: flux3 LoRA", () => {
+  expectSnapshot(
+    "edit-flux3-lora",
+    buildEditGraph(cfg, "flux3", {
+      ...editBase,
+      steps: 30,
+      loras: [
+        {
+          name: "style-lora.safetensors",
+          strength: 0.8,
+          strengthClip: 0.6,
         },
       ],
     }),

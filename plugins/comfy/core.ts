@@ -687,6 +687,7 @@ export interface ResolvedLora {
 interface ProjectConfig {
   outputDir?: string
   stylePacks?: Record<string, StylePackConfig>
+  styles?: Record<string, unknown>
 }
 
 function readProjectConfig(path: string): { config?: ProjectConfig; error?: string } {
@@ -1209,8 +1210,117 @@ export const STYLE_DEFAULT_MODELS: Record<string, string> = {
   blueprint: "sdxl",
 }
 
+export type StyleSource = "builtin" | "project" | "project-local"
+
+export interface StyleCatalog {
+  styles: Record<string, StylePreset>
+  defaultModels: Record<string, string>
+  sources: Record<string, StyleSource>
+  errors: string[]
+}
+
+const STYLE_STRING_FIELDS = ["label", "description", "leadIn", "keywords", "negatives"] as const
+
+function applyStyleOverrides(
+  file: string,
+  source: Exclude<StyleSource, "builtin">,
+  rawStyles: unknown,
+  styles: Record<string, StylePreset>,
+  defaultModels: Record<string, string>,
+  sources: Record<string, StyleSource>,
+  errors: string[],
+): void {
+  if (rawStyles === undefined) return
+  if (!rawStyles || typeof rawStyles !== "object" || Array.isArray(rawStyles)) {
+    errors.push(`${file}: styles must be an object`)
+    return
+  }
+  for (const [rawId, rawEntry] of Object.entries(rawStyles as Record<string, unknown>)) {
+    const id = rawId.trim()
+    if (!id) {
+      errors.push(`${file}: styles keys must be non-empty`)
+      continue
+    }
+    if (!rawEntry || typeof rawEntry !== "object" || Array.isArray(rawEntry)) {
+      errors.push(`${file}: styles.${id} must be an object`)
+      continue
+    }
+    const entry = rawEntry as Record<string, unknown>
+    const base = styles[id] ?? { label: id, description: "" }
+    const next: StylePreset = { ...base }
+    let touched = false
+    for (const field of STYLE_STRING_FIELDS) {
+      if (entry[field] === undefined) continue
+      if (typeof entry[field] !== "string") {
+        errors.push(`${file}: styles.${id}.${field} must be a string`)
+        continue
+      }
+      ;(next as unknown as Record<string, unknown>)[field] = entry[field]
+      touched = true
+    }
+    if (entry.defaultModel !== undefined) {
+      if (typeof entry.defaultModel !== "string" || !MODELS[entry.defaultModel]) {
+        errors.push(
+          `${file}: styles.${id}.defaultModel must be one of ${Object.keys(MODELS).join(", ")}`,
+        )
+      } else {
+        defaultModels[id] = entry.defaultModel
+        touched = true
+      }
+    }
+    if (touched) {
+      styles[id] = next
+      sources[id] = source
+    }
+  }
+}
+
+/**
+ * Merge built-in style presets with project `.opencode/comfy.json` and
+ * local `.opencode/comfy.local.json` overrides (local wins). Entry fields
+ * merge over built-ins; new ids extend the catalog. Read per call.
+ */
+export function resolveStyles(sessionDir: string): StyleCatalog {
+  const styles: Record<string, StylePreset> = {}
+  for (const [id, preset] of Object.entries(STYLES)) styles[id] = { ...preset }
+  const defaultModels: Record<string, string> = { ...STYLE_DEFAULT_MODELS }
+  const sources: Record<string, StyleSource> = {}
+  for (const id of Object.keys(STYLES)) sources[id] = "builtin"
+  const errors: string[] = []
+
+  const sharedFile = join(sessionDir, ".opencode", "comfy.json")
+  const localFile = join(sessionDir, ".opencode", "comfy.local.json")
+  const shared = readProjectConfig(sharedFile)
+  const local = readProjectConfig(localFile)
+  if (shared.error) errors.push(shared.error)
+  if (local.error) errors.push(local.error)
+  applyStyleOverrides(
+    sharedFile,
+    "project",
+    shared.config?.styles,
+    styles,
+    defaultModels,
+    sources,
+    errors,
+  )
+  applyStyleOverrides(
+    localFile,
+    "project-local",
+    local.config?.styles,
+    styles,
+    defaultModels,
+    sources,
+    errors,
+  )
+  return { styles, defaultModels, sources, errors }
+}
+
 /** Model used when the caller leaves `model` unset: style default, else Z-Image. */
-export function defaultModelForStyle(style?: string): string {
+export function defaultModelForStyle(style?: string, sessionDir?: string): string {
+  if (style && sessionDir) {
+    const catalog = resolveStyles(sessionDir)
+    if (catalog.defaultModels[style]) return catalog.defaultModels[style]
+  }
   return (style && STYLE_DEFAULT_MODELS[style]) || "z-image-turbo"
 }
 
@@ -1267,10 +1377,11 @@ export function applyStyle(
   model: string,
   prompt: string,
   negativePrompt: string,
+  styles: Record<string, StylePreset> = STYLES,
 ): { prompt: string; negativePrompt: string; style: string } {
-  const preset = STYLES[style]
+  const preset = styles[style]
   if (!preset) {
-    throw new Error(`Unknown style "${style}". Available: ${Object.keys(STYLES).join(", ")}`)
+    throw new Error(`Unknown style "${style}". Available: ${Object.keys(styles).join(", ")}`)
   }
 
   if (model !== "sdxl") {
@@ -1472,6 +1583,35 @@ function pickFile(
 
 type Graph = Record<string, { class_type: string; inputs: Record<string, unknown> }>
 
+/** Append a chain of LoraLoader nodes and return the patched model/clip refs. */
+function appendLoraChain(
+  graph: Graph,
+  startId: number,
+  initialModel: [string, number],
+  initialClip: [string, number],
+  loras: ResolvedLora[] | undefined,
+): { modelRef: [string, number]; clipRef: [string, number]; nextId: number } {
+  let modelRef = initialModel
+  let clipRef = initialClip
+  let nextId = startId
+  for (const lora of loras ?? []) {
+    const id = String(nextId++)
+    graph[id] = {
+      class_type: "LoraLoader",
+      inputs: {
+        model: modelRef,
+        clip: clipRef,
+        lora_name: lora.name,
+        strength_model: lora.strength,
+        strength_clip: lora.strengthClip,
+      },
+    }
+    modelRef = [id, 0]
+    clipRef = [id, 1]
+  }
+  return { modelRef, clipRef, nextId }
+}
+
 export function buildGraph(
   cfg: ComfyConfig,
   model: string,
@@ -1502,7 +1642,7 @@ export function buildGraph(
     )
     const clip = pickFile(cfg, spec.clipDir, process.env.COMFYUI_ZIMAGE_CLIP || spec.clip, spec.clipPattern)
     const vae = pickFile(cfg, spec.vaeDir, process.env.COMFYUI_ZIMAGE_VAE || spec.vae, spec.vaePattern)
-    return {
+    const graph: Graph = {
       "1": { class_type: "UNETLoader", inputs: { unet_name: unet, weight_dtype: "default" } },
       "2": {
         class_type: "CLIPLoader",
@@ -1534,6 +1674,12 @@ export function buildGraph(
       "9": { class_type: "VAEDecode", inputs: { samples: ["8", 0], vae: ["3", 0] } },
       "10": { class_type: "SaveImage", inputs: { images: ["9", 0], filename_prefix: "opencode" } },
     }
+    if (input.loras?.length) {
+      const chain = appendLoraChain(graph, 11, ["1", 0], ["2", 0], input.loras)
+      graph["4"].inputs.clip = chain.clipRef
+      graph["7"].inputs.model = chain.modelRef
+    }
+    return graph
   }
 
   if (model === "flux3" || model === "flux2") {
@@ -1599,8 +1745,16 @@ export function buildGraph(
       "13": { class_type: "SaveImage", inputs: { images: ["12", 0], filename_prefix: "opencode" } },
     }
 
+    let nextId = 14
+    if (input.loras?.length) {
+      const chain = appendLoraChain(graph, nextId, ["1", 0], ["2", 0], input.loras)
+      graph["4"].inputs.clip = chain.clipRef
+      graph["5"].inputs.clip = chain.clipRef
+      graph["9"].inputs.model = chain.modelRef
+      nextId = chain.nextId
+    }
+
     if (input.references?.length) {
-      let nextId = 14
       let positive: [string, number] = ["4", 0]
       let negative: [string, number] = ["5", 0]
       for (const name of input.references) {
@@ -3033,6 +3187,25 @@ export function buildEditGraph(cfg: ComfyConfig, model: string, opts: EditGraphO
     nodes[id] = { class_type, inputs }
     return id
   }
+  const addLoraChain = (
+    initialModel: [string, number],
+    initialClip: [string, number],
+  ): { modelRef: [string, number]; clipRef: [string, number] } => {
+    let modelRef: [string, number] = initialModel
+    let clipRef: [string, number] = initialClip
+    for (const lora of opts.loras ?? []) {
+      const id = add("LoraLoader", {
+        model: modelRef,
+        clip: clipRef,
+        lora_name: lora.name,
+        strength_model: lora.strength,
+        strength_clip: lora.strengthClip,
+      })
+      modelRef = [id, 0]
+      clipRef = [id, 1]
+    }
+    return { modelRef, clipRef }
+  }
 
   let modelRef: [string, number]
   let vaeRef: [string, number]
@@ -3058,9 +3231,16 @@ export function buildEditGraph(cfg: ComfyConfig, model: string, opts: EditGraphO
     const vae = add("VAELoader", {
       vae_name: pickFile(cfg, spec.vaeDir, process.env.COMFYUI_ZIMAGE_VAE || spec.vae, spec.vaePattern),
     })
-    positive = add("CLIPTextEncode", { clip: [clip, 0], text: opts.prompt })
+    const chain = addLoraChain([unet, 0], [clip, 0])
+    positive = add("CLIPTextEncode", { clip: chain.clipRef, text: opts.prompt })
     negative = add("ConditioningZeroOut", { conditioning: [positive, 0] })
-    modelRef = [add("ModelSamplingAuraFlow", { model: [unet, 0], shift: opts.shift ?? spec.shift ?? 3 }), 0]
+    modelRef = [
+      add("ModelSamplingAuraFlow", {
+        model: chain.modelRef,
+        shift: opts.shift ?? spec.shift ?? 3,
+      }),
+      0,
+    ]
     vaeRef = [vae, 0]
   } else if (model === "flux3" || model === "flux2") {
     const envPrefix = model === "flux3" ? "FLUX3" : "FLUX2"
@@ -3092,9 +3272,10 @@ export function buildEditGraph(cfg: ComfyConfig, model: string, opts: EditGraphO
         spec.vaePattern,
       ),
     })
-    positive = add("CLIPTextEncode", { clip: [clip, 0], text: opts.prompt })
-    negative = add("CLIPTextEncode", { clip: [clip, 0], text: opts.negativePrompt })
-    modelRef = [unet, 0]
+    const chain = addLoraChain([unet, 0], [clip, 0])
+    positive = add("CLIPTextEncode", { clip: chain.clipRef, text: opts.prompt })
+    negative = add("CLIPTextEncode", { clip: chain.clipRef, text: opts.negativePrompt })
+    modelRef = chain.modelRef
     vaeRef = [vae, 0]
   } else {
     const ckpt = add("CheckpointLoaderSimple", {
@@ -3106,21 +3287,10 @@ export function buildEditGraph(cfg: ComfyConfig, model: string, opts: EditGraphO
         opts.modelFile,
       ),
     })
-    let clipRef: [string, number] = [ckpt, 1]
-    modelRef = [ckpt, 0]
-    for (const lora of opts.loras ?? []) {
-      const id = add("LoraLoader", {
-        model: modelRef,
-        clip: clipRef,
-        lora_name: lora.name,
-        strength_model: lora.strength,
-        strength_clip: lora.strengthClip,
-      })
-      modelRef = [id, 0]
-      clipRef = [id, 1]
-    }
-    positive = add("CLIPTextEncode", { clip: clipRef, text: opts.prompt })
-    negative = add("CLIPTextEncode", { clip: clipRef, text: opts.negativePrompt })
+    const chain = addLoraChain([ckpt, 0], [ckpt, 1])
+    modelRef = chain.modelRef
+    positive = add("CLIPTextEncode", { clip: chain.clipRef, text: opts.prompt })
+    negative = add("CLIPTextEncode", { clip: chain.clipRef, text: opts.negativePrompt })
     vaeRef = [ckpt, 2]
   }
 
@@ -3215,7 +3385,13 @@ export async function edit(
   let negativePrompt = input.negativePrompt ?? recorded?.negativePrompt ?? ""
   let style: string | undefined
   if (input.style) {
-    const styled = applyStyle(input.style, model, prompt, negativePrompt)
+    const styled = applyStyle(
+      input.style,
+      model,
+      prompt,
+      negativePrompt,
+      resolveStyles(sessionDir).styles,
+    )
     prompt = styled.prompt
     negativePrompt = styled.negativePrompt
     style = styled.style
@@ -3239,10 +3415,6 @@ export async function edit(
       : []),
     ...(input.loras ?? []),
   ])
-  if (resolvedLoras.length > 0 && model !== "sdxl") {
-    throw new Error("LoRA chains are wired for sdxl only; FLUX/Z-Image LoRA support is still open.")
-  }
-
   const steps = Math.min(Math.max(Math.round(input.steps ?? spec.steps), 1), 60)
   const strength = Math.min(Math.max(Number(input.strength ?? 0.35), 0.05), 0.95)
 
@@ -4013,7 +4185,7 @@ export async function generate(
 ): Promise<GenerateResult[]> {
   const replay = input.replayFrom ? resolveReplaySource(sessionDir, input.replayFrom) : undefined
   const requested = mergeReplayInput(input, replay)
-  const model = requested.model ?? defaultModelForStyle(input.style)
+  const model = requested.model ?? defaultModelForStyle(input.style, sessionDir)
   const spec = MODELS[model]
   if (!spec) throw new Error(`Unknown model "${model}". Available: ${Object.keys(MODELS).join(", ")}`)
 
@@ -4048,7 +4220,13 @@ export async function generate(
         "style applies to a prompt, and replay_from already restores the recorded one. Pass prompt to restyle the replay.",
       )
     }
-    const styled = applyStyle(input.style, model, prompt, negativePrompt)
+    const styled = applyStyle(
+      input.style,
+      model,
+      prompt,
+      negativePrompt,
+      resolveStyles(sessionDir).styles,
+    )
     prompt = styled.prompt
     negativePrompt = styled.negativePrompt
     style = styled.style
@@ -4073,10 +4251,6 @@ export async function generate(
       : []),
     ...requestedLoras,
   ])
-  if (resolvedLoras.length > 0 && model !== "sdxl") {
-    throw new Error("LoRA chains are wired for sdxl only; FLUX/Z-Image LoRA support is still open.")
-  }
-
   let controlSpec: { path: string; model: string; strength: number } | undefined
   const controlSource = input.controlImage ?? replay?.control?.image
   if (controlSource) {
@@ -4337,12 +4511,19 @@ export function describeConfig(cfg: ComfyConfig, sessionDir?: string) {
     promptUpsamplers: listPromptUpsamplers(cfg),
     idle: describeIdleState(cfg),
     stylePacks: describeStylePacks(sessionDir ?? process.cwd()),
-    styles: Object.entries(STYLES).map(([id, style]) => ({
-      id,
-      label: style.label,
-      description: style.description,
-      defaultModel: STYLE_DEFAULT_MODELS[id] ?? null,
-    })),
+    ...(() => {
+      const catalog = resolveStyles(sessionDir ?? process.cwd())
+      return {
+        styles: Object.entries(catalog.styles).map(([id, style]) => ({
+          id,
+          label: style.label,
+          description: style.description,
+          defaultModel: catalog.defaultModels[id] ?? null,
+          source: catalog.sources[id] ?? "builtin",
+        })),
+        styleConfigErrors: catalog.errors,
+      }
+    })(),
     negativePresets: Object.entries(NEGATIVE_PRESETS).map(([id, preset]) => ({
       id,
       label: preset.label,

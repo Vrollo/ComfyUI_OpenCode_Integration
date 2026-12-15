@@ -53,7 +53,8 @@ repeats prompt/model/size/steps/seed, explicit fields override), `aspect`
 1920×432), `style` (`photoreal`, `cinematic`, `illustration`, `anime`, `3d`,
 `product`, `graphic`, `watercolor`, `ink`, `manga`, `manga-color`, `pixel`,
 `vintage`, `blueprint`), `negative_preset` (`clean-textures`, SDXL/FLUX3 only), `lora`
-(`[{name, strength, strength_clip}]`, SDXL only), `control_image` /
+(`[{name, strength, strength_clip}]`, SDXL/FLUX2/FLUX3/Z-Image — match the LoRA
+to the model family), `control_image` /
 `control_strength` / `control_model` (SDXL ControlNet guide),
 `sampler`/`scheduler`/`cfg`/`shift` overrides, `enhance_prompt` (local qwen3.5
 upsampler), `count` (1–4 variations), `path`, `auto_start`.
@@ -61,9 +62,13 @@ upsampler), `count` (1–4 variations), `path`, `auto_start`.
 Skip `style` when the prompt already names the style. When `model` is omitted,
 the style chooses its default: `flux2` for photoreal, cinematic, anime, 3d, ink,
 manga, manga-color and pixel; `sdxl` for illustration, product, graphic,
-watercolor, vintage and blueprint. Pass `model` explicitly to override. Style
-placement is per model: Z-Image/FLUX get a natural-language lead-in, SDXL a
-keyword suffix plus style negatives merged with yours.
+watercolor, vintage and blueprint. Pass `model` explicitly to override. Project
+`.opencode/comfy.json` / `.opencode/comfy.local.json` `styles` can override
+string fields (`label`, `description`, `leadIn`, `keywords`, `negatives`) or add
+new style ids with `defaultModel`; local wins, `comfy_status.styles` lists the
+active catalog and `styleConfigErrors` reports invalid entries. Style placement
+is per model: Z-Image/FLUX get a natural-language lead-in, SDXL a keyword suffix
+plus style negatives merged with yours.
 
 For dependable media/pixel looks, bind a LoRA to a style in
 `.opencode/comfy.json`:
@@ -72,10 +77,11 @@ For dependable media/pixel looks, bind a LoRA to a style in
 { "stylePacks": { "pixel": { "lora": "pixel-art-xl.safetensors", "strength": 0.9 } } }
 ```
 
-`style: "pixel"` then applies tokens + LoRA; pass `model: "sdxl"` because the
-`pixel` default model is now `flux2`. Per-call `lora` chains apply after the
-pack. LoRAs are SDXL-only for now; `comfy_status` lists installed files and
-packs, and `replay_from` inherits the chain.
+`style: "pixel"` then applies tokens + LoRA; pass `model` matching the LoRA
+architecture (e.g. `sdxl` for the SDXL pixel-art LoRA, since `pixel` defaults
+to `flux2`). Per-call `lora` chains apply after the pack. LoRAs work on SDXL,
+FLUX2/FLUX3 and Z-Image (match the model family); `comfy_status` lists installed
+files and packs, and `replay_from` inherits the chain.
 
 Measured style routing (768², seed 7001 fox matrix + 2026-12-14 woman/lake
 three-model test): **FLUX2** is default for photoreal (draft → FLUX3 reference
@@ -213,9 +219,10 @@ Full routing table: `~/.config/opencode/plugins/comfy/README.md`, section
 Limits to state plainly:
 
 - Anime/manga, watercolor/ink and pixel art are SDXL **fine-tune/LoRA**
-  territory; bare SDXL is a draft. LoRA chains/style packs work on SDXL; only
-  the pixel test LoRA is installed, so other media styles need their own LoRA.
-  FLUX/Z-Image LoRA loading is not wired. For true pixel grids use
+  territory; bare SDXL is a draft. LoRA chains/style packs work on all model
+  families via `LoraLoader`; LoRAs are architecture-specific (an SDXL LoRA
+  won't patch FLUX/Z-Image). Test LoRAs are installed for SDXL/FLUX2/FLUX3/
+  Z-Image; for true pixel grids use
   `comfy_pixelate` after a 384–512 pixel-style source. Colour manga is FLUX2
   (`anime` or `manga-color`); FLUX2 `manga` is best with a colour-free prompt
   (SDXL is clean B/W line-art fallback); ink defaults to FLUX2; watercolor,
@@ -304,10 +311,10 @@ model recommendations:
 ```
 
 Read it when the user asks about enhancements, per-project output directories,
-licences, or which models to add next. Top planned items: FLUX/Z-Image LoRA
-loading, an SDXL IP-Adapter/PhotoMaker identity path, ControlNet on edits/masks,
-tiled 4K upscale, and a face/detail pass (small-subject faces lose their eyes at
-the 2048 cap; needs the inpaint checkpoint). A separate vector/SVG generation
+licences, or which models to add next. Top planned items: an SDXL
+IP-Adapter/PhotoMaker identity path, ControlNet on edits/masks, tiled 4K
+upscale, and a face/detail pass (small-subject faces lose their eyes at the
+2048 cap; needs the inpaint checkpoint). A separate vector/SVG generation
 tool is under investigation for editable, text-accurate layouts. Text generation
 and in-image lettering is also a future investigation (#35): compare a
 deterministic local `comfy_text` typesetting overlay (layers, anchors/safe

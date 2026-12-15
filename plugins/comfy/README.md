@@ -83,7 +83,7 @@ guarantees: a `/16` is worth spending before believing any of it.
 | `z-image-turbo` | Photoreal product, food, macro, portraits, architecture; soft/overcast light; short readable text; clean 1024² renders in ~15 s. | Heavy stylisation (anime, comic) without a LoRA; strong negative-prompt control; fine-grained multi-subject composition; very large scenes. CFG 1 and 8 steps leave little room to steer. | Describe the photograph: subject, material, lighting, lens, mood. "50mm photo, overcast window light, shallow depth of field" beats "masterpiece, 8k". |
 | `sdxl` | Stylised illustration, cartoon/comic, concept art, 3D/isometric render, and anything with community LoRAs or ControlNet; negatives actually work; CFG 7 follows long prompts more literally. | Photoreal detail and skin at 1024²; text rendering; hands and small faces; the base checkpoint alone is dated against Z-Image. | Pile on style keywords and negatives ("illustration, thick ink outlines, flat colour, no gradients"); use `negative_prompt` for what to remove. |
 | `flux2` | Fast FLUX drafts: 4 steps, CFG 1, ~3.5 s per 1024², Apache-2.0, references and edits; good prompt following for its size. Preferred photoreal/cinematic/anime/manga/pixel drafts; best colour manga/anime panels of the three — `style: "manga-color"` or `"anime"` produces a page-framed, cel-shaded panel that FLUX3 and SDXL cannot match for style accuracy. | Lower detail than FLUX3; negatives have no effect at CFG 1; distilled model, so fewer steps/less steering; not a final-quality model. | Natural sentences. Use it to iterate, then either repeat the prompt on `flux3` or pass the FLUX2 draft to `comfy_reference` on FLUX3 for a composition-preserving final — except for illustrated styles, where FLUX2 stays the better choice. |
-| `flux3` | Best overall: photoreal detail, materials, lighting, prompt adherence, and local edits (recolour one object, keep the rest). Handles wide banners cleanly. | Speed (~35 s per 1024²); needs 30 steps for fine texture; no LoRA/ControlNet ecosystem yet; heaviest model on disk. Do not use it for illustrated styles: a photo reference overrides manga/comic styling, and the `manga` preset hard-codes a black-and-white lead-in. | Describe the image in natural sentences, including what should stay ("the same car, now blue"). It is the least keyword-driven model. |
+| `flux3` | Best overall: photoreal detail, materials, lighting, prompt adherence, and local edits (recolour one object, keep the rest). Handles wide banners cleanly. | Speed (~35 s per 1024²); needs 30 steps for fine texture; smaller LoRA/ControlNet ecosystem than SDXL (LoRA loading works); heaviest model on disk. Do not use it for illustrated styles: a photo reference overrides manga/comic styling, and the `manga` preset hard-codes a black-and-white lead-in. | Describe the image in natural sentences, including what should stay ("the same car, now blue"). It is the least keyword-driven model. |
 
 FLUX 3 needs enough steps for fine texture, but steps only remove the coarse
 artifact. At 20 steps, asphalt showed a regular **4 px lattice** (a clear FFT
@@ -277,7 +277,7 @@ await tools.comfy_stop_server()
 | `aspect` | — | `square`, `portrait`, `landscape`, `phone`, `wallpaper`, `wide` (3:1), `banner` (1920×432). Fills missing width/height; one explicit side scales the other. |
 | `style` | — | `photoreal`, `cinematic`, `illustration`, `anime`, `3d`, `product`, `graphic`, `watercolor`, `ink`, `manga`, `manga-color`, `pixel`, `vintage`, `blueprint`. Placed per model and selects the default model when `model` is omitted (see style table); skip it if the prompt already names the style. |
 | `negative_preset` | — | `clean-textures`: merges dithering/grid negatives (SDXL/FLUX3 only; FLUX2 runs at CFG 1). |
-| `lora` | — | LoRA chain: `[{name, strength, strength_clip}]`, SDXL only; applied after any style pack. |
+| `lora` | — | LoRA chain: `[{name, strength, strength_clip}]`, supported on SDXL, FLUX2/FLUX3 and Z-Image via `LoraLoader`; match the LoRA to the model family. Applied after any style pack. |
 | `control_image` | — | ControlNet guide image (SDXL): line drawing/sketch/edges. Locks structure. |
 | `control_strength` | 1 | ControlNet strength 0–2. |
 | `control_model` | auto | Exact file in `models/controlnet`; defaults to scribble/lineart/canny. |
@@ -356,7 +356,7 @@ and `replay_from` refuses cropped files.
 | `mask_grow` | 0 | Expand the mask (px) to cover fringes. |
 | `mask_feather` | 12 (box), 0 (PNG) | Soften the mask edge (px) to hide the seam. |
 | `style` | — | Optional style preset for the edit prompt. |
-| `lora` | — | LoRA chain for the edit, SDXL only. |
+| `lora` | — | LoRA chain for the edit: SDXL, FLUX2/FLUX3, Z-Image (match family). |
 | `sampler` / `scheduler` / `cfg` / `shift` | model default | Per-call sampling overrides (shift is Z-Image only). |
 | `seed` | source's seed | Reproducible edits by default. |
 | `seed_from` | — | Another render's seed, or `"last"`. |
@@ -555,7 +555,30 @@ Pony LoRAs do not match the SDXL base.
 
 ### Style presets
 
-A fixed enum for now; project-file overrides are a later addition.
+Built-in ids are listed below; project `.opencode/comfy.json` / local
+`.opencode/comfy.local.json` can override fields or add new ids (local wins):
+
+```json
+{
+  "styles": {
+    "poster": {
+      "label": "Poster",
+      "description": "Bold flat poster look",
+      "leadIn": "A bold poster of",
+      "keywords": "poster, bold shapes, limited palette",
+      "negatives": "photo, 3d render",
+      "defaultModel": "flux2"
+    },
+    "anime": { "leadIn": "A custom anime scene of" }
+  }
+}
+```
+
+String fields (`label`, `description`, `leadIn`, `keywords`, `negatives`) and
+`defaultModel` (must be an installed model id) merge over the built-in preset;
+a new id becomes available as `style` immediately (`comfy_status.styles` lists
+the active catalog and `styleConfigErrors` reports invalid entries). The tool
+schema accepts style strings so project-defined ids work without a restart.
 
 | `style` | Default model | Look |
 | --- | --- | --- |
@@ -651,21 +674,38 @@ A project can bind a LoRA to a style id in `.opencode/comfy.json`:
 ```
 
 Selecting `style: "pixel"` then applies the prompt tokens **and** the LoRA.
-Pass `model: "sdxl"` with an SDXL LoRA/style pack, since the `pixel` default
-model is now `flux2`. `.opencode/comfy.local.json` overrides the shared file.
-The LoRA must exist in ComfyUI's `models/loras`; a missing file fails with the
-installed list.
+Pass `model` matching the LoRA's architecture (e.g. `sdxl` for the SDXL
+pixel-art LoRA; the `pixel` default model is `flux2`). `.opencode/comfy.local.json`
+overrides the shared file. The LoRA must exist in ComfyUI's `models/loras`; a
+missing file fails with the installed list.
 
-- **SDXL only for now.** FLUX/Z-Image LoRA support is still open.
+- **All families wired:** SDXL uses `LoraLoader` chains as before; FLUX2/FLUX3
+  and Z-Image insert `LoraLoader` nodes between the loaders and
+  `CLIPTextEncode`/model sampling, so both `lora` and `stylePacks` work on them.
+  Compatibility is per-asset: use a LoRA trained for the selected model family
+  (an SDXL LoRA will not patch a FLUX/Z-Image model meaningfully).
 - **Per-call chains:** `lora: [{ name, strength, strength_clip }]` applies after
   the style pack, so it can extend or neutralise it (`strength: 0`).
 - `comfy_status` lists `loras` and `stylePacks`; `comfy_list` shows `+N lora`.
 - LoRA metadata is recorded and inherited by `replay_from`.
 
-The test LoRA is `pixel-art-xl.safetensors` (CreativeML OpenRAIL-M, ~163 MB);
-check per-asset licences before shipping. Measured: plain "red fox" with the
-pixel LoRA at 1.0 became pixel art; a zero-strength chain reproduced the
-prompt-only result.
+Tested LoRAs (per-asset licences; check before shipping):
+
+- SDXL: `pixel-art-xl.safetensors` (CreativeML OpenRAIL-M, ~163 MB). Measured:
+  plain "red fox" at strength 1.0 became pixel art; zero strength reproduced the
+  prompt-only result.
+- FLUX2: `flux2-klein4b-pixelart-lora-v1-64px.safetensors`
+  (`minas2025/klein-4b-pixelart-lora`, Apache-2.0, ~64 MB; trigger `pxlrt`).
+  Use strength **0.125** in this ComfyUI: this diffusers PEFT file stores
+  `lora_alpha=4`/rank 32 only in metadata (no `.alpha` tensor), so ComfyUI
+  defaults alpha to 1.0 and strength 1.0 overdrives/collapses the image; 0.125
+  restores the intended 4/32 scale and produces clean pixel art.
+- FLUX3: `flux3-klein-angles-lora.safetensors`
+  (`akhaliq/flux-3-image-klein-angles-lora`, FLUX Kommunity License, ~77 MB;
+  camera-angle `<mva>` LoRA; strength 1.0 verified).
+- Z-Image: `z-image-turbo-realism-lora.safetensors`
+  (`suayptalha/Z-Image-Turbo-Realism-LoRA`, Apache-2.0, ~82 MB; trigger
+  `Realism`; strength 1.0 verified).
 
 ### True pixel art
 
@@ -1139,8 +1179,8 @@ and reported as `outputError` in `comfy_status`.
 
 This affects `comfy_generate`, `comfy_edit`, `comfy_list` and every `"last"`
 lookup; `comfy_upscale` still writes next to its source, and an explicit `path`
-always wins. The same project file can also hold `stylePacks` (see
-[Style packs](#style-packs-lora)).
+always wins. The same project file can also hold `styles` (project style
+overrides/new presets) and `stylePacks` (see [Style packs](#style-packs-lora)).
 
 `comfy_status` reports the resolved `home`, `python`, `configSource`
 (`env`/`config`/`auto`), `configFile`, plus `outputDir`, `outputSource`
@@ -1238,9 +1278,10 @@ reports `queue: {running, pending}`, an `idle` block (`timeoutMinutes`, `busy`,
   high zoom). A `negative_prompt: "checkerboard, dithering, pixel grid,
   pixelated noise, halftone"` reduced it ~6× in testing; smoothing in post also
   helps.
-- **LoRAs are SDXL-only.** `lora` and project style packs work on SDXL; FLUX/Z
-  LoRA loading is not wired. The extended media styles are prompt-only until a
-  pack binds a LoRA.
+- **LoRAs work on all model families**, but matching is per-asset: SDXL LoRAs
+  target SDXL checkpoints, FLUX2/FLUX3 LoRAs target their respective Klein
+  models, and Z-Image LoRAs target Z-Image. Incompatible LoRAs load with key
+  warnings or are ignored rather than adapting automatically.
 - **Reference conditioning is FLUX3/FLUX2 only.** `comfy_reference` keeps
   identity across new scenes, but there is no SDXL IP-Adapter/PhotoMaker path
   yet, and references guide rather than pixel-lock the subject.
@@ -1297,7 +1338,7 @@ not necessarily lower value — they are newer asks.
 | 12 | **JSON config file** | *Done.* `~/.config/opencode/comfy.json` with env overrides, auto-detection, and validation surfaced in `comfy_status`. | S |
 | 13 | **Per-project output directory** | *Done.* `.opencode/comfy.json` (shared) or `.opencode/comfy.local.json` (machine-specific) sets `outputDir`; precedence local > shared > `COMFYUI_OUTPUT_DIR` > `art/comfy`, read per call. Affects generate/edit/list/"last"; status reports the source. | M |
 | 14 | **Recent-render list** (`comfy_list`) | *Done.* Newest-first list with prompt, seed, model, size and steps; uses the same metadata chain, so pre-feature renders show up without sidecars. | S |
-| 15 | **Model profiles + style presets** | *Done (fixed enum + default model routing).* All 14 presets; each style selects a default model when `model` is omitted (`flux2` for photoreal/cinematic/anime/3d/ink/manga/manga-color/pixel; `sdxl` for illustration/product/graphic/watercolor/vintage/blueprint), and an explicit `model` still overrides. Tokens are placed per model and the id is recorded; project-file overrides remain open. | S–M |
+| 15 | **Model profiles + style presets** | *Done (built-in catalog + project overrides + default model routing).* All 14 built-in presets; project `.opencode/comfy.json` / local `comfy.local.json` `styles` can override string fields or add new ids with `defaultModel`, local wins; tool schema accepts style strings so project ids work without restart; `comfy_status.styles` shows source/defaultModel and `styleConfigErrors` reports invalid entries. Each style selects its default model when `model` is omitted; explicit `model` overrides. Live verified with a project-defined `poster-test` style (default flux2). | S–M |
 | 16 | **Aspect-ratio presets** | *Done.* `square`, `portrait`, `landscape`, `phone`, `wallpaper`, `wide` (3:1) and `banner` (1920×432); one explicit side scales the other. | S |
 | 17 | **Prompt enhancement** | *Done.* `enhance_prompt: true` runs the installed qwen3.5_9b upsampler locally via `TextGenerate` (the ComfyUI Prompt Enhance blueprint uses Gemini instead). Original kept as `basePrompt`. | S |
 | 18 | **Output hygiene** | *Done.* The plugin deletes ComfyUI's `output/opencode_*` duplicate after saving; `keepComfyOutput`/`COMFYUI_KEEP_OUTPUT` opts out. Upscale uploads were already cleaned. | S |
@@ -1307,7 +1348,7 @@ not necessarily lower value — they are newer asks.
 | 22 | **Replay from metadata** (`replay_from`) | *Done.* Re-renders with the recorded prompt, model, size, steps and seed, with explicit arguments overriding per field. Pixel-identical on the same setup; useful as a baseline before `comfy_edit` variations. | S |
 | 23 | **Tiled or latent upscale for 4K–8K** | `comfy_upscale` resamples the whole image in one pass, so 2048² → 4x (8192²) will not fit in 24 GB. Tile the ESRGAN pass (with overlap to hide seams) or add a latent upscale model for large prints. | M |
 | 24 | **Reference conditioning** (`comfy_reference`) | *Done (FLUX3/FLUX2).* Accepts 1–4 reference PNGs, VAE-encodes them and chains `ReferenceLatent` on positive and negative conditioning; references are recorded and inherited by `replay_from`. The SDXL IP-Adapter/PhotoMaker path remains open. | M–L |
-| 25 | **Style packs** (LoRA/checkpoint-aware styles) | *Done (SDXL).* Per-call `lora` chains plus project `.opencode/comfy.json` `stylePacks` binding a style id to a LoRA and strengths; `comfy_status` lists installed LoRAs and packs, metadata/list/replay record them. FLUX/Z-Image LoRA loading remains open. | M |
+| 25 | **Style packs** (LoRA/checkpoint-aware styles) | *Done (SDXL + FLUX2/FLUX3 + Z-Image).* Per-call `lora` chains and project `.opencode/comfy.json` `stylePacks` bind a style id to a LoRA and strengths; graph builders insert `LoraLoader` chains for all four families (SDXL rewires CLIP/text encoders; FLUX/Z-Image insert before conditioning/sampling). Metadata/list/replay record the chain; LoRA compatibility is per-asset. Test LoRAs installed for FLUX2/FLUX3/Z-Image; live verified FLUX2 pixel-art (strength 0.125), FLUX3 angles (1.0), Z-Image Realism (1.0); 69 tests incl. new graph snapshots. | M |
 | 26 | **Extended prompt-only styles** | *Done and tested.* Added `watercolor`, `ink`, `manga`, `manga-color`, `pixel`, `vintage` and `blueprint`; 2026-12-14 three-model comparison added per-style default models (see style table) and FLUX2 references for photoreal finals. FLUX2 gives best colour manga and pen hatching; manga needs a colour-free prompt for pure B/W; SDXL wins watercolor/vintage/graphic/illustration/blueprint; pixel uses lower-res source + `comfy_pixelate` (#32). Blueprint labels remain unreliable. | S |
 | 27 | **Pose/structure control** | *Done (SDXL generate).* `control_image` + `control_strength`/`control_model` wire `ControlNetLoader` + `ControlNetApplyAdvanced`; tested with scribble SDXL. ControlNet on `comfy_edit`/masks remains open. | M |
 | 28 | **Typography/layout assist** | *Done (docs + crop helper).* Poster/flyer checklist covers prompt enhancement, safe margins, real-type placement, manual spellcheck and no editable vector logo promises; `comfy_crop` provides local PIL crop/scale (box or aspect+anchor, output width/height, metadata, replay-refused). | S |
@@ -1366,12 +1407,12 @@ file.
 
 Implemented as item 15; the notes below document the decisions.
 
-- **Source: a fixed enum now.** All 14 presets are defined in `core.ts`. Each
-  has a default model (`STYLE_DEFAULT_MODELS`) used when `model` is omitted;
-  explicit `model` always wins. A project-level override
-  (`.opencode/comfy.json` extending or replacing entries) is still a later
-  addition; the lookup is structured so it can be added without changing call
-  sites.
+- **Source: built-ins + project catalog.** All 14 built-ins are defined in
+  `core.ts`; project `.opencode/comfy.json` / `.opencode/comfy.local.json`
+  `styles` override fields or add ids (local wins) and are read per call. Each
+  style has a default model (`STYLE_DEFAULT_MODELS`, overridable via
+  `defaultModel` in the project file) used when `model` is omitted; explicit
+  `model` always wins.
 - **Token placement is per model, not global.**
   - `z-image-turbo`: the preset becomes a natural-language lead-in
     ("A cinematic photograph of …"), because the model follows sentences better

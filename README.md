@@ -47,7 +47,7 @@ graph change, review the diff and run `npm run test:update-snapshots`.
 - Optional: an upscale model in `models/upscale_models` for `comfy_upscale`
   (`RealESRGAN_x4plus.pth` / `x2plus.pth`, BSD-3-Clause). See
   [Installing an upscaler](plugins/comfy/README.md#installing-an-upscaler).
-- Optional: LoRAs in `models/loras` for SDXL style packs (per-asset licences).
+- Optional: LoRAs in `models/loras` for style packs / `lora` chains (SDXL, FLUX2/FLUX3, Z-Image; match the architecture; per-asset licences).
 - Optional: a ControlNet in `models/controlnet` for structure/technical layouts.
 - Optional: the `qwen3.5_9b` prompt upsampler in `models/text_encoders` for `enhance_prompt`.
 - Optional: extra checkpoints/UNETs/encoders/VAEs are discovered from ComfyUI's
@@ -148,14 +148,24 @@ relative to the project root, read per call, and the directory is created when
 missing. `comfy_status` reports `outputDir`, `outputSource` and any
 `outputError`; `comfy_list` and `"last"` follow the same directory.
 
-The same file can bind a LoRA to a style:
+The same file can override/add style presets and bind a LoRA to a style:
 
 ```json
-{ "stylePacks": { "pixel": { "lora": "pixel-art-xl.safetensors", "strength": 0.9 } } }
+{
+  "styles": {
+    "poster": { "leadIn": "A bold poster of", "keywords": "poster, flat colour", "defaultModel": "flux2" }
+  },
+  "stylePacks": {
+    "pixel": { "lora": "pixel-art-xl.safetensors", "strength": 0.9 }
+  }
+}
 ```
 
-SDXL only; pass `model: "sdxl"` with SDXL style packs (the `pixel` default model
-is `flux2`). LoRAs go in `models/loras`, and `comfy_status` lists what is installed.
+Project `styles` merge over built-ins (local `.opencode/comfy.local.json` wins);
+`comfy_status.styles` shows the active catalog. Style packs/`lora` chains work
+on SDXL, FLUX2/FLUX3 and Z-Image — pass `model` matching the LoRA's architecture
+(e.g. `sdxl` for the SDXL pixel-art LoRA, since `pixel` defaults to `flux2`).
+LoRAs go in `models/loras`, and `comfy_status` lists what is installed.
 
 ## Usage
 

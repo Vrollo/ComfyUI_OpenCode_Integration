@@ -41,6 +41,7 @@ import {
   refreshModelCatalog,
   resolveLoras,
   resolveStylePack,
+  resolveStyles,
   styleWarnings,
   injectPngText,
   listRenders,
@@ -1310,6 +1311,90 @@ test("model catalog reads loader options from /object_info", async () => {
     await new Promise<void>((resolve, reject) => {
       server.close((err) => (err ? reject(err) : resolve()))
     })
+  }
+})
+
+test("project style overrides extend and override built-ins with local precedence", () => {
+  const dir = mkdtempSync(join(tmpdir(), "comfy-styles-"))
+  try {
+    mkdirSync(join(dir, ".opencode"), { recursive: true })
+    writeFileSync(
+      join(dir, ".opencode", "comfy.json"),
+      JSON.stringify({
+        styles: {
+          poster: {
+            label: "Poster",
+            description: "Bold poster look",
+            leadIn: "A bold poster of",
+            keywords: "poster, bold shapes",
+            negatives: "photo",
+            defaultModel: "flux2",
+          },
+          anime: { leadIn: "A custom anime scene of" },
+        },
+      }),
+    )
+    writeFileSync(
+      join(dir, ".opencode", "comfy.local.json"),
+      JSON.stringify({
+        styles: {
+          poster: { leadIn: "A local poster of", defaultModel: "sdxl" },
+        },
+      }),
+    )
+
+    const catalog = resolveStyles(dir)
+    assert.deepEqual(catalog.errors, [])
+    assert.equal(catalog.styles.poster.label, "Poster")
+    assert.equal(catalog.styles.poster.description, "Bold poster look")
+    assert.equal(catalog.styles.poster.leadIn, "A local poster of")
+    assert.equal(catalog.styles.poster.keywords, "poster, bold shapes")
+    assert.equal(catalog.sources.poster, "project-local")
+    assert.equal(catalog.sources.anime, "project")
+    assert.equal(catalog.styles.anime.leadIn, "A custom anime scene of")
+    assert.equal(catalog.defaultModels.poster, "sdxl")
+    assert.equal(defaultModelForStyle("poster", dir), "sdxl")
+    assert.equal(defaultModelForStyle("anime", dir), "flux2")
+
+    const flux = applyStyle("poster", "flux2", "a fox", "", catalog.styles)
+    assert.equal(flux.prompt, "A local poster of a fox")
+    const sdxl = applyStyle("poster", "sdxl", "a fox, ", "blurry", catalog.styles)
+    assert.equal(sdxl.prompt, "a fox, poster, bold shapes")
+    assert.match(sdxl.negativePrompt, /blurry, photo/)
+
+    const config = describeConfig({ home: "/nonexistent", idleTimeoutMs: 0 } as ComfyConfig, dir)
+    const poster = config.styles.find((style) => style.id === "poster")
+    assert.equal(poster?.label, "Poster")
+    assert.equal(poster?.defaultModel, "sdxl")
+    assert.equal(poster?.source, "project-local")
+    assert.deepEqual(config.styleConfigErrors, [])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("invalid project style config is reported while valid presets still work", () => {
+  const dir = mkdtempSync(join(tmpdir(), "comfy-styles-bad-"))
+  try {
+    mkdirSync(join(dir, ".opencode"), { recursive: true })
+    writeFileSync(
+      join(dir, ".opencode", "comfy.json"),
+      JSON.stringify({
+        styles: {
+          good: { leadIn: "Good style of", defaultModel: "flux2" },
+          bad: "not-an-object",
+          wrongField: { leadIn: 42 },
+          wrongModel: { defaultModel: "missing-model" },
+        },
+      }),
+    )
+    const catalog = resolveStyles(dir)
+    assert.equal(catalog.styles.good.leadIn, "Good style of")
+    assert.match(catalog.errors.join("\n"), /styles\.bad must be an object/)
+    assert.match(catalog.errors.join("\n"), /styles\.wrongField\.leadIn must be a string/)
+    assert.match(catalog.errors.join("\n"), /styles\.wrongModel\.defaultModel must be one of/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
   }
 })
 
