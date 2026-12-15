@@ -135,8 +135,10 @@ Suggested routing:
 
 ## Seeds and editing
 
-The seed is printed by `comfy_generate` and embedded in the default filename
-(`art/comfy/<epoch-ms>-<seed>.png`), so it is always recoverable.
+The seed is printed by `comfy_generate` and embedded in PNG metadata/sidecar,
+not the filename. Default files are `art/comfy/<YYYYMMDD-HHMMSS-mmm>-<slug>.png`
+(e.g. `20261215-193012-347-red-fox-forest.png`); `slug` is explicit or derived
+from the prompt. Old `<epoch-ms>-<seed>.png` files keep filename seed fallback.
 
 **Same seed + identical prompt/model/size/steps = the same image.** Confirmed
 byte-for-byte here (matching SHA-256 on a repeat render); driver or ComfyUI
@@ -269,6 +271,7 @@ await tools.comfy_stop_server()
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `prompt` | required | What to draw. |
+| `slug` | prompt-derived | Short filename slug (`red-fox-forest`); default files are `<YYYYMMDD-HHMMSS-mmm>-<slug>.png`. Ignored for naming when `path` is set. |
 | `negative_prompt` | `""` | SDXL only; ignored by Z-Image. |
 | `model` | style default, else `z-image-turbo` | `z-image-turbo`, `sdxl`, `flux3` or `flux2` (fast drafts). Pass explicitly to override the style default. |
 | `model_file` | family default | Exact UNET/checkpoint file from `comfy_status.modelDiscovery.loaders`; overrides the family default and is validated against discovered files. |
@@ -352,6 +355,7 @@ and `replay_from` refuses cropped files.
 | --- | --- | --- |
 | `from` | required | PNG path (or its `.png.json`), relative to the session dir, or `"last"`. |
 | `prompt` | source's prompt | What the result should look like. |
+| `slug` | source slug | Override default filename slug; default edit path is `<timestamp>-<slug>-edit.png`. |
 | `negative_prompt` | source's negative | |
 | `model` | source's model | `z-image-turbo`, `sdxl`, `flux3` or `flux2`. |
 | `model_file` | family default | Exact discovered UNET/checkpoint file override (same as generate). |
@@ -367,7 +371,7 @@ and `replay_from` refuses cropped files.
 | `sampler` / `scheduler` / `cfg` / `shift` | model default | Per-call sampling overrides (shift is Z-Image only). |
 | `seed` | source's seed | Reproducible edits by default. |
 | `seed_from` | — | Another render's seed, or `"last"`. |
-| `path` | resolved output dir as `<epoch-ms>-<seed>-edit.png` | Absolute or session-relative. |
+| `path` | resolved output dir as `<timestamp>-<slug>-edit.png` | Absolute or session-relative. |
 | `auto_start` | `true` | Start ComfyUI if the API is unreachable. |
 
 `comfy_reference` options:
@@ -919,7 +923,8 @@ recover metadata in this order:
 1. sidecar `<file>.png.json`
 2. PNG `comfy_local` chunk
 3. ComfyUI's `prompt` chunk (workflow graph: seed, prompt text, latent size, steps)
-4. the filename suffix `-<seed>.png`
+4. legacy filename `<epoch-ms>-<seed>[-NN|-edit].png` only (new
+   `<timestamp>-<slug>.png` names never parse as a seed)
 
 That means `seed_from` works on renders made before the metadata feature, and
 `comfy_list` can show their prompt and settings rather than just a filename.
@@ -1267,7 +1272,8 @@ reports `queue: {running, pending}`, an `idle` block (`timeoutMinutes`, `busy`,
   tools and shell commands outside the project are denied even though the
   server starts fine.
 - Images default to the **resolved output directory** (project config,
-  `COMFYUI_OUTPUT_DIR`, or `art/comfy/`), named `<epoch-ms>-<seed>.png`. Pass
+  `COMFYUI_OUTPUT_DIR`, or `art/comfy/`), named `<YYYYMMDD-HHMMSS-mmm>-<slug>.png`
+(prompt-derived or explicit `slug`; batch gets `-01`; edits `-edit`). Pass
   `path` to change the name or location; an absolute path can leave the repo.
   Gitignore the output directory if you do not want renders tracked; this repo
   ignores `art/`.
@@ -1340,7 +1346,7 @@ not necessarily lower value — they are newer asks.
 | 7 | **Idle shutdown** | *Done.* Auto-stops ComfyUI after the last activity once `idleTimeoutMinutes` passes (default 15; env `COMFYUI_IDLE_TIMEOUT_MINUTES`, 0 disables). Skips while a local request is active or the ComfyUI queue is busy; `comfy_status.idle` reports state. | S |
 | 8 | **Per-step progress over WebSocket** | *Done (backend); Desktop 2.5.1 visibility blocked.* `submitAndWait` connects `/ws?clientId=…` with the submitting client id, parses `progress` and `progress_state` events into `Rendering 12/30` statuses, filters prompt ids and duplicate/utility 0/1 transitions, and keeps polling `/queue` + `/history` as fallback. Verified live (FLUX2: `Rendering 1/4` → `4/4`) and with a stub WebSocket in tests. **Limitation:** OpenCode 2.5.1 Code Mode passes nested tools a no-op progress callback (`progress:()=>p`) and Desktop's generic tool row doesn't render progress metadata, so Desktop shows Working until completion; revisit when OpenCode forwards nested progress. | M |
 | 9 | **Cancellation** | *Done.* `context.signal` is wired to `POST /interrupt`; stopping the session aborts the render with `Cancelled`. | S |
-| 10 | **PNG metadata + sidecar + seed reuse** | *Done.* `comfy_local` iTXt chunk plus a `<file>.png.json` sidecar; `seed_from` accepts a path or `"last"` and falls back to ComfyUI's workflow chunk, then the filename. Output caching remains open — a correct cache key needs sampler, scheduler and CFG too. | S |
+| 10 | **PNG metadata + sidecar + seed reuse** | *Done.* `comfy_local` iTXt chunk plus a `<file>.png.json` sidecar; filenames are `<YYYYMMDD-HHMMSS-mmm>-<slug>.png` (no seed in name; legacy `<epoch>-<seed>.png` still parses seed as fallback); `seed_from` accepts a path or `"last"`, reading metadata then workflow chunk/legacy filename. Output caching remains open. | S |
 | 11 | **Return the image as file content** | *Done.* Image-producing tools return a text part plus `Tool.FileContent` PNG data URLs (`mime: image/png`, basename), so the TUI/desktop can render thumbnails; batch/reference/frame-set results include every image. | S |
 | 12 | **JSON config file** | *Done.* `~/.config/opencode/comfy.json` with env overrides, auto-detection, and validation surfaced in `comfy_status`. | S |
 | 13 | **Per-project output directory** | *Done.* `.opencode/comfy.json` (shared) or `.opencode/comfy.local.json` (machine-specific) sets `outputDir`; precedence local > shared > `COMFYUI_OUTPUT_DIR` > `art/comfy`, read per call. Affects generate/edit/list/"last"; status reports the source. | M |

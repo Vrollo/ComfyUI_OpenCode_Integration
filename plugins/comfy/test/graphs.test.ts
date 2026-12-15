@@ -10,7 +10,7 @@ import { createHash } from "node:crypto"
 import { createServer } from "node:http"
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { dirname, join } from "node:path"
+import { basename, dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import {
   buildEditGraph,
@@ -569,6 +569,22 @@ test("golden render at fixed seed through a stub ComfyUI server", async () => {
     assert.equal(info?.seed, 424242)
     assert.equal(info?.prompt, GOLDEN_PROMPT)
     assert.equal(info?.model, "flux2")
+
+    // Default path: timestamp-first + prompt-derived slug, no seed in filename.
+    const slugged = await generate(stubCfg, sessionDir, {
+      prompt: GOLDEN_PROMPT,
+      model: "flux2",
+      width: 256,
+      height: 256,
+      steps: 4,
+      seed: 424243,
+      autoStart: false,
+    })
+    assert.match(
+      basename(slugged[0].path),
+      /^\d{8}-\d{6}-\d{3}-red-fox-misty-pine-forest-dawn\.png$/,
+    )
+    assert.equal(readRenderInfo(slugged[0].path)?.slug, "red-fox-misty-pine-forest-dawn")
   } finally {
     await stub.close()
     rmSync(sessionDir, { recursive: true, force: true })

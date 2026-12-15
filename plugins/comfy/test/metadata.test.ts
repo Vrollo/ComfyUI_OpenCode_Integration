@@ -26,6 +26,7 @@ import {
   describeStylePacks,
   findConventionalMask,
   fitSize,
+  formatTimestamp,
   generate,
   idleTimeoutMsFrom,
   listControlnets,
@@ -42,6 +43,9 @@ import {
   resolveLoras,
   resolveStylePack,
   resolveStyles,
+  sanitizeSlug,
+  slugFromFilenameStem,
+  slugifyPrompt,
   styleWarnings,
   injectPngText,
   listRenders,
@@ -248,7 +252,7 @@ test("resolveReplaySource accepts a sidecar, resolves \"last\", and rejects bad 
 test("listRenders sorts newest first and honours the limit", () => {
   const dir = mkdtempSync(join(tmpdir(), "comfy-list-"))
   try {
-    const files = ["old-1.png", "middle-2.png", "new-3.png"]
+    const files = ["1000-1.png", "2000-2.png", "3000-3.png"]
     files.forEach((name, index) => {
       const path = join(dir, name)
       writeFileSync(path, minimalPng())
@@ -258,11 +262,11 @@ test("listRenders sorts newest first and honours the limit", () => {
     writeFileSync(join(dir, "notes.txt"), "ignored")
 
     const all = listRenders(dir)
-    assert.deepEqual(all.map((render) => render.file), ["new-3.png", "middle-2.png", "old-1.png"])
+    assert.deepEqual(all.map((render) => render.file), ["3000-3.png", "2000-2.png", "1000-1.png"])
     assert.deepEqual(all.map((render) => render.seed), [3, 2, 1])
 
-    assert.equal(listRenders(dir, 1)[0]?.file, "new-3.png")
-    assert.equal(listRenders(dir, 10, 1)[0]?.file, "middle-2.png")
+    assert.equal(listRenders(dir, 1)[0]?.file, "3000-3.png")
+    assert.equal(listRenders(dir, 10, 1)[0]?.file, "2000-2.png")
     assert.deepEqual(listRenders(join(dir, "missing")), [])
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -423,14 +427,51 @@ test("resolveSize uses aspect presets, scales one side, and prefers explicit siz
   assert.throws(() => resolveSize({ aspect: "nope" }, 8, 2048), /Unknown aspect/)
 })
 
-test("outputPathFor adds a batch suffix only when there are several images", () => {
-  assert.equal(outputPathFor(undefined, "/art", 7, ".png", 0, 1, 1000), "/art/1000-7.png")
-  assert.equal(outputPathFor(undefined, "/art", 7, ".png", 0, 3, 1000), "/art/1000-7-01.png")
-  assert.equal(outputPathFor(undefined, "/art", 7, ".png", 2, 3, 1000), "/art/1000-7-03.png")
+test("outputPathFor uses timestamp-slug defaults and batch suffixes", () => {
+  const stamp = new Date(2026, 11, 15, 19, 30, 12, 347).getTime()
+  assert.equal(
+    outputPathFor(undefined, "/art", "red-fox-forest", ".png", 0, 1, stamp),
+    "/art/20261215-193012-347-red-fox-forest.png",
+  )
+  assert.equal(
+    outputPathFor(undefined, "/art", "red-fox-forest", ".png", 0, 3, stamp),
+    "/art/20261215-193012-347-red-fox-forest-01.png",
+  )
+  assert.equal(
+    outputPathFor(undefined, "/art", "red-fox-forest", ".png", 2, 3, stamp),
+    "/art/20261215-193012-347-red-fox-forest-03.png",
+  )
 
-  assert.equal(outputPathFor("out/foo.png", "/art", 7, ".png", 0, 1), "out/foo.png")
-  assert.equal(outputPathFor("out/foo.png", "/art", 7, ".png", 1, 2), "out/foo-02.png")
-  assert.equal(outputPathFor("out/foo", "/art", 7, ".png", 0, 2), "out/foo-01.png")
+  assert.equal(outputPathFor("out/foo.png", "/art", "red-fox", ".png", 0, 1), "out/foo.png")
+  assert.equal(outputPathFor("out/foo.png", "/art", "red-fox", ".png", 1, 2), "out/foo-02.png")
+  assert.equal(outputPathFor("out/foo", "/art", "red-fox", ".png", 0, 2), "out/foo-01.png")
+})
+
+test("prompt and timestamp helpers build safe meaningful slugs", () => {
+  const stamp = new Date(2026, 11, 15, 19, 30, 12, 347).getTime()
+  assert.equal(formatTimestamp(stamp), "20261215-193012-347")
+  assert.equal(
+    slugifyPrompt("a red fox sitting in a misty pine forest at dawn"),
+    "red-fox-misty-pine-forest-dawn",
+  )
+  assert.equal(slugifyPrompt("A red fox sitting in a misty pine forest, detailed, 8k"), "red-fox-misty-pine-forest")
+  assert.match(slugifyPrompt("日本語の猫"), /^image-[0-9a-f]{6}$/)
+  assert.equal(sanitizeSlug("Red Fox / Sunset"), "red-fox-sunset")
+  assert.equal(slugFromFilenameStem("20261215-193012-347-red-fox-forest"), "red-fox-forest")
+  assert.equal(slugFromFilenameStem("20261215-193012-347-red-fox-forest-edit"), "red-fox-forest")
+  assert.equal(slugFromFilenameStem("5000-42"), undefined)
+
+  const dir = mkdtempSync(join(tmpdir(), "comfy-legacy-seed-"))
+  try {
+    const old = join(dir, "2000-333.png")
+    writeFileSync(old, minimalPng())
+    assert.equal(readRenderInfo(old)?.seed, 333)
+    const newStyle = join(dir, "20261215-193012-347-red-fox-forest.png")
+    writeFileSync(newStyle, minimalPng())
+    assert.equal(readRenderInfo(newStyle)?.seed, undefined)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 test("clampMaskBox keeps coordinates inside the image", () => {

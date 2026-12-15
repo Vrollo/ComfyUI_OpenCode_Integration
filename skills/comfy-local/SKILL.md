@@ -40,7 +40,9 @@ await tools.comfy_generate({
 })
 ```
 
-Options: `negative_prompt` (SDXL/FLUX; ignored by Z-Image), `model`
+Options: `slug` (short filename slug; defaults to a prompt-derived slug, e.g.
+`red-fox-forest`; ignored for naming when `path` is set), `negative_prompt`
+(SDXL/FLUX; ignored by Z-Image), `model`
 (`sdxl`, `flux3`, `flux2`, or `z-image-turbo`; defaults to the style's model
 when `style` is set, else `z-image-turbo`), `model_file` (exact discovered
 UNET/checkpoint file from `comfy_status.modelDiscovery.loaders`; overrides the
@@ -131,7 +133,8 @@ character/product consistent. 1–4 references;
 size comes from `aspect`/`width`/`height`. It guides identity, not a pixel copy.
 Metadata records the references and `replay_from` inherits them. Add
 `views: ["front view", "side view", "top view"]` for a multi-view concept sheet:
-same seed/references, `-<label>` filenames, `frameSet`/`frameLabel` metadata.
+same seed/references, `<timestamp>-<slug>-<label>.png` filenames,
+`frameSet`/`frameLabel` metadata.
 
 `comfy_pixelate({ from, size, colors, scale, dither })` turns a pixel-style
 render into true pixel art: box-downscale to a logical long side (16–512),
@@ -164,10 +167,12 @@ calls are serialized across sessions.
 ## Where images go
 
 - Default: the **resolved output directory**, then
-  `<epoch-ms>-<seed>.png`. Precedence: `.opencode/comfy.local.json` >
-  `.opencode/comfy.json` (`{ "outputDir": "assets/hero" }`) >
-  `COMFYUI_OUTPUT_DIR` > `<session>/art/comfy/`. Read per call, relative to the
-  project root; the directory is created if missing.
+  `<YYYYMMDD-HHMMSS-mmm>-<slug>.png` (prompt-derived or explicit `slug`; batch
+  `-01`, edit `-edit`, seed not in filename). Precedence:
+  `.opencode/comfy.local.json` > `.opencode/comfy.json`
+  (`{ "outputDir": "assets/hero" }`) > `COMFYUI_OUTPUT_DIR` >
+  `<session>/art/comfy/`. Read per call, relative to the project root; the
+  directory is created if missing.
 - Each render carries its prompt/seed/settings inside the PNG (`comfy_local`
   iTXt chunk) and in a `<file>.png.json` sidecar. `comfy_list` and `seed_from`
   read them, with fallbacks for renders made before the metadata feature.

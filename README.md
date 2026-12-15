@@ -302,8 +302,12 @@ Full strengths/weaknesses table: [Model profiles](plugins/comfy/README.md#model-
 
 ## Reproducing a render
 
-`comfy_generate` returns the seed, and the default filename ends in it
-(`<epoch-ms>-<seed>.png`). With a fixed seed, small local edits — eyes, clothes,
+`comfy_generate` returns the seed; it is stored in the PNG metadata and
+`.png.json` sidecar, not in the filename. Default filenames are
+`<YYYYMMDD-HHMMSS-mmm>-<slug>.png` (e.g.
+`20261215-193012-347-red-fox-forest.png`), where `slug` comes from an explicit
+`slug` or is derived from the prompt; edits use `<timestamp>-<slug>-edit.png`.
+With a fixed seed, small local edits — eyes, clothes,
 expression, background, lighting — leave the rest of the image almost untouched.
 Identity-bearing words (age, ethnicity, face description) re-cast the subject
 even at the same seed: the seed fixes the room, not the sitter. For edits that

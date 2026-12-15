@@ -54,6 +54,8 @@ export interface GenerateInput {
   /** Required unless `replayFrom` supplies the recorded prompt. */
   prompt: string
   negativePrompt?: string
+  /** Optional short filename slug; defaults to one derived from the prompt. */
+  slug?: string
   model?: string
   /** Exact UNET/checkpoint file from comfy_status; overrides the family default. */
   modelFile?: string
@@ -276,6 +278,8 @@ export interface EditInput {
   /** Optional: the source's recorded prompt is used when omitted. */
   prompt?: string
   negativePrompt?: string
+  /** Optional filename slug; defaults to the source slug or derived prompt slug. */
+  slug?: string
   model?: string
   modelFile?: string
   /** Denoise strength, 0.05–0.95. Low keeps the image, high redraws more. */
@@ -335,6 +339,8 @@ export interface RenderMetadata {
   modelLabel: string
   /** Exact UNET/checkpoint file requested for this run, if overridden. */
   modelFile?: string
+  /** Filename slug (prompt-derived or explicit). */
+  slug?: string
   /** User prompt before style tokens were applied. */
   basePrompt?: string
   /** True when the prompt was rewritten by the local upsampler. */
@@ -405,6 +411,7 @@ export interface RenderInfo {
   negativePrompt?: string
   model?: string
   modelFile?: string
+  slug?: string
   width?: number
   height?: number
   steps?: number
@@ -1458,18 +1465,105 @@ export function styleWarnings(
   return fitSize(width ?? 1024, height ?? 1024, multiple, maxSide)
 }
 
-/** File name for one image of a batch; the suffix is only added when count > 1. */
+const SLUG_STOP_WORDS = new Set([
+  "a", "an", "the", "of", "in", "on", "at", "with", "and", "or", "to", "for",
+  "from", "by", "into", "over", "under", "beside", "besides", "around", "through",
+  "that", "this", "is", "are", "was", "were", "as", "it", "its", "their", "his",
+  "her", "he", "she", "they", "we", "you", "i", "my", "our", "your", "some", "any",
+  "very", "then", "while", "near", "next", "onto", "across", "along", "behind",
+  "above", "below", "between", "against", "sitting", "standing", "lying", "walking",
+  "running", "wearing", "holding", "looking", "facing", "posing",
+])
+
+const SLUG_FILLER_WORDS = new Set([
+  "detailed", "photorealistic", "photoreal", "realistic", "realism", "cinematic",
+  "photograph", "photo", "image", "picture", "illustration", "drawing", "painting",
+  "sketch", "artwork", "art", "style", "masterpiece", "high", "quality", "ultra",
+  "8k", "4k", "2k", "hd", "uhd", "png", "jpg", "jpeg", "webp",
+])
+
+function baseSlug(value: string): string {
+  return value
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/['’]/g, "")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+}
+
+function slugHash(value: string): string {
+  let hash = 2166136261
+  for (let index = 0; index < value.length; index++) {
+    hash ^= value.charCodeAt(index)
+    hash = Math.imul(hash, 16777619)
+  }
+  return (hash >>> 0).toString(16).padStart(8, "0").slice(0, 6)
+}
+
+function truncateSlug(slug: string, max = 64): string {
+  if (slug.length <= max) return slug
+  const cut = slug.slice(0, max)
+  const lastHyphen = cut.lastIndexOf("-")
+  return (lastHyphen > 0 ? cut.slice(0, lastHyphen) : cut).replace(/-+$/g, "")
+}
+
+/** Prompt-derived filename slug: lowercase, ASCII, up to 8 meaningful words / 64 chars. */
+export function slugifyPrompt(prompt: string): string {
+  const words = baseSlug(prompt).split("-").filter(Boolean)
+  const meaningful = words.filter(
+    (word) => !SLUG_STOP_WORDS.has(word) && !SLUG_FILLER_WORDS.has(word),
+  )
+  const picked = (meaningful.length ? meaningful : words).slice(0, 8)
+  const slug = truncateSlug(picked.join("-"))
+  return slug || `image-${slugHash(prompt || "image")}`
+}
+
+/** Sanitize an explicit slug or view label without removing meaningful words. */
+export function sanitizeSlug(value: string): string {
+  const slug = truncateSlug(baseSlug(value))
+  return slug || `image-${slugHash(value || "image")}`
+}
+
+/** Local-time filename stamp: YYYYMMDD-HHMMSS-mmm. */
+export function formatTimestamp(stamp = Date.now()): string {
+  const date = new Date(stamp)
+  const pad = (value: number, width = 2) => String(value).padStart(width, "0")
+  return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}-${pad(date.getMilliseconds(), 3)}`
+}
+
+/** Recover a slug from the new timestamp-prefixed filename scheme. */
+export function slugFromFilenameStem(stem: string): string | undefined {
+  const match = stem.match(/^\d{8}-\d{6}-\d{3}-(.+)$/)
+  if (!match) return undefined
+  return sanitizeSlug(match[1].replace(/-edit$/i, ""))
+}
+
+function uniqueDefaultPath(path: string): string {
+  if (!existsSync(path)) return path
+  const extension = extname(path)
+  const stem = path.slice(0, -extension.length)
+  for (let index = 2; index < 10_000; index++) {
+    const candidate = `${stem}-${index}${extension}`
+    if (!existsSync(candidate)) return candidate
+  }
+  return path
+}
+
+/** Default file name: `<YYYYMMDD-HHMMSS-mmm>-<slug>[-NN].png`. */
 export function outputPathFor(
   requestedPath: string | undefined,
   defaultDir: string,
-  seed: number,
+  slug: string,
   ext: string,
   index: number,
   total: number,
   stamp = Date.now(),
 ): string {
   const suffix = total > 1 ? `-${String(index + 1).padStart(2, "0")}` : ""
-  if (!requestedPath) return join(defaultDir, `${stamp}-${seed}${suffix}${ext}`)
+  if (!requestedPath) {
+    return uniqueDefaultPath(join(defaultDir, `${formatTimestamp(stamp)}-${slug}${suffix}${ext}`))
+  }
 
   const target = extname(requestedPath) ? requestedPath : `${requestedPath}${ext}`
   if (!suffix) return target
@@ -2684,6 +2778,7 @@ function pickMetadata(meta: Partial<RenderMetadata>): Partial<RenderInfo> {
     "negativePrompt",
     "model",
     "modelFile",
+    "slug",
     "width",
     "height",
     "steps",
@@ -2767,8 +2862,10 @@ export function readRenderInfo(pngPath: string): RenderInfo | undefined {
     // Not a PNG we can parse; the filename may still carry the seed.
   }
 
-  const match = info.file.match(/-(\d+)\.png$/i)
-  if (match) info.seed = Number(match[1])
+  // Legacy `<epoch-ms>-<seed>[-NN|-edit].png` fallback only; new
+  // `<timestamp>-<slug>.png` names must never be parsed as a seed.
+  const legacy = info.file.match(/^(\d+)-(\d+)(?:-\d+)?(?:-edit)?\.png$/i)
+  if (legacy) info.seed = Number(legacy[2])
   return info
 }
 
@@ -3525,11 +3622,18 @@ export async function edit(
     const bytes = await downloadImage(cfg, image)
 
     const ext = extname(image.filename) || ".png"
+    const sourceStem = basename(sourcePath).replace(/\.png$/i, "")
+    const baseSlug = input.slug?.trim()
+      ? sanitizeSlug(input.slug)
+      : recorded?.slug
+        ? sanitizeSlug(recorded.slug)
+        : slugFromFilenameStem(sourceStem) ??
+          slugifyPrompt(recorded?.prompt ?? basePrompt)
     const target = input.path
       ? isAbsolute(input.path)
         ? input.path
         : resolve(sessionDir, input.path)
-      : join(outputConfig.dir, `${Date.now()}-${seed}-edit${ext}`)
+      : outputPathFor(undefined, outputConfig.dir, `${baseSlug}-edit`, ext, 0, 1)
     const finalPath = extname(target) ? target : `${target}${ext}`
     await mkdir(join(finalPath, ".."), { recursive: true })
 
@@ -3542,6 +3646,7 @@ export async function edit(
       model,
       modelLabel: spec.label,
       ...(input.modelFile ? { modelFile: input.modelFile } : {}),
+      slug: baseSlug,
       basePrompt: basePrompt !== prompt ? basePrompt : undefined,
       style,
       negativePreset,
@@ -4309,6 +4414,12 @@ export async function generate(
     seed = Math.floor(Math.random() * 2 ** 32)
   }
 
+  const baseSlug = input.slug?.trim()
+    ? sanitizeSlug(input.slug)
+    : replay?.slug && !input.prompt?.trim()
+      ? sanitizeSlug(replay.slug)
+      : slugifyPrompt(requested.prompt ?? prompt)
+
   const outputConfig = resolveOutputConfig(sessionDir)
   const requestedPath = input.path
     ? isAbsolute(input.path)
@@ -4382,7 +4493,7 @@ export async function generate(
   for (let index = 0; index < total; index++) {
     const image = images[index]
     const bytes = await downloadImage(cfg, image)
-    const finalPath = outputPathFor(requestedPath, defaultDir, seed, ext, index, total, stamp)
+    const finalPath = outputPathFor(requestedPath, defaultDir, baseSlug, ext, index, total, stamp)
     await mkdir(join(finalPath, ".."), { recursive: true })
 
     const metadata: RenderMetadata = {
@@ -4394,6 +4505,7 @@ export async function generate(
       model,
       modelLabel: spec.label,
       ...(input.modelFile ? { modelFile: input.modelFile } : {}),
+      slug: baseSlug,
       basePrompt: requested.prompt !== prompt ? requested.prompt : undefined,
       enhanced: enhanced || undefined,
       warnings: warnings.length ? warnings : undefined,

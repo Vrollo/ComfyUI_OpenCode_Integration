@@ -25,6 +25,7 @@ import {
   crop,
   describeConfig,
   edit,
+  formatTimestamp,
   generate,
   getQueueSummary,
   isRunning,
@@ -34,6 +35,8 @@ import {
   posterize,
   refreshModelCatalog,
   resolveOutputConfig,
+  sanitizeSlug,
+  slugifyPrompt,
   stopServer,
   upscale,
 } from "./core.ts"
@@ -68,6 +71,11 @@ const IMAGE_SCHEMA = {
       type: "string",
       description:
         "What to draw. Be specific about subject, composition, lighting and style. Required unless replay_from supplies the recorded prompt.",
+    },
+    slug: {
+      type: "string",
+      description:
+        "Optional short filename slug (e.g. \"red-fox-forest\"); defaults to a slug derived from the prompt. Default files are <YYYYMMDD-HHMMSS-mmm>-<slug>.png. Ignored for naming when path is set.",
     },
     negative_prompt: {
       type: "string",
@@ -248,6 +256,7 @@ export default Plugin.define({
             {
               prompt: String(input.prompt ?? ""),
               negativePrompt: input.negative_prompt ? String(input.negative_prompt) : undefined,
+              slug: input.slug ? String(input.slug) : undefined,
               model: input.model ? String(input.model) : undefined,
               modelFile: input.model_file ? String(input.model_file) : undefined,
               width: typeof input.width === "number" ? input.width : undefined,
@@ -358,6 +367,11 @@ export default Plugin.define({
               description:
                 "What to draw, including what should stay consistent (\"the same woman, now in a winter coat\").",
             },
+            slug: {
+              type: "string",
+              description:
+                "Optional filename slug; defaults to one derived from the prompt. Ignored for naming when path is set.",
+            },
             negative_prompt: {
               type: "string",
               description: "Things to avoid. FLUX models use the negative branch.",
@@ -417,7 +431,7 @@ export default Plugin.define({
             path: {
               type: "string",
               description:
-                "Where to save. Defaults to the resolved output directory as <epoch-ms>-<seed>.png.",
+                "Where to save. Defaults to the resolved output directory as <YYYYMMDD-HHMMSS-mmm>-<slug>.png.",
             },
             auto_start: {
               type: "boolean",
@@ -439,6 +453,7 @@ export default Plugin.define({
           const basePrompt = String(input.prompt ?? "")
           const common = {
             negativePrompt: input.negative_prompt ? String(input.negative_prompt) : undefined,
+            slug: input.slug ? String(input.slug) : undefined,
             model: input.model ? String(input.model) : "flux3",
             width: typeof input.width === "number" ? input.width : undefined,
             height: typeof input.height === "number" ? input.height : undefined,
@@ -477,22 +492,21 @@ export default Plugin.define({
                   : Math.floor(Math.random() * 2 ** 32)
             const stamp = Date.now()
             const dir = resolveOutputConfig(sessionDir).dir
+            const baseSlug = input.slug
+              ? sanitizeSlug(String(input.slug))
+              : slugifyPrompt(basePrompt)
             results = []
             for (const view of views) {
-              const slug =
-                view
-                  .toLowerCase()
-                  .replace(/[^a-z0-9]+/g, "-")
-                  .replace(/^-|-$/g, "") || "view"
+              const viewSlug = sanitizeSlug(view)
               const path = input.path
                 ? (() => {
                     const requested = String(input.path)
                     const ext = extname(requested)
                     return ext
-                      ? `${requested.slice(0, -ext.length)}-${slug}${ext}`
-                      : `${requested}-${slug}.png`
+                      ? `${requested.slice(0, -ext.length)}-${viewSlug}${ext}`
+                      : `${requested}-${viewSlug}.png`
                   })()
-                : resolve(dir, `${stamp}-${sharedSeed ?? "seed"}-${slug}.png`)
+                : resolve(dir, `${formatTimestamp(stamp)}-${baseSlug}-${viewSlug}.png`)
               const prompt = `${basePrompt.replace(/[,\s]+$/, "")}, ${view}`
               results.push(
                 ...(await generate(
@@ -500,6 +514,7 @@ export default Plugin.define({
                   sessionDir,
                   {
                     ...common,
+                    slug: baseSlug,
                     prompt,
                     seed: sharedSeed,
                     frameSet,
@@ -655,6 +670,11 @@ export default Plugin.define({
               description:
                 "What the result should look like. Defaults to the prompt recorded with the source.",
             },
+            slug: {
+              type: "string",
+              description:
+                "Optional filename slug; defaults to the source's slug. Default files use <timestamp>-<slug>-edit.png.",
+            },
             negative_prompt: {
               type: "string",
               description: "Defaults to the source's recorded negative prompt.",
@@ -759,7 +779,7 @@ export default Plugin.define({
             path: {
               type: "string",
               description:
-                "Where to save the edited PNG. Defaults to the resolved output directory as <epoch-ms>-<seed>-edit.png.",
+                "Where to save the edited PNG. Defaults to the resolved output directory as <YYYYMMDD-HHMMSS-mmm>-<slug>-edit.png.",
             },
             auto_start: {
               type: "boolean",
@@ -780,6 +800,7 @@ export default Plugin.define({
               from: String(input.from ?? ""),
               prompt: input.prompt ? String(input.prompt) : undefined,
               negativePrompt: input.negative_prompt ? String(input.negative_prompt) : undefined,
+              slug: input.slug ? String(input.slug) : undefined,
               model: input.model ? String(input.model) : undefined,
               modelFile: input.model_file ? String(input.model_file) : undefined,
               strength: typeof input.strength === "number" ? input.strength : undefined,
