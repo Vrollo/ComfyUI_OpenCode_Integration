@@ -27,7 +27,7 @@ nothing after setup.
 | `comfy_posterize` | Full-resolution colour bands: levels/palette + optional dither/edges; no model load. |
 | `comfy_crop` | Local crop/scale for poster/flyer framing: box or aspect+anchor, optional output size. |
 | `comfy_list` | Recent renders with prompt, seed, model and size. |
-| `comfy_status` | Server state, queue depth, idle timer, installed models, resolved output dir. |
+| `comfy_status` | Server state, queue depth, idle timer, models + `modelDiscovery` loader files from `/object_info`, resolved output dir. |
 | `comfy_stop_server` | Stop ComfyUI to free VRAM; the next render restarts it. Idle auto-stop defaults to 15 min. |
 
 Typical call:
@@ -42,7 +42,9 @@ await tools.comfy_generate({
 
 Options: `negative_prompt` (SDXL/FLUX; ignored by Z-Image), `model`
 (`sdxl`, `flux3`, `flux2`, or `z-image-turbo`; defaults to the style's model
-when `style` is set, else `z-image-turbo`), `width`/`height` (256–4096
+when `style` is set, else `z-image-turbo`), `model_file` (exact discovered
+UNET/checkpoint file from `comfy_status.modelDiscovery.loaders`; overrides the
+family default), `width`/`height` (256–4096
 requested; the model caps the long side at 2048 and scales both proportionally),
 `steps` (1–60), `seed`,
 `seed_from` (PNG path, its `.png.json`, or `"last"`), `replay_from` (same inputs;

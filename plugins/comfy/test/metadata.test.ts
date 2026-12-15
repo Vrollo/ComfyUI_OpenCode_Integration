@@ -6,13 +6,17 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs"
+import { createServer } from "node:http"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { join, win32 } from "node:path"
 import {
   ComfyProgressTracker,
   applyNegativePreset,
   applyStyle,
+  candidateHomes,
+  clearModelCatalog,
   defaultModelForStyle,
+  describeConfig,
   ensureOutputDir,
   buildEditGraph,
   buildEnhanceGraph,
@@ -27,8 +31,14 @@ import {
   listControlnets,
   listLoras,
   loadConfig,
+  matchesServerCommand,
+  parseLoaderOptions,
+  parsePsProcesses,
+  parseWindowsProcessList,
   pickControlnet,
+  pythonCandidates,
   queueProgressStatus,
+  refreshModelCatalog,
   resolveLoras,
   resolveStylePack,
   styleWarnings,
@@ -1199,6 +1209,157 @@ test("idle timeout parsing and env override", () => {
     if (saved === undefined) delete process.env.COMFYUI_IDLE_TIMEOUT_MINUTES
     else process.env.COMFYUI_IDLE_TIMEOUT_MINUTES = saved
   }
+})
+
+test("model catalog reads loader options from /object_info", async () => {
+  const payloads: Record<string, unknown> = {
+    UNETLoader: {
+      UNETLoader: {
+        input: { required: { unet_name: [["flux3-new.safetensors", "flux-2-klein-new.safetensors"]] } },
+      },
+    },
+    CheckpointLoaderSimple: {
+      CheckpointLoaderSimple: {
+        input: { required: { ckpt_name: [["my-custom.safetensors", "sd_xl_base_1.0.safetensors"]] } },
+      },
+    },
+    CLIPLoader: {
+      CLIPLoader: { input: { required: { clip_name: [["qwen3vl-new.safetensors", "qwen_3_4b.safetensors"]] } } },
+    },
+    VAELoader: {
+      VAELoader: { input: { required: { vae_name: [["ae.safetensors", "flux2-vae.safetensors"]] } } },
+    },
+  }
+  assert.deepEqual(
+    parseLoaderOptions(payloads.UNETLoader, "UNETLoader", "unet_name"),
+    ["flux3-new.safetensors", "flux-2-klein-new.safetensors"],
+  )
+  assert.equal(parseLoaderOptions({}, "UNETLoader", "unet_name"), undefined)
+
+  const server = createServer((req, res) => {
+    const name = decodeURIComponent((req.url ?? "").replace(/^\/object_info\//, ""))
+    if (req.url?.startsWith("/object_info/") && payloads[name]) {
+      res.writeHead(200, { "content-type": "application/json" })
+      res.end(JSON.stringify(payloads[name]))
+      return
+    }
+    res.writeHead(404)
+    res.end("not found")
+  })
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+  const address = server.address()
+  const port = address && typeof address === "object" ? address.port : 0
+  const cfg = {
+    home: "/nonexistent-comfy-home",
+    baseUrl: `http://127.0.0.1:${port}`,
+    idleTimeoutMs: 0,
+  } as ComfyConfig
+  try {
+    const catalog = await refreshModelCatalog(cfg)
+    assert.equal(catalog?.source, "object_info")
+    const info = describeConfig(cfg, "/tmp")
+    assert.equal(info.modelDiscovery.source, "object_info")
+    assert.deepEqual(info.modelDiscovery.loaders.checkpoints, [
+      "my-custom.safetensors",
+      "sd_xl_base_1.0.safetensors",
+    ])
+    assert.deepEqual(info.modelDiscovery.loaders.diffusion_models, [
+      "flux-2-klein-new.safetensors",
+      "flux3-new.safetensors",
+    ])
+    assert.deepEqual(
+      info.models.find((model) => model.id === "sdxl")?.files,
+      ["my-custom.safetensors", "sd_xl_base_1.0.safetensors"],
+    )
+
+    const graph = buildGraph(cfg, "flux3", {
+      prompt: "x",
+      negativePrompt: "",
+      width: 512,
+      height: 512,
+      steps: 30,
+      seed: 1,
+    })
+    assert.equal(graph["1"].inputs.unet_name, "flux3-new.safetensors")
+
+    const custom = buildGraph(cfg, "sdxl", {
+      prompt: "x",
+      negativePrompt: "",
+      width: 512,
+      height: 512,
+      steps: 25,
+      seed: 1,
+      modelFile: "my-custom.safetensors",
+    })
+    assert.equal(custom["1"].inputs.ckpt_name, "my-custom.safetensors")
+    assert.throws(
+      () =>
+        buildGraph(cfg, "sdxl", {
+          prompt: "x",
+          negativePrompt: "",
+          width: 512,
+          height: 512,
+          steps: 25,
+          seed: 1,
+          modelFile: "missing.safetensors",
+        }),
+      /Unknown model file "missing.safetensors"/,
+    )
+  } finally {
+    clearModelCatalog(cfg)
+    await new Promise<void>((resolve, reject) => {
+      server.close((err) => (err ? reject(err) : resolve()))
+    })
+  }
+})
+
+test("platform portability helpers for Windows and POSIX", () => {
+  assert.equal(
+    candidateHomes("win32", "C:\\Users\\me").includes(win32.join("C:\\Users\\me", "source", "repos", "ComfyUI")),
+    true,
+  )
+  assert.equal(pythonCandidates("C:\\ComfyUI", "win32")[0].endsWith("Scripts\\python.exe"), true)
+  assert.equal(pythonCandidates("/opt/ComfyUI", "linux")[0].endsWith("bin/python"), true)
+
+  assert.deepEqual(parsePsProcesses("123 python main.py --port 8188\nbad line\n456 node foo"), [
+    { pid: 123, command: "python main.py --port 8188" },
+    { pid: 456, command: "node foo" },
+  ])
+  const winJson = JSON.stringify([
+    { ProcessId: 123, CommandLine: "python.exe C:\\ComfyUI\\main.py --port 8188" },
+    { ProcessId: 456, CommandLine: null },
+  ])
+  assert.deepEqual(parseWindowsProcessList(`\uFEFF${winJson}`), [
+    { pid: 123, command: "python.exe C:\\ComfyUI\\main.py --port 8188" },
+  ])
+
+  assert.equal(
+    matchesServerCommand(
+      "PYTHON.EXE c:/comfyui/main.py --port 8188",
+      "C:\\ComfyUI\\main.py",
+      "8188",
+      "win32",
+    ),
+    true,
+  )
+  assert.equal(
+    matchesServerCommand(
+      "python /opt/other/main.py --port 8188",
+      "/home/me/ComfyUI/main.py",
+      "8188",
+      "linux",
+    ),
+    true,
+  )
+  assert.equal(
+    matchesServerCommand(
+      "python /opt/other/main.py --port 9999",
+      "/home/me/ComfyUI/main.py",
+      "8188",
+      "linux",
+    ),
+    false,
+  )
 })
 
 test("queueProgressStatus reports running, queue position and other jobs", () => {

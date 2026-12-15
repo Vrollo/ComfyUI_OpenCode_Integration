@@ -50,6 +50,8 @@ graph change, review the diff and run `npm run test:update-snapshots`.
 - Optional: LoRAs in `models/loras` for SDXL style packs (per-asset licences).
 - Optional: a ControlNet in `models/controlnet` for structure/technical layouts.
 - Optional: the `qwen3.5_9b` prompt upsampler in `models/text_encoders` for `enhance_prompt`.
+- Optional: extra checkpoints/UNETs/encoders/VAEs are discovered from ComfyUI's
+  `/object_info`; pass `model_file` to choose an exact discovered file.
 - OpenCode with a config dir at `~/.config/opencode` (or `OPENCODE_CONFIG_DIR`).
 
 Verified on ComfyUI 0.46.0, Python 3.14, torch 2.13.0+rocm7.1, ROCm 7.1,
@@ -78,6 +80,28 @@ opencode service restart
 Subsequent edits inside an already-loaded plugin directory are picked up
 automatically.
 
+### Windows / macOS
+
+- **macOS** works like Linux: `./install.sh`, `venv/bin/python`, `ps` process
+  lookup, and `~/.config/opencode`.
+- **Windows**: the plugin supports `venv\Scripts\python.exe`, PowerShell CIM
+  process lookup, `taskkill` stop/escalation, hidden server launch
+  (`windowsHide`), and the OS temp dir for logs. `install.sh` works under Git
+  Bash/WSL; otherwise copy the folders manually in PowerShell:
+
+  ```powershell
+  $dst = "$env:USERPROFILE\.config\opencode"
+  New-Item -ItemType Directory -Force "$dst\plugins","$dst\skills" | Out-Null
+  Copy-Item -Recurse -Force plugins\comfy "$dst\plugins\comfy"
+  Copy-Item -Recurse -Force skills\comfy-local "$dst\skills\comfy-local"
+  ```
+
+  Then restart OpenCode (`opencode service restart`). `OPENCODE_CONFIG_DIR` or
+  `XDG_CONFIG_HOME` still override the config directory.
+- Linux is the primary tested platform; the Windows/macOS path, process-list,
+  and command-matching helpers are unit-tested, but live ComfyUI runs on those
+  OSes have not been verified in this repo yet.
+
 ## Configure
 
 The plugin looks for the ComfyUI checkout in this order:
@@ -86,7 +110,7 @@ The plugin looks for the ComfyUI checkout in this order:
 | --- | --- | --- |
 | 1 | Environment | `COMFYUI_HOME=/srv/ComfyUI` |
 | 2 | `~/.config/opencode/comfy.json` | `{ "home": "/srv/ComfyUI" }` |
-| 3 | Auto-detect | `~/AI_Workspace/ComfyUI_project/ComfyUI`, `~/ComfyUI`, `~/comfyui`, `~/Projects/ComfyUI`, `~/src/ComfyUI`, `/opt/ComfyUI` |
+| 3 | Auto-detect | `~/AI_Workspace/ComfyUI_project/ComfyUI`, `~/ComfyUI`, `~/comfyui`, `~/Projects/ComfyUI`, `~/src/ComfyUI`, `/opt/ComfyUI` (plus Windows paths such as `source\repos\ComfyUI`, `Documents\ComfyUI`, `C:\ComfyUI`) |
 
 Copy `comfy.json.example` to `~/.config/opencode/comfy.json` only if
 auto-detection fails. Supported keys:

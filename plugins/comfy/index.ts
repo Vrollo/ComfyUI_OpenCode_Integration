@@ -21,6 +21,7 @@ import {
   ASPECTS,
   NEGATIVE_PRESETS,
   STYLES,
+  clearModelCatalog,
   crop,
   describeConfig,
   edit,
@@ -31,6 +32,7 @@ import {
   loadConfig,
   pixelate,
   posterize,
+  refreshModelCatalog,
   resolveOutputConfig,
   stopServer,
   upscale,
@@ -76,6 +78,11 @@ const IMAGE_SCHEMA = {
       enum: ["z-image-turbo", "sdxl", "flux3", "flux2"],
       description:
         "Local model family. z-image-turbo is fastest, sdxl has the strongest LoRA/ControlNet ecosystem, flux3 is the highest quality (~35 s per 1024² at 30 steps), flux2 is the 4-step fast-draft FLUX (~3–5 s). When omitted, uses the style's default model if a style is set (see comfy_status), otherwise z-image-turbo. Pass model explicitly to override.",
+    },
+    model_file: {
+      type: "string",
+      description:
+        "Exact UNET/checkpoint file from comfy_status.modelDiscovery.loaders (e.g. an extra checkpoint); overrides the selected family's default file. Validated against discovered files when available.",
     },
     width: {
       type: "integer",
@@ -243,6 +250,7 @@ export default Plugin.define({
               prompt: String(input.prompt ?? ""),
               negativePrompt: input.negative_prompt ? String(input.negative_prompt) : undefined,
               model: input.model ? String(input.model) : undefined,
+              modelFile: input.model_file ? String(input.model_file) : undefined,
               width: typeof input.width === "number" ? input.width : undefined,
               height: typeof input.height === "number" ? input.height : undefined,
               steps: typeof input.steps === "number" ? input.steps : undefined,
@@ -550,8 +558,10 @@ export default Plugin.define({
         input: { type: "object", properties: {}, additionalProperties: false },
         options: { codemode: true },
         execute: async () => {
-          const info = describeConfig(cfg, sessionDir)
           const running = await isRunning(cfg)
+          if (running) await refreshModelCatalog(cfg)
+          else clearModelCatalog(cfg)
+          const info = describeConfig(cfg, sessionDir)
           const queue = running ? await getQueueSummary(cfg) : null
           return {
             content: JSON.stringify({ ...info, running, queue }, null, 2),
@@ -654,6 +664,11 @@ export default Plugin.define({
               type: "string",
               enum: ["z-image-turbo", "sdxl", "flux3", "flux2"],
               description: "Defaults to the source's model.",
+            },
+            model_file: {
+              type: "string",
+              description:
+                "Exact UNET/checkpoint file from comfy_status.modelDiscovery.loaders; overrides the model family's default file.",
             },
             strength: {
               type: "number",
@@ -767,6 +782,7 @@ export default Plugin.define({
               prompt: input.prompt ? String(input.prompt) : undefined,
               negativePrompt: input.negative_prompt ? String(input.negative_prompt) : undefined,
               model: input.model ? String(input.model) : undefined,
+              modelFile: input.model_file ? String(input.model_file) : undefined,
               strength: typeof input.strength === "number" ? input.strength : undefined,
               steps: typeof input.steps === "number" ? input.steps : undefined,
               mask: input.mask ? String(input.mask) : undefined,

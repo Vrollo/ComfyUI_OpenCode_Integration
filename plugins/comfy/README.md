@@ -60,9 +60,15 @@ workflow, sampler and VAE wiring are correct — not merely non-black output.
 | `flux2` | `flux-2-klein-4b-fp8`, `qwen_3_4b`, `flux2-vae` | 4 steps, CFG 1, `euler` / Flux2Scheduler | Apache-2.0. Fast-draft tier: ~3.5 s per 1024², references and edits work; lower detail than FLUX3 and negatives have no effect at CFG 1. |
 | `flux3` | `flux3-image-klein-base-int8-convrot`, `qwen3vl_4b_int8_convrot`, `flux2-vae` | 30 steps, CFG 5, `euler` / Flux2Scheduler | FLUX Kommunity License (free commercial use under $5M revenue). Highest quality overall; strong prompt following and editing. Heaviest per image. |
 
-Model files are auto-detected in `models/{diffusion_models,text_encoders,vae,checkpoints}`,
-so renaming or upgrading a checkpoint usually needs no code change. Override a
-specific file with `COMFYUI_ZIMAGE_UNET`, `COMFYUI_ZIMAGE_CLIP`,
+Model files are auto-detected in `models/{diffusion_models,text_encoders,vae,checkpoints}`.
+When ComfyUI is running, the plugin asks `/object_info/{UNETLoader,
+CheckpointLoaderSimple,CLIPLoader,VAELoader}` and uses those actual dropdown
+options (including subfolders and `extra_model_paths`) for graph building and
+`comfy_status.modelDiscovery`; when stopped it falls back to scanning the model
+folders. New files therefore self-register without editing specs: `sdxl` accepts
+any discovered checkpoint, and **`model_file`** on `comfy_generate`/`comfy_edit`
+selects an exact discovered UNET/checkpoint (validated against the list).
+Override a specific file with `COMFYUI_ZIMAGE_UNET`, `COMFYUI_ZIMAGE_CLIP`,
 `COMFYUI_ZIMAGE_VAE`, `COMFYUI_SDXL_CKPT`, `COMFYUI_FLUX3_UNET`,
 `COMFYUI_FLUX3_CLIP`, `COMFYUI_FLUX3_VAE`, `COMFYUI_FLUX2_UNET`,
 `COMFYUI_FLUX2_CLIP` or `COMFYUI_FLUX2_VAE`.
@@ -265,6 +271,7 @@ await tools.comfy_stop_server()
 | `prompt` | required | What to draw. |
 | `negative_prompt` | `""` | SDXL only; ignored by Z-Image. |
 | `model` | style default, else `z-image-turbo` | `z-image-turbo`, `sdxl`, `flux3` or `flux2` (fast drafts). Pass explicitly to override the style default. |
+| `model_file` | family default | Exact UNET/checkpoint file from `comfy_status.modelDiscovery.loaders`; overrides the family default and is validated against discovered files. |
 | `width` / `height` | 1024 | 256–4096 requested; a model caps the long side at 2048 and scales both sides proportionally (4096×2048 → 2048×1024). |
 | `steps` | model default | 1–60. |
 | `aspect` | — | `square`, `portrait`, `landscape`, `phone`, `wallpaper`, `wide` (3:1), `banner` (1920×432). Fills missing width/height; one explicit side scales the other. |
@@ -340,6 +347,7 @@ and `replay_from` refuses cropped files.
 | `prompt` | source's prompt | What the result should look like. |
 | `negative_prompt` | source's negative | |
 | `model` | source's model | `z-image-turbo`, `sdxl`, `flux3` or `flux2`. |
+| `model_file` | family default | Exact discovered UNET/checkpoint file override (same as generate). |
 | `strength` | 0.35 | 0.05–0.95 denoise: polish ↔ redraw. |
 | `steps` | model default | 1–60. |
 | `mask` | auto | White-on-black PNG, same size as the source. A `<source-stem>_mask.png` next to the source or in `art/masks/` is picked up automatically; `"none"` ignores it, `"auto"` requires it. |
@@ -1138,8 +1146,9 @@ always wins. The same project file can also hold `stylePacks` (see
 (`env`/`config`/`auto`), `configFile`, plus `outputDir`, `outputSource`
 (`project-local`/`project`/`env`/`default`), `outputConfigFile`,
 `outputDirExists` and any `outputError`. When the server is running it also
-reports `queue: {running, pending}` and an `idle` block (`timeoutMinutes`,
-`busy`, `queued`, `lastActivityAt`, `lastIdleStopAt`).
+reports `queue: {running, pending}`, an `idle` block (`timeoutMinutes`, `busy`,
+`queued`, `lastActivityAt`, `lastIdleStopAt`), and `modelDiscovery` (source
+`object_info` or `filesystem`, plus all loader dropdown files).
 
 ## Behaviour and notes
 
@@ -1196,6 +1205,12 @@ reports `queue: {running, pending}` and an `idle` block (`timeoutMinutes`,
   `POST /interrupt`; the render throws `Cancelled` instead of continuing in the
   background. Local PIL post-processes (`pixelate`, `posterize`) are too fast to
   matter.
+- **Platform support** — Linux uses `/proc` (with `ps` fallback), `venv/bin/python`,
+  signals and `~/.config/opencode`. macOS uses `ps` and `venv/bin/python`; Windows
+  uses `venv\Scripts\python.exe`, PowerShell CIM process discovery, `taskkill`
+  with `/T`/`/F` escalation, `windowsHide` launch, and the OS temp directory for
+  logs. `candidateHomes` includes platform-specific defaults. Windows manual
+  install steps are in the top-level README; Linux is the only live-tested OS.
 - **Plugin edits reload automatically.** Loading a brand-new plugin directory
   needed a one-time `opencode service restart`; subsequent edits are watched
   (`~/.config/opencode/plugins/comfy/{index,core}.ts`).
@@ -1271,7 +1286,7 @@ not necessarily lower value — they are newer asks.
 | 1 | **Image-to-image / edit tool** (`comfy_edit`) | *Done (img2img + mask).* `comfy_edit` uploads the source, encodes it, re-noises at a `strength`, and optionally restricts changes to a PNG or box mask; prompt/model/size/seed default to the source. A ControlNet branch (structure lock) and a dedicated inpaint checkpoint remain open. | M–L |
 | 2 | **FLUX 3 Klein graph** | *Done.* Third model: UNETLoader + `CLIPLoader type=flux3` + Flux2Scheduler/CFGGuider custom sampler, 30 steps at CFG 5. ~35 s per 1024² warm. Styles (lead-in), aspects, batches and edits all work. | S |
 | 3 | **Batch size + multi-return** | *Done.* `count: 1–4` renders variations in one pass via the model's native batch; files get `-01…` suffixes and metadata records the index. | S |
-| 4 | **Dynamic model discovery** | Read `UNETLoader` / `CheckpointLoaderSimple` options from `/object_info` instead of hard-coding specs; makes new checkpoints self-registering. | M |
+| 4 | **Dynamic model discovery** | *Done.* `refreshModelCatalog` reads `/object_info/{UNETLoader,CheckpointLoaderSimple,CLIPLoader,VAELoader}` when the server is running and caches the exact dropdown options for graph building/status (`modelDiscovery.loaders`), with filesystem fallback when stopped. `sdxl` accepts any discovered checkpoint; new `model_file` on generate/edit selects and validates an exact UNET/checkpoint file. Tested against a stub `/object_info`; live verified on ComfyUI. | M |
 | 5 | **Sampler/scheduler/CFG/LoRA overrides** | *Done.* LoRA chains plus per-call `sampler`, `scheduler`, `cfg` and `shift` (Z-Image) on generate/edit; actual values recorded. FLUX uses Flux2Scheduler. | S–M |
 | 6 | **Second-pass upscale** | *Done.* `comfy_upscale` runs `UpscaleModelLoader` + `ImageUpscaleWithModel` on an existing render (RealESRGAN 2x/4x), preserving composition; measured 512² → 2048² in 2.8 s. A latent/tiled upscale pass for 4K–8K output remains open. | S |
 | 7 | **Idle shutdown** | *Done.* Auto-stops ComfyUI after the last activity once `idleTimeoutMinutes` passes (default 15; env `COMFYUI_IDLE_TIMEOUT_MINUTES`, 0 disables). Skips while a local request is active or the ComfyUI queue is busy; `comfy_status.idle` reports state. | S |
@@ -1286,7 +1301,7 @@ not necessarily lower value — they are newer asks.
 | 16 | **Aspect-ratio presets** | *Done.* `square`, `portrait`, `landscape`, `phone`, `wallpaper`, `wide` (3:1) and `banner` (1920×432); one explicit side scales the other. | S |
 | 17 | **Prompt enhancement** | *Done.* `enhance_prompt: true` runs the installed qwen3.5_9b upsampler locally via `TextGenerate` (the ComfyUI Prompt Enhance blueprint uses Gemini instead). Original kept as `basePrompt`. | S |
 | 18 | **Output hygiene** | *Done.* The plugin deletes ComfyUI's `output/opencode_*` duplicate after saving; `keepComfyOutput`/`COMFYUI_KEEP_OUTPUT` opts out. Upscale uploads were already cleaned. | S |
-| 19 | **Portability (Windows/macOS)** | `findServerPids` is Linux-only (`/proc`, `ps -eo`); venv path assumes `bin/python`; log defaults to `/tmp`. Add `Scripts/python.exe`, `tasklist`, `os.tmpdir()`, and document the alternative. Also what makes this repo installable by anyone else. | M |
+| 19 | **Portability (Windows/macOS)** | *Done (Linux live-tested; Windows/macOS helper-tested only).* Platform candidates in `candidateHomes`/`pythonCandidates` (`venv/Scripts/python.exe` on Windows), process lookup via `/proc` (Linux), `ps` (Linux/macOS), PowerShell `Get-CimInstance Win32_Process` (Windows), `taskkill /T` + `/F` fallback, `windowsHide` launch, `os.tmpdir()` logs, and Windows manual-install docs (Git Bash/WSL or PowerShell copy). Actual Windows/macOS ComfyUI runs still need verification on those machines. | M |
 | 20 | **Graph regression tests** | *Done.* `test/graphs.test.ts` snapshots generate/edit/enhance/upscale graphs for every model (including references, LoRA chains, ControlNet, masks, batches), plus a golden FLUX2 render at seed 424242 served by a stub HTTP server and checked by IDAT SHA-256. Runs with plain Node; GitHub Actions workflow added. `UPDATE_SNAPSHOTS=1` refreshes snapshots intentionally. | M |
 | 21 | **Queue awareness** | *Done.* `comfy_status` reports `queue: {running, pending}`; progress lines include queue depth and our pending position (`Queued: position 2 of 3 (1 running)`); concurrent local calls are serialized per server URL FIFO with a clear waiting status. | S–M |
 | 22 | **Replay from metadata** (`replay_from`) | *Done.* Re-renders with the recorded prompt, model, size, steps and seed, with explicit arguments overriding per field. Pixel-identical on the same setup; useful as a baseline before `comfy_edit` variations. | S |

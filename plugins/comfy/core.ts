@@ -22,7 +22,7 @@ import {
 } from "node:fs"
 import { mkdir, unlink, writeFile } from "node:fs/promises"
 import { homedir, tmpdir } from "node:os"
-import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path"
+import { basename, dirname, extname, isAbsolute, join, posix, resolve, win32 } from "node:path"
 
 /** Where the ComfyUI checkout path came from. */
 export type ConfigSource = "env" | "config" | "auto"
@@ -55,6 +55,8 @@ export interface GenerateInput {
   prompt: string
   negativePrompt?: string
   model?: string
+  /** Exact UNET/checkpoint file from comfy_status; overrides the family default. */
+  modelFile?: string
   width?: number
   height?: number
   steps?: number
@@ -273,6 +275,7 @@ export interface EditInput {
   prompt?: string
   negativePrompt?: string
   model?: string
+  modelFile?: string
   /** Denoise strength, 0.05–0.95. Low keeps the image, high redraws more. */
   strength?: number
   steps?: number
@@ -328,6 +331,8 @@ export interface RenderMetadata {
   negativePrompt: string
   model: string
   modelLabel: string
+  /** Exact UNET/checkpoint file requested for this run, if overridden. */
+  modelFile?: string
   /** User prompt before style tokens were applied. */
   basePrompt?: string
   /** True when the prompt was rewritten by the local upsampler. */
@@ -397,6 +402,7 @@ export interface RenderInfo {
   prompt?: string
   negativePrompt?: string
   model?: string
+  modelFile?: string
   width?: number
   height?: number
   steps?: number
@@ -446,14 +452,96 @@ export function idleTimeoutMsFrom(minutes: unknown): number {
 }
 
 /** Common checkout locations, used when neither the environment nor comfy.json says. */
-const CANDIDATE_HOMES = [
-  join(homedir(), "AI_Workspace", "ComfyUI_project", "ComfyUI"),
-  join(homedir(), "ComfyUI"),
-  join(homedir(), "comfyui"),
-  join(homedir(), "Projects", "ComfyUI"),
-  join(homedir(), "src", "ComfyUI"),
-  "/opt/ComfyUI",
-]
+export function candidateHomes(platform = process.platform, home = homedir()): string[] {
+  const p = platform === "win32" ? win32 : posix
+  const list = [
+    p.join(home, "AI_Workspace", "ComfyUI_project", "ComfyUI"),
+    p.join(home, "ComfyUI"),
+    p.join(home, "comfyui"),
+    p.join(home, "Projects", "ComfyUI"),
+    p.join(home, "src", "ComfyUI"),
+  ]
+  if (platform === "win32") {
+    list.push(
+      p.join(home, "source", "repos", "ComfyUI"),
+      p.join(home, "Documents", "ComfyUI"),
+      "C:\\ComfyUI",
+    )
+  } else if (platform === "darwin") {
+    list.push(p.join(home, "Documents", "ComfyUI"))
+  } else {
+    list.push("/opt/ComfyUI")
+  }
+  return list
+}
+
+/** Python interpreter candidates for a checkout, per platform. */
+export function pythonCandidates(home: string, platform = process.platform): string[] {
+  if (platform === "win32") {
+    const p = win32
+    return [
+      p.join(home, "..", "venv", "Scripts", "python.exe"),
+      p.join(home, "venv", "Scripts", "python.exe"),
+      p.join(home, ".venv", "Scripts", "python.exe"),
+    ]
+  }
+  const p = posix
+  return [
+    p.join(home, "..", "venv", "bin", "python"),
+    p.join(home, "venv", "bin", "python"),
+    p.join(home, ".venv", "bin", "python"),
+  ]
+}
+
+function pathApi(platform: string) {
+  return platform === "win32" ? win32 : posix
+}
+
+function normalizeCommandPath(command: string, platform: string): string {
+  const normalized = command.replace(/\\/g, "/")
+  return platform === "win32" ? normalized.toLowerCase() : normalized
+}
+
+/** Whether a process command line points at this checkout or port. */
+export function matchesServerCommand(
+  command: string,
+  main: string,
+  port: string,
+  platform = process.platform,
+): boolean {
+  const cmd = normalizeCommandPath(command, platform)
+  const target = normalizeCommandPath(main, platform)
+  if (cmd.includes(target)) return true
+  return /main\.py/.test(cmd) && (cmd.includes(`--port ${port}`) || cmd.includes(`--port=${port}`))
+}
+
+export function parsePsProcesses(output: string): Array<{ pid: number; command: string }> {
+  const rows: Array<{ pid: number; command: string }> = []
+  for (const line of output.split("\n")) {
+    const match = line.trim().match(/^(\d+)\s+(.*)$/)
+    if (match) rows.push({ pid: Number(match[1]), command: match[2] })
+  }
+  return rows
+}
+
+export function parseWindowsProcessList(output: string): Array<{ pid: number; command: string }> {
+  const text = output.replace(/^\uFEFF/, "").trim()
+  if (!text) return []
+  let parsed: any
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    return []
+  }
+  const rows = Array.isArray(parsed) ? parsed : [parsed]
+  return rows
+    .filter((row) => row && Number.isFinite(Number(row.ProcessId)))
+    .map((row) => ({
+      pid: Number(row.ProcessId),
+      command: typeof row.CommandLine === "string" ? row.CommandLine : "",
+    }))
+    .filter((row) => row.command)
+}
 
 /** Optional ~/.config/opencode/comfy.json. Environment variables still win. */
 interface UserConfig {
@@ -496,16 +584,13 @@ function readUserConfig(): { config: UserConfig; error?: string } {
 }
 
 function detectHome(): string {
-  const found = CANDIDATE_HOMES.find((candidate) => existsSync(join(candidate, "main.py")))
-  return found ?? CANDIDATE_HOMES[0]
+  const candidates = candidateHomes()
+  const found = candidates.find((candidate) => existsSync(join(candidate, "main.py")))
+  return found ?? candidates[0]
 }
 
 function detectPython(home: string): string {
-  const candidates = [
-    join(home, "..", "venv", "bin", "python"),
-    join(home, "venv", "bin", "python"),
-    join(home, ".venv", "bin", "python"),
-  ]
+  const candidates = pythonCandidates(home)
   return candidates.find((candidate) => existsSync(candidate)) ?? candidates[0]
 }
 
@@ -911,10 +996,10 @@ const MODELS: Record<string, ModelSpec> = {
     maxSide: 2048,
   },
   sdxl: {
-    label: "SDXL base 1.0",
+    label: "SDXL / checkpoint",
     unet: "sd_xl_base_1.0.safetensors",
     unetDir: "checkpoints",
-    unetPattern: /^sd_xl.*\.safetensors$/i,
+    unetPattern: /\.(safetensors|ckpt)$/i,
     clip: "",
     clipDir: "",
     clipPattern: /$^/,
@@ -1279,19 +1364,106 @@ export function outputPathFor(
   return `${target.slice(0, -extension.length)}${suffix}${extension}`
 }
 
-function listModelFiles(cfg: ComfyConfig, dir: string, pattern: RegExp): string[] {
+export type ModelDir = "diffusion_models" | "checkpoints" | "text_encoders" | "vae"
+
+interface ModelCatalog {
+  source: "object_info"
+  fetchedAt: number
+  options: Partial<Record<ModelDir, string[]>>
+}
+
+const modelCatalogs = new Map<string, ModelCatalog>()
+
+const LOADER_FIELDS: Array<[string, string, ModelDir]> = [
+  ["UNETLoader", "unet_name", "diffusion_models"],
+  ["CheckpointLoaderSimple", "ckpt_name", "checkpoints"],
+  ["CLIPLoader", "clip_name", "text_encoders"],
+  ["VAELoader", "vae_name", "vae"],
+]
+
+/** Extract a dropdown's file list from a `/object_info/{node}` payload. */
+export function parseLoaderOptions(
+  payload: any,
+  nodeClass: string,
+  field: string,
+): string[] | undefined {
+  const spec = payload?.[nodeClass]?.input?.required?.[field] ?? payload?.[nodeClass]?.input?.optional?.[field]
+  if (!Array.isArray(spec) || !Array.isArray(spec[0])) return undefined
+  return spec[0].filter((value: unknown): value is string => typeof value === "string")
+}
+
+/**
+ * Ask a running ComfyUI which loader files it actually exposes (including
+ * subfolders and extra_model_paths), and cache them for graph building and
+ * status. Falls back to filesystem scans when the server is unavailable.
+ */
+export async function refreshModelCatalog(cfg: ComfyConfig): Promise<ModelCatalog | undefined> {
+  const fetched = await Promise.all(
+    LOADER_FIELDS.map(async ([node, field, dir]) => {
+      try {
+        const payload = await getJson(`${cfg.baseUrl}/object_info/${node}`, 4000)
+        const files = parseLoaderOptions(payload, node, field)
+        return files ? ([dir, files] as const) : undefined
+      } catch {
+        return undefined
+      }
+    }),
+  )
+  const previous = modelCatalogs.get(cfg.baseUrl)?.options ?? {}
+  const options: Partial<Record<ModelDir, string[]>> = { ...previous }
+  for (const entry of fetched) {
+    if (entry) options[entry[0]] = entry[1]
+  }
+  if (Object.keys(options).length === 0) return modelCatalogs.get(cfg.baseUrl)
+  const catalog: ModelCatalog = { source: "object_info", fetchedAt: Date.now(), options }
+  modelCatalogs.set(cfg.baseUrl, catalog)
+  return catalog
+}
+
+/** Use the filesystem fallback again (e.g. when the server is stopped). */
+export function clearModelCatalog(cfg: ComfyConfig): void {
+  modelCatalogs.delete(cfg.baseUrl)
+}
+
+export function getModelCatalog(cfg: ComfyConfig): ModelCatalog | undefined {
+  return modelCatalogs.get(cfg.baseUrl)
+}
+
+function listAllModelFiles(cfg: ComfyConfig, dir: string): string[] {
   if (!dir) return []
+  const catalog = modelCatalogs.get(cfg.baseUrl)
+  if (catalog && Object.prototype.hasOwnProperty.call(catalog.options, dir)) {
+    return [...(catalog.options[dir as ModelDir] ?? [])].sort()
+  }
   try {
-    return readdirSync(join(cfg.home, "models", dir))
-      .filter((f) => pattern.test(f))
-      .sort()
+    return readdirSync(join(cfg.home, "models", dir)).sort()
   } catch {
     return []
   }
 }
 
-/** Prefer the configured filename, otherwise the first matching file on disk. */
-function pickFile(cfg: ComfyConfig, dir: string, preferred: string, pattern: RegExp): string {
+function listModelFiles(cfg: ComfyConfig, dir: string, pattern: RegExp): string[] {
+  if (!dir) return []
+  return listAllModelFiles(cfg, dir).filter((file) => pattern.test(file))
+}
+
+/** Prefer an explicit file/env override, then the spec default, then first match. */
+function pickFile(
+  cfg: ComfyConfig,
+  dir: string,
+  preferred: string,
+  pattern: RegExp,
+  explicit?: string,
+): string {
+  if (explicit) {
+    const available = listAllModelFiles(cfg, dir)
+    if (available.length > 0 && !available.includes(explicit)) {
+      throw new Error(
+        `Unknown model file "${explicit}" in models/${dir}. Available: ${available.join(", ")}`,
+      )
+    }
+    return explicit
+  }
   const matches = listModelFiles(cfg, dir, pattern)
   if (preferred && matches.includes(preferred)) return preferred
   if (matches.length > 0) return matches[0]
@@ -1309,6 +1481,7 @@ export function buildGraph(
     references?: string[]
     loras?: ResolvedLora[]
     control?: { image: string; model: string; strength: number }
+    modelFile?: string
     sampler?: string
     scheduler?: string
     cfg?: number
@@ -1320,7 +1493,13 @@ export function buildGraph(
   if (!spec) throw new Error(`Unknown model "${model}". Available: ${Object.keys(MODELS).join(", ")}`)
 
   if (model === "z-image-turbo") {
-    const unet = pickFile(cfg, spec.unetDir, process.env.COMFYUI_ZIMAGE_UNET || spec.unet, spec.unetPattern)
+    const unet = pickFile(
+      cfg,
+      spec.unetDir,
+      process.env.COMFYUI_ZIMAGE_UNET || spec.unet,
+      spec.unetPattern,
+      input.modelFile,
+    )
     const clip = pickFile(cfg, spec.clipDir, process.env.COMFYUI_ZIMAGE_CLIP || spec.clip, spec.clipPattern)
     const vae = pickFile(cfg, spec.vaeDir, process.env.COMFYUI_ZIMAGE_VAE || spec.vae, spec.vaePattern)
     return {
@@ -1364,6 +1543,7 @@ export function buildGraph(
       spec.unetDir,
       process.env[`COMFYUI_${envPrefix}_UNET`] || spec.unet,
       spec.unetPattern,
+      input.modelFile,
     )
     const clip = pickFile(
       cfg,
@@ -1451,7 +1631,13 @@ export function buildGraph(
     return graph
   }
 
-  const ckpt = pickFile(cfg, spec.unetDir, process.env.COMFYUI_SDXL_CKPT || spec.unet, spec.unetPattern)
+  const ckpt = pickFile(
+    cfg,
+    spec.unetDir,
+    process.env.COMFYUI_SDXL_CKPT || spec.unet,
+    spec.unetPattern,
+    input.modelFile,
+  )
   const graph: Graph = {
     "1": { class_type: "CheckpointLoaderSimple", inputs: { ckpt_name: ckpt } },
     "2": { class_type: "CLIPTextEncode", inputs: { clip: ["1", 1], text: input.prompt } },
@@ -1934,6 +2120,7 @@ async function startServer(cfg: ComfyConfig): Promise<void> {
     {
       cwd: cfg.home,
       detached: true,
+      windowsHide: true,
       stdio: ["ignore", fd, fd],
       env: { ...process.env, PYTHONUNBUFFERED: "1", HF_HUB_DISABLE_TELEMETRY: "1", DO_NOT_TRACK: "1" },
     },
@@ -1952,48 +2139,98 @@ async function startServer(cfg: ComfyConfig): Promise<void> {
   )
 }
 
+function listWindowsProcesses(): Array<{ pid: number; command: string }> {
+  const script =
+    "Get-CimInstance Win32_Process | Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress"
+  try {
+    const output = execFileSync(
+      "powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-Command", script],
+      { encoding: "utf8", timeout: 15_000, windowsHide: true, maxBuffer: 8 * 1024 * 1024 },
+    )
+    return parseWindowsProcessList(output)
+  } catch {
+    return []
+  }
+}
+
+function listUnixPsProcesses(platform: string): Array<{ pid: number; command: string }> {
+  const variants =
+    platform === "darwin"
+      ? [
+          ["-axo", "pid=,command="],
+          ["-eo", "pid=,args="],
+        ]
+      : [
+          ["-eo", "pid=,args="],
+          ["-axo", "pid=,command="],
+        ]
+  for (const args of variants) {
+    try {
+      return parsePsProcesses(execFileSync("ps", args, { encoding: "utf8", timeout: 10_000 }))
+    } catch {
+      // Try the next ps flavour.
+    }
+  }
+  return []
+}
+
 /** Find ComfyUI processes belonging to this checkout, or serving this port. */
-function findServerPids(cfg: ComfyConfig): number[] {
-  const main = join(cfg.home, "main.py")
+export function findServerPids(cfg: ComfyConfig, platform = process.platform): number[] {
+  const main = pathApi(platform).join(cfg.home, "main.py")
   const port = new URL(cfg.baseUrl).port || "8188"
-  const pids = new Set<number>()
+  let rows: Array<{ pid: number; command: string }> = []
 
-  const consider = (pid: number, command: string) => {
-    if (pid === process.pid) return
-    if (command.includes(main)) {
-      pids.add(pid)
-      return
-    }
-    if (/main\.py/.test(command) && (command.includes(`--port ${port}`) || command.includes(`--port=${port}`))) {
-      pids.add(pid)
-    }
-  }
-
-  try {
-    for (const entry of readdirSync("/proc")) {
-      if (!/^\d+$/.test(entry)) continue
-      try {
-        const command = readFileSync(`/proc/${entry}/cmdline`, "utf8").replace(/\0/g, " ").trim()
-        if (command) consider(Number(entry), command)
-      } catch {
-        // Process exited or is not readable; ignore it.
+  if (platform === "win32") {
+    rows = listWindowsProcesses()
+  } else if (platform === "linux") {
+    try {
+      for (const entry of readdirSync("/proc")) {
+        if (!/^\d+$/.test(entry)) continue
+        try {
+          const command = readFileSync(`/proc/${entry}/cmdline`, "utf8").replace(/\0/g, " ").trim()
+          if (command) rows.push({ pid: Number(entry), command })
+        } catch {
+          // Process exited or is not readable; ignore it.
+        }
       }
+    } catch {
+      rows = listUnixPsProcesses(platform)
     }
-    return [...pids]
-  } catch {
-    // No /proc (not Linux); fall back to ps below.
+  } else {
+    rows = listUnixPsProcesses(platform)
   }
 
-  try {
-    const output = execFileSync("ps", ["-eo", "pid=,args="], { encoding: "utf8" })
-    for (const line of output.split("\n")) {
-      const match = line.trim().match(/^(\d+)\s+(.*)$/)
-      if (match) consider(Number(match[1]), match[2])
+  return [
+    ...new Set(
+      rows
+        .filter(
+          (row) =>
+            row.pid !== process.pid && matchesServerCommand(row.command, main, port, platform),
+        )
+        .map((row) => row.pid),
+    ),
+  ]
+}
+
+function killServerPid(pid: number, force: boolean): void {
+  if (process.platform === "win32") {
+    try {
+      execFileSync("taskkill", ["/PID", String(pid), "/T", ...(force ? ["/F"] : [])], {
+        stdio: "ignore",
+        timeout: 10_000,
+        windowsHide: true,
+      })
+      return
+    } catch {
+      // Fall back to Node's process.kill below.
     }
-  } catch {
-    // No ps either; the caller reports that no process was found.
   }
-  return [...pids]
+  try {
+    process.kill(pid, force ? "SIGKILL" : "SIGTERM")
+  } catch {
+    // Already gone.
+  }
 }
 
 export interface StopResult {
@@ -2115,13 +2352,7 @@ export async function stopServer(cfg: ComfyConfig, timeoutMs = 10_000): Promise<
     }
   }
 
-  for (const pid of pids) {
-    try {
-      process.kill(pid, "SIGTERM")
-    } catch {
-      // Already gone.
-    }
-  }
+  for (const pid of pids) killServerPid(pid, false)
 
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
@@ -2131,13 +2362,7 @@ export async function stopServer(cfg: ComfyConfig, timeoutMs = 10_000): Promise<
     }
   }
 
-  for (const pid of pids) {
-    try {
-      process.kill(pid, "SIGKILL")
-    } catch {
-      // Already gone.
-    }
-  }
+  for (const pid of pids) killServerPid(pid, true)
   await sleep(500)
   const stillRunning = await isRunning(cfg, 1500)
   return {
@@ -2145,8 +2370,8 @@ export async function stopServer(cfg: ComfyConfig, timeoutMs = 10_000): Promise<
     stopped: !stillRunning,
     pids,
     message: stillRunning
-      ? "Sent SIGKILL but the ComfyUI API still responds."
-      : "ComfyUI ignored SIGTERM and was stopped with SIGKILL.",
+      ? "ComfyUI is still responding after a forced stop."
+      : "ComfyUI ignored the stop signal and was stopped forcefully.",
   }
 }
 
@@ -2302,6 +2527,7 @@ function pickMetadata(meta: Partial<RenderMetadata>): Partial<RenderInfo> {
     "prompt",
     "negativePrompt",
     "model",
+    "modelFile",
     "width",
     "height",
     "steps",
@@ -2521,6 +2747,7 @@ export function mergeReplayInput(input: GenerateInput, replay?: RenderInfo): Gen
     prompt: input.prompt?.trim() ? input.prompt : (replay.prompt ?? input.prompt),
     negativePrompt: input.negativePrompt ?? replay.negativePrompt,
     model: input.model ?? replay.model,
+    modelFile: input.modelFile ?? replay.modelFile,
     width: input.width ?? replay.width,
     height: input.height ?? replay.height,
     steps: input.steps ?? replay.steps,
@@ -2783,6 +3010,7 @@ interface EditGraphOptions {
   grow?: number
   feather?: number
   loras?: ResolvedLora[]
+  modelFile?: string
   sampler?: string
   scheduler?: string
   cfg?: number
@@ -2813,7 +3041,13 @@ export function buildEditGraph(cfg: ComfyConfig, model: string, opts: EditGraphO
 
   if (model === "z-image-turbo") {
     const unet = add("UNETLoader", {
-      unet_name: pickFile(cfg, spec.unetDir, process.env.COMFYUI_ZIMAGE_UNET || spec.unet, spec.unetPattern),
+      unet_name: pickFile(
+        cfg,
+        spec.unetDir,
+        process.env.COMFYUI_ZIMAGE_UNET || spec.unet,
+        spec.unetPattern,
+        opts.modelFile,
+      ),
       weight_dtype: "default",
     })
     const clip = add("CLIPLoader", {
@@ -2836,6 +3070,7 @@ export function buildEditGraph(cfg: ComfyConfig, model: string, opts: EditGraphO
         spec.unetDir,
         process.env[`COMFYUI_${envPrefix}_UNET`] || spec.unet,
         spec.unetPattern,
+        opts.modelFile,
       ),
       weight_dtype: "default",
     })
@@ -2863,7 +3098,13 @@ export function buildEditGraph(cfg: ComfyConfig, model: string, opts: EditGraphO
     vaeRef = [vae, 0]
   } else {
     const ckpt = add("CheckpointLoaderSimple", {
-      ckpt_name: pickFile(cfg, spec.unetDir, process.env.COMFYUI_SDXL_CKPT || spec.unet, spec.unetPattern),
+      ckpt_name: pickFile(
+        cfg,
+        spec.unetDir,
+        process.env.COMFYUI_SDXL_CKPT || spec.unet,
+        spec.unetPattern,
+        opts.modelFile,
+      ),
     })
     let clipRef: [string, number] = [ckpt, 1]
     modelRef = [ckpt, 0]
@@ -3058,6 +3299,7 @@ export async function edit(
   const stopWatching = watchInterrupt(cfg, input.signal)
 
   await ensureServer(cfg, input.autoStart, onProgress)
+  await refreshModelCatalog(cfg)
   const sourceUpload = await uploadImage(cfg, sourcePath)
   const maskUpload = maskPath ? await uploadImage(cfg, maskPath) : undefined
   const uploads = [sourceUpload, maskUpload].filter(
@@ -3083,6 +3325,7 @@ export async function edit(
       grow,
       feather,
       ...(resolvedLoras.length ? { loras: resolvedLoras } : {}),
+      modelFile: input.modelFile,
       sampler: input.sampler,
       scheduler: input.scheduler,
       cfg: input.cfg,
@@ -3115,6 +3358,7 @@ export async function edit(
       negativePrompt,
       model,
       modelLabel: spec.label,
+      ...(input.modelFile ? { modelFile: input.modelFile } : {}),
       basePrompt: basePrompt !== prompt ? basePrompt : undefined,
       style,
       negativePreset,
@@ -3888,6 +4132,7 @@ export async function generate(
   const stopWatching = watchInterrupt(cfg, input.signal)
 
   await ensureServer(cfg, input.autoStart, onProgress)
+  await refreshModelCatalog(cfg)
 
   const referenceUploads: Awaited<ReturnType<typeof uploadImage>>[] = []
   for (const path of referencePaths) {
@@ -3924,6 +4169,7 @@ export async function generate(
             },
           }
         : {}),
+      modelFile: input.modelFile,
       sampler: input.sampler,
       scheduler: input.scheduler,
       cfg: input.cfg,
@@ -3960,6 +4206,7 @@ export async function generate(
       negativePrompt,
       model,
       modelLabel: spec.label,
+      ...(input.modelFile ? { modelFile: input.modelFile } : {}),
       basePrompt: requested.prompt !== prompt ? requested.prompt : undefined,
       enhanced: enhanced || undefined,
       warnings: warnings.length ? warnings : undefined,
@@ -4051,6 +4298,7 @@ export function describeConfig(cfg: ComfyConfig, sessionDir?: string) {
     renderCount = 0
   }
 
+  const catalog = getModelCatalog(cfg)
   return {
     home: cfg.home,
     homeExists: existsSync(join(cfg.home, "main.py")),
@@ -4073,6 +4321,16 @@ export function describeConfig(cfg: ComfyConfig, sessionDir?: string) {
       files: listModelFiles(cfg, spec.unetDir, spec.unetPattern),
       defaults: { steps: spec.steps, sampler: spec.sampler, scheduler: spec.scheduler },
     })),
+    modelDiscovery: {
+      source: catalog?.source ?? "filesystem",
+      ...(catalog ? { fetchedAt: catalog.fetchedAt } : {}),
+      loaders: {
+        diffusion_models: listAllModelFiles(cfg, "diffusion_models"),
+        checkpoints: listAllModelFiles(cfg, "checkpoints"),
+        text_encoders: listAllModelFiles(cfg, "text_encoders"),
+        vae: listAllModelFiles(cfg, "vae"),
+      },
+    },
     upscalers: listUpscalers(cfg),
     loras: listLoras(cfg),
     controlnets: listControlnets(cfg),
