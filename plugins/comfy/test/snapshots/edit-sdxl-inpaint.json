@@ -88,21 +88,29 @@
     }
   },
   "10": {
-    "class_type": "VAEEncodeForInpaint",
+    "class_type": "InpaintModelConditioning",
     "inputs": {
-      "pixels": [
-        "4",
+      "positive": [
+        "2",
+        0
+      ],
+      "negative": [
+        "3",
         0
       ],
       "vae": [
         "1",
         2
       ],
+      "pixels": [
+        "4",
+        0
+      ],
       "mask": [
         "9",
         0
       ],
-      "grow_mask_by": 0
+      "noise_mask": true
     }
   },
   "11": {
@@ -113,16 +121,16 @@
         0
       ],
       "positive": [
-        "2",
+        "10",
         0
       ],
       "negative": [
-        "3",
-        0
+        "10",
+        1
       ],
       "latent_image": [
         "10",
-        0
+        2
       ],
       "seed": 12345,
       "steps": 25,

@@ -583,7 +583,7 @@ test("concurrent generate calls serialize and report queue progress", async () =
   }
 })
 
-test("edit with sdxl-inpaint uses VAEEncodeForInpaint and records model/mask", async () => {
+test("edit with sdxl-inpaint uses InpaintModelConditioning and records model/mask", async () => {
   const golden = readFileSync(GOLDEN_PNG)
   const stub = await startStubComfy(golden)
   const sessionDir = mkdtempSync(join(tmpdir(), "comfy-inpaint-stub-session-"))
@@ -619,15 +619,18 @@ test("edit with sdxl-inpaint uses VAEEncodeForInpaint and records model/mask", a
       (node: any) => node.class_type === "CheckpointLoaderSimple",
     ) as any
     assert.equal(ckpt.inputs.ckpt_name, "sd_xl_base_1.0_inpainting_0.1.safetensors")
-    const [encodeId, encode] = Object.entries(graph).find(
-      ([, node]: any) => node.class_type === "VAEEncodeForInpaint",
+    const [conditionedId, conditioned] = Object.entries(graph).find(
+      ([, node]: any) => node.class_type === "InpaintModelConditioning",
     ) as any
-    assert.equal(encode.inputs.grow_mask_by, 0)
+    assert.equal(conditioned.inputs.noise_mask, true)
     const types = Object.values(graph).map((node: any) => node.class_type)
     assert.equal(types.includes("VAEEncode"), false)
+    assert.equal(types.includes("VAEEncodeForInpaint"), false)
     assert.equal(types.includes("SetLatentNoiseMask"), false)
     const sampler = Object.values(graph).find((node: any) => node.class_type === "KSampler") as any
-    assert.deepEqual(sampler.inputs.latent_image, [encodeId, 0])
+    assert.deepEqual(sampler.inputs.positive, [conditionedId, 0])
+    assert.deepEqual(sampler.inputs.negative, [conditionedId, 1])
+    assert.deepEqual(sampler.inputs.latent_image, [conditionedId, 2])
     assert.equal(existsSync(join(home, "input", "uploaded-1.png")), false)
   } finally {
     await stub.close()

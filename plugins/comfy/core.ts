@@ -3478,6 +3478,7 @@ export function buildEditGraph(cfg: ComfyConfig, model: string, opts: EditGraphO
 
   const image = add("LoadImage", { image: opts.image })
   let latent: [string, number]
+  let negativeOutput = 0
   if (spec.inpaint) {
     if (!opts.mask) {
       throw new Error(
@@ -3485,15 +3486,18 @@ export function buildEditGraph(cfg: ComfyConfig, model: string, opts: EditGraphO
       )
     }
     const maskId = addMaskChain(opts.mask)
-    latent = [
-      add("VAEEncodeForInpaint", {
-        pixels: [image, 0],
-        vae: vaeRef,
-        mask: [maskId, 0],
-        grow_mask_by: 0,
-      }),
-      0,
-    ]
+    const conditioned = add("InpaintModelConditioning", {
+      positive: [positive, 0],
+      negative: [negative, 0],
+      vae: vaeRef,
+      pixels: [image, 0],
+      mask: [maskId, 0],
+      noise_mask: true,
+    })
+    positive = conditioned
+    negative = conditioned
+    negativeOutput = 1
+    latent = [conditioned, 2]
   } else {
     const encoded = add("VAEEncode", { pixels: [image, 0], vae: vaeRef })
     latent = [encoded, 0]
@@ -3520,7 +3524,7 @@ export function buildEditGraph(cfg: ComfyConfig, model: string, opts: EditGraphO
     })
     const controlApply = add("ControlNetApplyAdvanced", {
       positive: [positive, 0],
-      negative: [negative, 0],
+      negative: [negative, negativeOutput],
       control_net: [controlLoader, 0],
       image: [controlScaled, 0],
       strength: opts.control.strength,
@@ -3529,12 +3533,13 @@ export function buildEditGraph(cfg: ComfyConfig, model: string, opts: EditGraphO
     })
     positive = controlApply
     negative = controlApply
+    negativeOutput = 1
   }
 
   const sampler = add("KSampler", {
     model: modelRef,
     positive: [positive, 0],
-    negative: [negative, opts.control ? 1 : 0],
+    negative: [negative, negativeOutput],
     latent_image: latent,
     seed: opts.seed,
     steps: opts.steps,

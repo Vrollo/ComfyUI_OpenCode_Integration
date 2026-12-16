@@ -585,7 +585,7 @@ test("buildEditGraph wires SDXL ControlNet into edit conditioning", () => {
   )
 })
 
-test("buildEditGraph wires sdxl-inpaint through VAEEncodeForInpaint", () => {
+test("buildEditGraph wires sdxl-inpaint through InpaintModelConditioning", () => {
   const cfg = { home: "/nonexistent" } as ComfyConfig
   const base = {
     image: "uploaded.png",
@@ -606,12 +606,21 @@ test("buildEditGraph wires sdxl-inpaint through VAEEncodeForInpaint", () => {
   const nodes = Object.entries(boxed)
   const ckpt = nodes.find(([, node]) => node.class_type === "CheckpointLoaderSimple")!
   assert.equal(ckpt[1].inputs.ckpt_name, "sd_xl_base_1.0_inpainting_0.1.safetensors")
-  const encode = nodes.find(([, node]) => node.class_type === "VAEEncodeForInpaint")!
-  assert.equal(encode[1].inputs.grow_mask_by, 0)
+  const conditionedEntry = nodes.find(
+    ([, node]) => node.class_type === "InpaintModelConditioning",
+  )!
+  const [conditionedId, conditioned] = conditionedEntry
+  assert.equal(conditioned.inputs.noise_mask, true)
   const feather = nodes.find(([, node]) => node.class_type === "FeatherMask")!
-  assert.deepEqual(encode[1].inputs.mask, [feather[0], 0])
+  assert.deepEqual(conditioned.inputs.mask, [feather[0], 0])
+  assert.deepEqual(conditioned.inputs.vae, [ckpt[0], 2])
+  const sampler = nodes.find(([, node]) => node.class_type === "KSampler")!
+  assert.deepEqual(sampler[1].inputs.positive, [conditionedId, 0])
+  assert.deepEqual(sampler[1].inputs.negative, [conditionedId, 1])
+  assert.deepEqual(sampler[1].inputs.latent_image, [conditionedId, 2])
   const types = nodes.map(([, node]) => node.class_type)
   assert.equal(types.includes("VAEEncode"), false)
+  assert.equal(types.includes("VAEEncodeForInpaint"), false)
   assert.equal(types.includes("SetLatentNoiseMask"), false)
   assert.ok(types.includes("GrowMask"))
 
@@ -623,7 +632,7 @@ test("buildEditGraph wires sdxl-inpaint through VAEEncodeForInpaint", () => {
   const maskLoader = fileNodes.find((node) => node.class_type === "LoadImageMask")!
   assert.equal(maskLoader.inputs.image, "mask.png")
   assert.ok(fileNodes.some((node) => node.class_type === "InvertMask"))
-  assert.ok(fileNodes.some((node) => node.class_type === "VAEEncodeForInpaint"))
+  assert.ok(fileNodes.some((node) => node.class_type === "InpaintModelConditioning"))
 
   assert.throws(
     () => buildEditGraph(cfg, "sdxl-inpaint", base),

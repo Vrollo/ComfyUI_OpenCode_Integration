@@ -128,7 +128,7 @@ a `<source-stem>_mask.png` next to the source or in `art/masks/` is picked up
 automatically. `mask_feather` defaults to 12 px for boxes. Edited files are
 labelled `EDIT …` and rejected by `replay_from` — edit the source again instead.
 For larger masked edits pass `model: "sdxl-inpaint"` (dedicated 9-channel SDXL
-inpainting checkpoint, `VAEEncodeForInpaint`); it requires a mask — pass `mask`
+inpainting checkpoint, `InpaintModelConditioning` with soft mask); it requires a mask — pass `mask`
 or `mask_box` (or a conventional sibling mask), or it errors. It is edit-only,
 not a `comfy_generate` model, and does not accept ControlNet yet.
 
@@ -292,7 +292,7 @@ Wired but not yet enabled: MiniMax H3 (files on disk, no graph).
 - Masks repaint everything inside, including background behind the subject; make
   them as tight as the edit allows. Base-model masked edits can still leave seams
   at high strength — use `model: "sdxl-inpaint"` for a dedicated inpainting
-  checkpoint (requires a mask; `VAEEncodeForInpaint`), and feather/grow the
+  checkpoint (requires a mask; `InpaintModelConditioning` keeps feathering soft), and feather/grow the
   mask. On SDXL (`sdxl` only, not `sdxl-inpaint`), `control_image` /
   `control_strength` / `control_model` add a ControlNet guide (sketch/line/edge,
   scaled to the source) to lock structure while recolouring or restyling;
