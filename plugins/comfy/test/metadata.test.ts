@@ -58,7 +58,9 @@ import {
   pixelateDimensions,
   posterizeLut,
   readRenderInfo,
+  readRenderMetadata,
   remove,
+  resolveImageSource,
   resolveOutputConfig,
   resolveReplaySource,
   resolveSize,
@@ -106,6 +108,61 @@ test("PNG iTXt roundtrip keeps UTF-8 text and the original chunks", () => {
 test("readPngText ignores non-PNG input", () => {
   assert.deepEqual(readPngText(Buffer.from("not a png")), {})
   assert.equal(injectPngText(Buffer.from("nope"), "k", "v").toString(), "nope")
+})
+
+test("bare render/mask names resolve from output dirs and metadata reader works", () => {
+  const session = mkdtempSync(join(tmpdir(), "comfy-resolve-output-"))
+  const session2 = mkdtempSync(join(tmpdir(), "comfy-resolve-config-"))
+  try {
+    const outDir = join(session, "art", "comfy")
+    mkdirSync(outDir, { recursive: true })
+    const png = join(outDir, "20261216-120000-000-fox.png")
+    writeFileSync(png, minimalPng())
+    writeFileSync(
+      `${png}.json`,
+      JSON.stringify({ seed: 42, prompt: "output dir render", model: "sdxl" }),
+    )
+
+    assert.equal(resolveImageSource(session, "20261216-120000-000-fox.png"), png)
+    assert.equal(resolveImageSource(session, "20261216-120000-000-fox.png.json"), png)
+    const replay = resolveReplaySource(session, "20261216-120000-000-fox.png.json")
+    assert.equal(replay.seed, 42)
+    assert.equal(replay.prompt, "output dir render")
+
+    const byPng = readRenderMetadata(session, "20261216-120000-000-fox.png")
+    assert.equal(byPng.path, png)
+    assert.equal(byPng.sidecarPath, `${png}.json`)
+    assert.equal(byPng.sidecar?.prompt, "output dir render")
+    assert.equal(byPng.sidecar?.seed, 42)
+    const bySidecar = readRenderMetadata(session, "20261216-120000-000-fox.png.json")
+    assert.equal(bySidecar.sidecar?.prompt, "output dir render")
+    const latest = readRenderMetadata(session, "last")
+    assert.equal(latest.info.seed, 42)
+
+    const masksDir = join(session, "art", "masks")
+    mkdirSync(masksDir, { recursive: true })
+    const mask = join(masksDir, "object-mask.png")
+    writeFileSync(mask, minimalPng())
+    assert.equal(resolveImageSource(session, "object-mask.png", "mask"), mask)
+    assert.throws(
+      () => resolveImageSource(session, "missing-render.png"),
+      /also checked .*art\/comfy/,
+    )
+
+    // Configured project outputDir also participates in bare-name lookup.
+    const configuredDir = join(session2, "assets", "hero")
+    mkdirSync(configuredDir, { recursive: true })
+    mkdirSync(join(session2, ".opencode"), { recursive: true })
+    writeFileSync(join(session2, ".opencode", "comfy.json"), JSON.stringify({ outputDir: "assets/hero" }))
+    const hero = join(configuredDir, "hero.png")
+    writeFileSync(hero, minimalPng())
+    writeFileSync(`${hero}.json`, JSON.stringify({ seed: 99, prompt: "hero render", model: "flux2" }))
+    assert.equal(resolveImageSource(session2, "hero.png"), hero)
+    assert.equal(readRenderMetadata(session2, "last").sidecar?.prompt, "hero render")
+  } finally {
+    rmSync(session, { recursive: true, force: true })
+    rmSync(session2, { recursive: true, force: true })
+  }
 })
 
 test("readRenderInfo prefers the sidecar, then the PNG chunk, then the filename", () => {
@@ -241,7 +298,8 @@ test("resolveReplaySource accepts a sidecar, resolves \"last\", and rejects bad 
     assert.equal(viaSidecar.seed, 77)
 
     assert.throws(() => resolveReplaySource(sessionDir, "art/comfy/missing.png"), /not found/)
-    assert.throws(() => resolveReplaySource(sessionDir, "5000-77.png"), /not found/)
+    const bareName = resolveReplaySource(sessionDir, "5000-77.png")
+    assert.equal(bareName.seed, 77)
 
     const emptySidecar = join(outDir, "6000-88.png.json")
     writeFileSync(emptySidecar, JSON.stringify({ seed: 88 }))

@@ -2991,6 +2991,49 @@ async function writeRenderFiles(target: string, bytes: Buffer, meta: RenderMetad
   }
 }
 
+/**
+ * Resolve a user-supplied file path. Absolute paths must exist. Relative paths
+ * are checked against the session dir, the resolved output directory and
+ * `<session>/art/comfy` (plus any extra dirs), accepting either `foo.png` or its
+ * `foo.png.json` sidecar name. This lets bare render/mask names work no matter
+ * whether the agent's working directory is the project root or a subfolder.
+ */
+function resolveExistingUserPath(
+  sessionDir: string,
+  spec: string,
+  extraDirs: string[] = [],
+): string | undefined {
+  const variants = [spec]
+  if (/\.json$/i.test(spec)) variants.push(spec.replace(/\.json$/i, ""))
+  if (isAbsolute(spec)) {
+    for (const variant of variants) if (existsSync(variant)) return variant
+    return undefined
+  }
+  const bases = [
+    sessionDir,
+    resolveOutputConfig(sessionDir).dir,
+    join(sessionDir, "art", "comfy"),
+    ...extraDirs,
+  ]
+  const seen = new Set<string>()
+  for (const base of bases) {
+    const resolvedBase = resolve(base)
+    if (seen.has(resolvedBase)) continue
+    seen.add(resolvedBase)
+    for (const variant of variants) {
+      const candidate = resolve(resolvedBase, variant)
+      if (existsSync(candidate)) return candidate
+    }
+  }
+  return undefined
+}
+
+function missingPathMessage(sessionDir: string, spec: string, prefix: string): string {
+  const fallback = isAbsolute(spec) ? spec : resolve(sessionDir, spec)
+  if (isAbsolute(spec)) return `${prefix}: ${fallback}`
+  return `${prefix}: ${fallback} (also checked ${resolveOutputConfig(sessionDir).dir})`
+}
+
 function resolveSeedFrom(sessionDir: string, spec: string): { seed: number; file: string } {
   if (spec === "last") {
     const dir = resolveOutputConfig(sessionDir).dir
@@ -3001,8 +3044,8 @@ function resolveSeedFrom(sessionDir: string, spec: string): { seed: number; file
     return { seed: latest.seed, file: latest.path }
   }
 
-  const path = isAbsolute(spec) ? spec : resolve(sessionDir, spec)
-  if (!existsSync(path)) throw new Error(`seed_from file not found: ${path}`)
+  const path = resolveExistingUserPath(sessionDir, spec)
+  if (!path) throw new Error(missingPathMessage(sessionDir, spec, "seed_from file not found"))
   const info = readRenderInfo(path)
   if (!info || info.seed === undefined) {
     throw new Error(`Could not recover a seed from ${path}. Pass seed explicitly.`)
@@ -3019,10 +3062,10 @@ export function resolveReplaySource(sessionDir: string, spec: string): RenderInf
     if (!latest) throw new Error(`No renders in ${dir} to replay.`)
     source = latest.path
   } else {
-    source = isAbsolute(spec) ? spec : resolve(sessionDir, spec)
+    source = resolveExistingUserPath(sessionDir, spec)
   }
 
-  if (!existsSync(source)) throw new Error(`replay_from file not found: ${source}`)
+  if (!source) throw new Error(missingPathMessage(sessionDir, spec, "replay_from file not found"))
   const info = readRenderInfo(source)
   if (!info) throw new Error(`Could not read render metadata from ${source}.`)
   if (info.kind === "upscale") {
@@ -3064,6 +3107,51 @@ export function resolveReplaySource(sessionDir: string, spec: string): RenderInf
     throw new Error(`No seed recorded in ${source}. Pass seed explicitly.`)
   }
   return info
+}
+
+export interface RenderMetadataDetails {
+  /** Resolved PNG or sidecar path that matched the request. */
+  path: string
+  /** Sidecar path when present and readable. */
+  sidecarPath?: string
+  /** Normalized metadata recovered from sidecar, PNG chunk or filename. */
+  info: RenderInfo
+  /** Raw sidecar JSON when present (includes fields not in RenderInfo). */
+  sidecar?: RenderMetadata
+}
+
+/**
+ * Read a render's metadata from a PNG/sidecar name or `"last"`. Bare filenames
+ * are resolved against the session dir, resolved output dir and art/comfy.
+ */
+export function readRenderMetadata(sessionDir: string, spec: string): RenderMetadataDetails {
+  let resolved: string | undefined
+  if (spec === "last") {
+    const dir = resolveOutputConfig(sessionDir).dir
+    const [latest] = listRenders(dir, 1)
+    if (!latest) throw new Error(`No renders in ${dir}.`)
+    resolved = latest.path
+  } else {
+    resolved = resolveExistingUserPath(sessionDir, spec)
+  }
+  if (!resolved) throw new Error(missingPathMessage(sessionDir, spec, "Render not found"))
+  const info = readRenderInfo(resolved)
+  if (!info) throw new Error(`Could not read render metadata from ${resolved}.`)
+  const sidecarCandidate = /\.json$/i.test(resolved) ? resolved : `${resolved}.json`
+  let sidecar: RenderMetadata | undefined
+  if (existsSync(sidecarCandidate)) {
+    try {
+      sidecar = JSON.parse(readFileSync(sidecarCandidate, "utf8")) as RenderMetadata
+    } catch {
+      // Fall back to the PNG metadata embedded in the file.
+    }
+  }
+  return {
+    path: resolved,
+    ...(sidecar ? { sidecarPath: sidecarCandidate } : {}),
+    info,
+    ...(sidecar ? { sidecar } : {}),
+  }
 }
 
 /**
@@ -3250,18 +3338,20 @@ export function pickUpscaler(cfg: ComfyConfig, requested: string | undefined, fa
 }
 
 export function resolveImageSource(sessionDir: string, spec: string, what = "image"): string {
-  let path: string
+  let path: string | undefined
   if (spec === "last") {
     const dir = resolveOutputConfig(sessionDir).dir
     const [latest] = listRenders(dir, 1)
     if (!latest) throw new Error(`No renders in ${dir} to ${what}.`)
     path = latest.path
   } else {
-    path = isAbsolute(spec) ? spec : resolve(sessionDir, spec)
+    const extraDirs = what === "mask" ? [join(sessionDir, "art", "masks")] : []
+    path = resolveExistingUserPath(sessionDir, spec, extraDirs)
   }
 
   // Accepting the sidecar is friendly; the pixels live next door.
-  if (/\.json$/i.test(path)) path = path.replace(/\.json$/i, "")
+  if (path && /\.json$/i.test(path)) path = path.replace(/\.json$/i, "")
+  if (!path) throw new Error(missingPathMessage(sessionDir, spec, `${what} source not found`))
   if (!existsSync(path)) throw new Error(`${what} source not found: ${path}`)
   if (!pngSize(readFileSync(path))) throw new Error(`Not a PNG: ${path}`)
   return path

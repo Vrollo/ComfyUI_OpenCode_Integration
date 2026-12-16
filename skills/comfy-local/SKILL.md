@@ -28,6 +28,7 @@ nothing after setup.
 | `comfy_posterize` | Full-resolution colour bands: levels/palette + optional dither/edges; no model load. |
 | `comfy_crop` | Local crop/scale for poster/flyer framing: box or aspect+anchor, optional output size. |
 | `comfy_list` | Recent renders with prompt, seed, model and size. |
+| `comfy_metadata` | Read a render's metadata (prompt/seed/model/size/kind/sidecar) from a PNG, `.png.json`, bare filename, or `"last"`. |
 | `comfy_status` | Server state, queue depth, idle timer, models + `modelDiscovery` loader files from `/object_info`, resolved output dir. |
 | `comfy_stop_server` | Stop ComfyUI to free VRAM; the next render restarts it. Idle auto-stop defaults to 15 min. |
 
@@ -188,8 +189,15 @@ calls are serialized across sessions.
   `<session>/art/comfy/`. Read per call, relative to the project root; the
   directory is created if missing.
 - Each render carries its prompt/seed/settings inside the PNG (`comfy_local`
-  iTXt chunk) and in a `<file>.png.json` sidecar. `comfy_list` and `seed_from`
-  read them, with fallbacks for renders made before the metadata feature.
+  iTXt chunk) and in a `<file>.png.json` sidecar. To inspect metadata use
+  `comfy_metadata({ file: "<name>.png" | "<name>.png.json" | "last" })` or
+  `comfy_list`; do **not** try to open a `.png.json` relative to the working
+  directory — sidecars live in the resolved output dir (default
+  `<session>/art/comfy/`). Bare filenames and relative paths passed to
+  `comfy_metadata`, `from`, `mask`, `seed_from`, `replay_from` and other file
+  inputs resolve in the session dir, resolved output dir and `art/comfy/`
+  (masks also check `art/masks/`). `comfy_list`/`seed_from` also fall back for
+  renders made before the metadata feature.
 - Relative `path` resolves against the session working directory; absolute
   `path` wins.
 - `comfy_upscale` defaults to `<source>-<factor>x.png` next to the source.

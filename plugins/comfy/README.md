@@ -27,6 +27,7 @@ opencode service restart
 | `comfy_posterize` | Full-resolution colour quantization: levels or palette, dither/edges; poster and print looks. |
 | `comfy_crop` | Local crop/scale helper: exact box or aspect/anchor crop, optional output width/height; poster and flyer framing. |
 | `comfy_list` | Recent renders, newest first, with prompt/seed/model/size. |
+| `comfy_metadata` | Read a render's metadata (prompt, seed, model, size, kind, sidecar) from a PNG or `.png.json`; bare filenames resolve in output dir/`art/comfy`, or `"last"`. |
 | `comfy_status` | Server state, live queue depth, idle-shutdown timer, installed models and upscalers, config, output directory. |
 | `comfy_stop_server` | Stop ComfyUI to free VRAM. Auto-restarts on the next render. |
 
@@ -1075,6 +1076,15 @@ Every render is stored twice over, on purpose:
 - **Next to it** as `<file>.png.json`, a pretty-printed copy that is easy to read
   and edit.
 
+Read metadata with `comfy_metadata({ file: "<name>.png" })`,
+`comfy_metadata({ file: "<name>.png.json" })`, or `file: "last"` — no need to
+open `.png.json` relative to the working directory. Bare filenames (and relative
+paths like `subdir/foo.png`) are resolved against the session directory, the
+resolved output directory and `<session>/art/comfy/`; masks also check
+`<session>/art/masks/`. The same fallback applies to `from`, `mask`,
+`seed_from`, `replay_from` and other file inputs, and missing-path errors name
+the output directory checked.
+
 ComfyUI's own `prompt`/`workflow` chunks are left untouched, so older renders
 that predate this feature are still readable. `comfy_list` and `seed_from`
 recover metadata in this order:
@@ -1508,7 +1518,7 @@ not necessarily lower value — they are newer asks.
 | 7 | **Idle shutdown** | *Done.* Auto-stops ComfyUI after the last activity once `idleTimeoutMinutes` passes (default 15; env `COMFYUI_IDLE_TIMEOUT_MINUTES`, 0 disables). Skips while a local request is active or the ComfyUI queue is busy; `comfy_status.idle` reports state. | S |
 | 8 | **Per-step progress over WebSocket** | *Done (backend); Desktop 2.5.1 visibility blocked.* `submitAndWait` connects `/ws?clientId=…` with the submitting client id, parses `progress` and `progress_state` events into `Rendering 12/30` statuses, filters prompt ids and duplicate/utility 0/1 transitions, and keeps polling `/queue` + `/history` as fallback. Verified live (FLUX2: `Rendering 1/4` → `4/4`) and with a stub WebSocket in tests. **Limitation:** OpenCode 2.5.1 Code Mode passes nested tools a no-op progress callback (`progress:()=>p`) and Desktop's generic tool row doesn't render progress metadata, so Desktop shows Working until completion; revisit when OpenCode forwards nested progress. | M |
 | 9 | **Cancellation** | *Done.* `context.signal` is wired to `POST /interrupt`; stopping the session aborts the render with `Cancelled`. | S |
-| 10 | **PNG metadata + sidecar + seed reuse** | *Done.* `comfy_local` iTXt chunk plus a `<file>.png.json` sidecar; filenames are `<YYYYMMDD-HHMMSS-mmm>-<slug>.png` (no seed in name; legacy `<epoch>-<seed>.png` still parses seed as fallback); `seed_from` accepts a path or `"last"`, reading metadata then workflow chunk/legacy filename. Output caching remains open. | S |
+| 10 | **PNG metadata + sidecar + seed reuse** | *Done.* `comfy_local` iTXt chunk plus a `<file>.png.json` sidecar; filenames are `<YYYYMMDD-HHMMSS-mmm>-<slug>.png` (no seed in name; legacy `<epoch>-<seed>.png` still parses seed as fallback); `seed_from` accepts a path or `"last"`, reading metadata then workflow chunk/legacy filename. `comfy_metadata` reads a PNG/sidecar/`"last"`, and bare filenames resolve in the session dir, resolved output dir and `art/comfy` across tools (masks also `art/masks`). Output caching remains open. | S |
 | 11 | **Return the image as file content** | *Done.* Image-producing tools return a text part plus `Tool.FileContent` PNG data URLs (`mime: image/png`, basename), so the TUI/desktop can render thumbnails; batch/reference/frame-set results include every image. | S |
 | 12 | **JSON config file** | *Done.* `~/.config/opencode/comfy.json` with env overrides, auto-detection, and validation surfaced in `comfy_status`. | S |
 | 13 | **Per-project output directory** | *Done.* `.opencode/comfy.json` (shared) or `.opencode/comfy.local.json` (machine-specific) sets `outputDir`; precedence local > shared > `COMFYUI_OUTPUT_DIR` > `art/comfy`, read per call. Affects generate/edit/list/"last"; status reports the source. | M |

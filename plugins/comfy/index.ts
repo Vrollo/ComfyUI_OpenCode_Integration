@@ -8,6 +8,7 @@
  *   comfy_upscale   - resample an existing render with a local upscale model
  *   comfy_crop      - local crop/scale helper for poster and flyer layouts
  *   comfy_list      - browse recent renders and their settings
+ *   comfy_metadata  - read metadata for a render PNG or .png.json sidecar
  *   comfy_status    - server state, queue, idle timer, installed models
  *   comfy_stop_server - free VRAM
  *
@@ -35,6 +36,7 @@ import {
   loadConfig,
   pixelate,
   posterize,
+  readRenderMetadata,
   refreshModelCatalog,
   remove,
   resolveOutputConfig,
@@ -656,6 +658,40 @@ export default Plugin.define({
             `Reuse a seed with comfy_generate({ prompt: "...", seed_from: "<path>" }) (or seed_from: "last"), replay one exactly with replay_from, or enlarge it with comfy_upscale.`,
           )
           return { content: lines.join("\n") }
+        },
+      })
+
+      editor.add({
+        name: "comfy_metadata",
+        description:
+          "Read the recorded metadata for a render: prompt, negative prompt, seed, model, size, steps, kind and edit/remove/mask details. Accepts a PNG or its .png.json sidecar, a bare filename (resolved in the session dir, the resolved output directory, and art/comfy), or \"last\" for the newest render. Use this instead of opening .png.json from the working directory.",
+        input: {
+          type: "object",
+          properties: {
+            file: {
+              type: "string",
+              description:
+                "Render PNG or .png.json filename/path, relative to the session directory (bare names also resolve in the output directory / art/comfy), or \"last\".",
+            },
+          },
+          required: ["file"],
+          additionalProperties: false,
+        },
+        options: { codemode: true },
+        execute: async (raw) => {
+          const input = raw as Record<string, unknown>
+          const details = readRenderMetadata(sessionDir, String(input.file ?? ""))
+          return {
+            content: JSON.stringify(
+              {
+                path: details.path,
+                ...(details.sidecarPath ? { sidecar: details.sidecarPath } : {}),
+                metadata: details.sidecar ?? details.info,
+              },
+              null,
+              2,
+            ),
+          }
         },
       })
 
