@@ -20,7 +20,7 @@ nothing after setup.
 | Tool | Purpose |
 | --- | --- |
 | `comfy_generate` | Text-to-image with styles, LoRAs, ControlNet and batches; returns the saved PNG path(s). |
-| `comfy_edit` | img2img edit of an existing render, optionally masked; keeps size/prompt/seed. |
+| `comfy_edit` | img2img edit of an existing render, optionally masked, with optional SDXL ControlNet guide; keeps size/prompt/seed. |
 | `comfy_reference` | Generate on FLUX3/FLUX2 from 1–4 references; optional multi-view sheet. |
 | `comfy_upscale` | Resample an existing render (2x/4x ESRGAN); same image, more pixels. |
 | `comfy_pixelate` | True pixel art: logical grid + palette + nearest-neighbour; no model load. |
@@ -57,7 +57,7 @@ repeats prompt/model/size/steps/seed, explicit fields override), `aspect`
 `vintage`, `blueprint`), `negative_preset` (`clean-textures`, SDXL/FLUX3 only), `lora`
 (`[{name, strength, strength_clip}]`, SDXL/FLUX2/FLUX3/Z-Image — match the LoRA
 to the model family), `control_image` /
-`control_strength` / `control_model` (SDXL ControlNet guide),
+`control_strength` / `control_model` (SDXL ControlNet guide for generate/edit),
 `sampler`/`scheduler`/`cfg`/`shift` overrides, `enhance_prompt` (local qwen3.5
 upsampler), `count` (1–4 variations), `path`, `auto_start`.
 
@@ -244,9 +244,9 @@ Limits to state plainly:
   `comfy_reference` (1–4 refs, identity guidance); `views` adds a multi-view
   concept sheet. There is no SDXL IP-Adapter/PhotoMaker path yet; references are
   not a pixel/face lock.
-- A pose/composition lock is supported on **SDXL generate** via
-  `control_image`; ControlNet on edits/masks and FLUX/Z control remain open.
-  Masked edits are supported via `comfy_edit`.
+- A pose/composition lock is supported on **SDXL generate and `comfy_edit`**
+  via `control_image` (sketch/line/edge guide); on edits it scales to the source
+  size and works alongside a mask. FLUX/Z-Image ControlNet control remains open.
 
 Wired but not yet enabled: MiniMax H3 (files on disk, no graph).
 
@@ -262,18 +262,19 @@ Wired but not yet enabled: MiniMax H3 (files on disk, no graph).
   hold the subject at the **same size**; identity-bearing words (age, ethnicity,
   face description) re-cast it even at a fixed seed. Colour words are global, so
   "violet sky" tints the whole scene, not just the sky.
-- Subject-preserving *image* edits need image-to-image, inpainting or ControlNet,
-  which are not implemented yet (plugin roadmap item 1). Offer to add them rather
-  than re-rolling seeds and hoping.
+- Subject-preserving *image* edits need image conditioning: use `comfy_edit`
+  (img2img, optionally masked; SDXL can add a `control_image` ControlNet guide)
+  rather than re-rolling seeds and hoping. Inpainting remains base-model mask
+  edits for now.
 - Quote the seed that `comfy_generate` returned; never invent one. The seed is
-  also the filename suffix in `art/comfy/`, and `comfy_list` shows it without
-  opening the file.
+  recorded in PNG metadata and the `.png.json` sidecar, and `comfy_list` shows it
+  without opening the file.
 
 ## Editing an image
 
 - `comfy_edit` is the answer to "edit the image I just made": same size, prompt,
-  model and seed by default, no need to repeat them. All three models edit;
-  FLUX 3 blends masked edits the most cleanly.
+  model and seed by default, no need to repeat them. All models edit; FLUX 3
+  blends masked edits the most cleanly.
 - Whole-image changes: `strength: 0.15–0.3` polishes, 0.4–0.6 restyles, 0.7+
   redraws. Masked changes: use `mask_box` around the object and a strength of
   0.6–0.8; the rest of the frame stays (measured: outside-mask MAD 0.018).
@@ -282,8 +283,12 @@ Wired but not yet enabled: MiniMax H3 (files on disk, no graph).
   `<source>_mask.png` next to the source or in `art/masks/`; they are picked up
   automatically. Use `mask: "none"` to ignore one, `"auto"` to require it.
 - Masks repaint everything inside, including background behind the subject; make
-  them as tight as the edit allows. No dedicated inpaint checkpoint/ControlNet
-  yet, so high strength can leave seams — say so rather than promising a retouch.
+  them as tight as the edit allows. No dedicated inpaint checkpoint yet, so high
+  strength can leave seams — say so rather than promising a retouch. On SDXL,
+  `control_image` / `control_strength` / `control_model` add a ControlNet guide
+  (sketch/line/edge, scaled to the source) to lock structure while recolouring
+  or restyling; combine with `mask`/`mask_box` to restrict where it applies.
+  Non-SDXL models reject `control_image` with a clear error.
 - For "same image, more pixels" use `comfy_upscale`, not `comfy_edit` at a bigger
   size (the size always follows the source).
 
@@ -320,9 +325,9 @@ model recommendations:
 
 Read it when the user asks about enhancements, per-project output directories,
 licences, or which models to add next. Top planned items: an SDXL
-IP-Adapter/PhotoMaker identity path, ControlNet on edits/masks, and a
-face/detail pass (small-subject faces lose their eyes at the 2048 cap; needs
-the inpaint checkpoint). A separate vector/SVG generation
+IP-Adapter/PhotoMaker identity path, the SDXL inpaint checkpoint, Z-Image
+ControlNets, and a face/detail pass (small-subject faces lose their eyes at
+the 2048 cap; needs the inpaint checkpoint). A separate vector/SVG generation
 tool is under investigation for editable, text-accurate layouts. Text generation
 and in-image lettering is also a future investigation (#35): compare a
 deterministic local `comfy_text` typesetting overlay (layers, anchors/safe
@@ -331,7 +336,7 @@ metadata) with diffusion-rendered integrated text (benchmark current models
 first; Qwen-Image only if stylized scene text justifies the cost). No new model
 is needed for exact typography. Implemented:
 project output directories, reference conditioning with multi-view sheets, style
-packs, ControlNet generate, sampler/CFG overrides, cancellation, prompt
+packs, ControlNet generate/edit, sampler/CFG overrides, cancellation, prompt
 enhancement, the FLUX.2 Klein 4B
 fast-draft tier (Apache-2.0, 4 steps, ~3–5 s) with FLUX3 kept for finals.
 

@@ -656,7 +656,7 @@ export default Plugin.define({
       editor.add({
         name: "comfy_edit",
         description:
-          "Edit an existing render with img2img: re-draw it at a chosen strength, optionally only inside a mask. Keeps the source's size, prompt, model and seed unless overridden. Use a mask (PNG or mask_box) to recolour one object without touching the rest; use a low strength for a polish pass and a higher one for a restyle.",
+          "Edit an existing render with img2img: re-draw it at a chosen strength, optionally only inside a mask. Keeps the source's size, prompt, model and seed unless overridden. Use a mask (PNG or mask_box) to recolour one object without touching the rest; use a low strength for a polish pass and a higher one for a restyle. On SDXL, control_image adds a ControlNet guide (sketch/line art) to lock structure while recolouring or restyling.",
         input: {
           type: "object",
           properties: {
@@ -763,6 +763,22 @@ export default Plugin.define({
               },
               description: "LoRA chain for the edit (SDXL, FLUX2/FLUX3, Z-Image; match the LoRA to the model family).",
             },
+            control_image: {
+              type: "string",
+              description:
+                "ControlNet guide image (SDXL edits): a line drawing, sketch or edge map, scaled to the source size. Relative to the session directory. Locks structure; combine with a mask to restrict where the edit applies.",
+            },
+            control_strength: {
+              type: "number",
+              minimum: 0,
+              maximum: 2,
+              description: "ControlNet strength. Default 1.",
+            },
+            control_model: {
+              type: "string",
+              description:
+                "Exact ControlNet file in models/controlnet. Defaults to a scribble/lineart/canny model.",
+            },
             sampler: { type: "string", description: "Sampler override." },
             scheduler: { type: "string", description: "Scheduler override (Z-Image/SDXL)." },
             cfg: { type: "number", minimum: 0, maximum: 30, description: "CFG override." },
@@ -821,6 +837,10 @@ export default Plugin.define({
               style: input.style ? String(input.style) : undefined,
               negativePreset: input.negative_preset ? String(input.negative_preset) : undefined,
               loras: parseLoras(input.lora),
+              controlImage: input.control_image ? String(input.control_image) : undefined,
+              controlStrength:
+                typeof input.control_strength === "number" ? input.control_strength : undefined,
+              controlModel: input.control_model ? String(input.control_model) : undefined,
               sampler: input.sampler ? String(input.sampler) : undefined,
               scheduler: input.scheduler ? String(input.scheduler) : undefined,
               cfg: typeof input.cfg === "number" ? input.cfg : undefined,
@@ -846,6 +866,9 @@ export default Plugin.define({
           }
           if (result.loras?.length) {
             lines.push(`LoRAs: ${result.loras.map((lora) => `${lora.name}@${lora.strength}`).join(", ")}`)
+          }
+          if (result.control) {
+            lines.push(`ControlNet: ${result.control.model}@${result.control.strength}`)
           }
           const maskNote =
             result.mask?.kind === "file"

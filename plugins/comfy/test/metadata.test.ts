@@ -17,6 +17,7 @@ import {
   clearModelCatalog,
   defaultModelForStyle,
   describeConfig,
+  edit,
   ensureOutputDir,
   buildEditGraph,
   buildEnhanceGraph,
@@ -540,6 +541,92 @@ test("buildEditGraph wires img2img and the mask branch", () => {
   const loader = Object.values(fileMask).find((node) => node.class_type === "LoadImageMask")
   assert.equal(loader?.inputs.channel, "red")
   assert.ok(Object.values(fileMask).some((node) => node.class_type === "InvertMask"))
+})
+
+test("buildEditGraph wires SDXL ControlNet into edit conditioning", () => {
+  const cfg = { home: "/nonexistent" } as ComfyConfig
+  const base = {
+    image: "uploaded.png",
+    prompt: "a red fox",
+    negativePrompt: "blurry",
+    width: 1024,
+    height: 512,
+    steps: 25,
+    seed: 7,
+    strength: 0.4,
+  }
+  const graph = buildEditGraph(cfg, "sdxl", {
+    ...base,
+    control: {
+      image: "control.png",
+      model: "scribble-sdxl.safetensors",
+      strength: 0.8,
+    },
+  })
+  const nodes = Object.entries(graph)
+  const scale = nodes.find(([, n]) => n.class_type === "ImageScale")!
+  assert.equal(scale[1].inputs.width, 1024)
+  assert.equal(scale[1].inputs.height, 512)
+  const loader = nodes.find(([, n]) => n.class_type === "ControlNetLoader")!
+  assert.equal(loader[1].inputs.control_net_name, "scribble-sdxl.safetensors")
+  const apply = nodes.find(([, n]) => n.class_type === "ControlNetApplyAdvanced")!
+  assert.equal(apply[1].inputs.strength, 0.8)
+  const sampler = nodes.find(([, n]) => n.class_type === "KSampler")!
+  assert.deepEqual(sampler[1].inputs.positive, [apply[0], 0])
+  assert.deepEqual(sampler[1].inputs.negative, [apply[0], 1])
+
+  assert.throws(
+    () =>
+      buildEditGraph(cfg, "flux2", {
+        ...base,
+        control: { image: "control.png", model: "scribble.safetensors", strength: 0.8 },
+      }),
+    /sdxl only/,
+  )
+})
+
+test("edit rejects missing, unknown and non-SDXL ControlNet requests", async () => {
+  const home = mkdtempSync(join(tmpdir(), "comfy-edit-cn-home-"))
+  const session = mkdtempSync(join(tmpdir(), "comfy-edit-cn-session-"))
+  try {
+    mkdirSync(join(home, "models", "controlnet"), { recursive: true })
+    writeFileSync(join(home, "models", "controlnet", "scribble-sdxl.safetensors"), "")
+    writeFileSync(join(session, "source.png"), minimalPng())
+    const localCfg = { home } as ComfyConfig
+    const base = { from: "source.png", prompt: "a red fox", autoStart: false }
+
+    await assert.rejects(
+      () =>
+        edit(localCfg, session, {
+          ...base,
+          model: "sdxl",
+          controlImage: "missing.png",
+        }),
+      /control image source not found/,
+    )
+    await assert.rejects(
+      () =>
+        edit(localCfg, session, {
+          ...base,
+          model: "sdxl",
+          controlImage: "source.png",
+          controlModel: "missing.safetensors",
+        }),
+      /Unknown ControlNet/,
+    )
+    await assert.rejects(
+      () =>
+        edit(localCfg, session, {
+          ...base,
+          model: "flux2",
+          controlImage: "source.png",
+        }),
+      /SDXL-only/,
+    )
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+    rmSync(session, { recursive: true, force: true })
+  }
 })
 
 test("buildEditGraph uses the Z-Image loaders and VAE", () => {

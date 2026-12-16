@@ -225,6 +225,47 @@ test("edit graph snapshot: sdxl box mask + LoRA chain", () => {
   )
 })
 
+test("edit graph snapshot: sdxl ControlNet", () => {
+  expectSnapshot(
+    "edit-sdxl-control",
+    buildEditGraph(cfg, "sdxl", {
+      ...editBase,
+      steps: 25,
+      control: {
+        image: "uploaded-control.png",
+        model: "controlnet-scribble-sdxl-1.0.safetensors",
+        strength: 0.9,
+      },
+    }),
+  )
+})
+
+test("edit graph snapshot: sdxl box mask + ControlNet", () => {
+  expectSnapshot(
+    "edit-sdxl-masked-control",
+    buildEditGraph(cfg, "sdxl", {
+      ...editBase,
+      steps: 25,
+      strength: 0.6,
+      mask: { kind: "box", x: 16, y: 24, width: 160, height: 120, invert: false },
+      grow: 4,
+      feather: 8,
+      control: {
+        image: "uploaded-control.png",
+        model: "controlnet-scribble-sdxl-1.0.safetensors",
+        strength: 0.75,
+      },
+      loras: [
+        {
+          name: "pixel-art-xl.safetensors",
+          strength: 0.9,
+          strengthClip: 0.9,
+        },
+      ],
+    }),
+  )
+})
+
 test("edit graph snapshot: flux3 LoRA", () => {
   expectSnapshot(
     "edit-flux3-lora",

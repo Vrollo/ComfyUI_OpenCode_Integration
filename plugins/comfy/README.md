@@ -19,7 +19,7 @@ opencode service restart
 | Tool | Purpose |
 | --- | --- |
 | `comfy_generate` | Text-to-image with style/aspect presets, LoRA chains, ControlNet guides and 1–4 variations. Saves a PNG plus metadata, returns its absolute path(s). |
-| `comfy_edit` | img2img edit of an existing render, optionally inside a mask (PNG or box). Same size, prompt, model and seed by default. |
+| `comfy_edit` | img2img edit of an existing render, optionally inside a mask (PNG or box), with optional SDXL ControlNet guide. Same size, prompt, model and seed by default. |
 | `comfy_reference` | Generate from 1–4 reference images on FLUX3 or FLUX2, for character/product consistency; optional multi-view sheet. |
 | `comfy_upscale` | Resample an existing render with a local ESRGAN model; keeps the composition. |
 | `comfy_pixelate` | Turn a render into true pixel art: logical grid + palette + nearest-neighbour. |
@@ -123,7 +123,7 @@ Suggested routing:
 | Ink drawing/wash | `flux2` style `ink` (or `sdxl` for ink wash) | 2026-12-14 test: FLUX2 has nicer pen-style hatching; SDXL gives ink wash/strong blacks but can read slightly watercolour. |
 | Pixel art, retro game sprites | `flux2` style `pixel`, generate at 384–512, then `comfy_pixelate` | Tested 2026-12-14: FLUX2 looked most pixel-like; lower-res generation + pixelate (128 grid / 64c / 8x) is cleanest. |
 | Vintage film, editorial photography | `sdxl` style `vintage` | Tested: SDXL is warm/faded film; FLUX3 is darker and moodier. A LoRA can commit the stock. |
-| Blueprints, maps, diagrams, technical line art | `sdxl` style `blueprint` | Tested: SDXL produces blue/white line work; FLUX3 ignores the style. Labels remain unreliable (roadmap 27). |
+| Blueprints, maps, diagrams, technical line art | `sdxl` style `blueprint` | Tested: SDXL produces blue/white line work; FLUX3 ignores the style. Labels remain unreliable (roadmap 35). |
 | Logo-like graphic (draft) | `sdxl` or `flux3` | A model makes a logo-*like* image, not an editable vector logo; check lettering and layout by hand. |
 | 3D render, isometric, low-poly, toy/vinyl look | `flux2` or `sdxl` | Default style routing uses `flux2`; all three models were weak at `3d` in the 2026-12-14 test — refine keywords or use a LoRA/checkpoint. |
 | Poster/flyer with a short headline | `z-image-turbo` | Better text than SDXL, but check spelling on every render. |
@@ -131,7 +131,7 @@ Suggested routing:
 | Recolour or edit one object, keep the frame | `flux3` (best) or `sdxl` (faster) | `comfy_edit` with a mask; FLUX3 masks blend cleanly. |
 | Website hero banner (3:1–4.5:1) | `z-image-turbo` for speed, `flux3` for the final | Z/SDXL stay coherent; FLUX3 adds detail. |
 | Same character or product across images | `comfy_reference` (FLUX3/FLUX2) | 1–4 reference images; guides identity, not a pixel copy. |
-| Pose or composition lock | gap (ControlNet, roadmap 27) | Masks are supported; structural control needs ControlNet weights and a graph branch. |
+| Pose or composition lock | `sdxl` + `control_image` (generate or edit) | Structural control with a user-supplied sketch/line/edge guide; combine with a mask on `comfy_edit` to restrict where it applies. |
 
 ## Seeds and editing
 
@@ -170,8 +170,8 @@ Practical rule:
    guarantees the room, not the sitter. Do not use seed reuse to "keep the same
    person" while rewriting age, ethnicity or face description.
 3. **Pixel-stable edits need image conditioning** — use `comfy_edit`
-   (image-to-image, optionally masked) rather than a better seed. ControlNet
-   structure locking remains open.
+   (image-to-image, optionally masked) rather than a better seed. SDXL edits
+   can also pass `control_image` to lock structure to a sketch/line/edge guide.
 
 So when a subject drifts, stop re-rolling seeds and change approach: reuse the
 seed for variations, and use `comfy_edit` when the image itself is the thing
@@ -368,6 +368,9 @@ and `replay_from` refuses cropped files.
 | `mask_feather` | 12 (box), 0 (PNG) | Soften the mask edge (px) to hide the seam. |
 | `style` | — | Optional style preset for the edit prompt. |
 | `lora` | — | LoRA chain for the edit: SDXL, FLUX2/FLUX3, Z-Image (match family). |
+| `control_image` | — | SDXL only: ControlNet guide image (sketch/line/edge), scaled to the source size; rejects non-SDXL models. |
+| `control_strength` | 1 | ControlNet strength, 0–2. |
+| `control_model` | scribble/lineart/canny | Exact ControlNet file in `models/controlnet`. |
 | `sampler` / `scheduler` / `cfg` / `shift` | model default | Per-call sampling overrides (shift is Z-Image only). |
 | `seed` | source's seed | Reproducible edits by default. |
 | `seed_from` | — | Another render's seed, or `"last"`. |
@@ -463,7 +466,42 @@ conditioned on the image, not a pixel edit.
 A masked edit with the base model is capable but not a dedicated inpainting
 pipeline: at high strength a seam or invented detail can appear at the mask
 edge. Feather generously, grow the mask slightly, or paint a looser mask. A
-real inpaint checkpoint and ControlNet conditioning remain open (roadmap 1).
+dedicated inpaint checkpoint remains open (roadmap 1); SDXL ControlNet guides
+are supported now (below).
+
+### ControlNet on edits (SDXL)
+
+Pass `control_image` to `comfy_edit` to lock structure to a sketch/line/edge
+guide while the prompt and mask control appearance. The guide is scaled to the
+source size and applied via `ControlNetLoader` + `ControlNetApplyAdvanced` to
+positive/negative conditioning before sampling.
+
+```js
+await tools.comfy_edit({
+  from: "art/comfy/source.png",
+  model: "sdxl",
+  prompt: "a compact mechanical camera, orthographic front view, dimension lines",
+  style: "blueprint",
+  control_image: "art/comfy/control-test/sketch.png",
+  control_strength: 0.9,
+  strength: 0.9,
+})
+```
+
+- SDXL only in this build; FLUX/Z-Image return a clear error until their
+  ControlNet branches are wired.
+- Combine with `mask` / `mask_box` to restrict where the edit applies: the mask
+  limits pixels, the guide supplies the shape. `mask: "none"` still ignores a
+  conventional sibling mask.
+- Guide paths accept the usual session-relative PNG paths; missing guides and
+  unknown/missing ControlNet models fail with a clear error before sampling.
+- The render metadata (`control`) and result print record the guide path,
+  ControlNet model and strength. Live-tested on SDXL scribble:
+  blueprint edit on the camera sketch followed the box/circle/lens layout; a
+  box mask + guide changed only the masked region. A guide is structural
+  guidance, not a pixel match; very sparse guides can force harsh contrast at
+  high strength in photo edits, so try a lower `control_strength` or
+  `strength` when that happens.
 
 FLUX 3 edits run through a plain `euler`/`simple` KSampler — generation uses the
 Flux2Scheduler custom path — but they tested clean: a 0.2 polish stayed at MAD
@@ -524,7 +562,8 @@ await tools.comfy_generate({
 ```
 
 - **SDXL only** in this build; `control_image`, `control_strength` and
-  `control_model` are generate options.
+  `control_model` work on both `comfy_generate` and `comfy_edit` (on edits the
+  guide is scaled to the source size and can be combined with a mask).
 - Install a guide model in `models/controlnet`; the plugin prefers
   scribble/lineart/canny. Tested with
   `controlnet-scribble-sdxl-1.0.safetensors` (Apache-2.0, 2.4 GB,
@@ -1301,10 +1340,11 @@ reports `queue: {running, pending}`, an `idle` block (`timeoutMinutes`, `busy`,
 - **FLUX2 is a draft model.** At CFG 1 its negative prompt has no effect, so
   `negative_preset` is rejected; 4-step edits are subtle at best. Use FLUX3 for
   finals and stronger edits.
-- **Editing is img2img + mask only.** `comfy_edit` re-renders the source rather
-  than moving pixels; there is no dedicated inpaint checkpoint and no ControlNet
-  yet, so a high-strength masked edit can leave a seam or invented detail at the
-  mask edge.
+- **Editing is img2img + mask (+ optional SDXL ControlNet).** `comfy_edit`
+  re-renders the source rather than moving pixels; there is no dedicated inpaint
+  checkpoint yet, so a high-strength masked edit can leave a seam or invented
+  detail at the mask edge. SDXL edits accept a `control_image` guide to lock
+  structure; FLUX/Z-Image ControlNet branches remain open.
 - **Illustrated styles want FLUX 2 or SDXL, not FLUX 3.** Tested 2026-12-13 on
   the same beach prompt: FLUX 2 produced a page-framed colour manga panel, SDXL
   a retro ink-comic variant, while FLUX 3 — even with `style: "anime"` and
@@ -1337,7 +1377,7 @@ not necessarily lower value — they are newer asks.
 
 | # | Enhancement | Why it matters | Effort |
 | --- | --- | --- | --- |
-| 1 | **Image-to-image / edit tool** (`comfy_edit`) | *Done (img2img + mask).* `comfy_edit` uploads the source, encodes it, re-noises at a `strength`, and optionally restricts changes to a PNG or box mask; prompt/model/size/seed default to the source. A ControlNet branch (structure lock) and dedicated `sdxl-inpaint` checkpoint remain open; decisions recorded below. | M–L |
+| 1 | **Image-to-image / edit tool** (`comfy_edit`) | *Done (img2img + mask).* `comfy_edit` uploads the source, encodes it, re-noises at a `strength`, and optionally restricts changes to a PNG or box mask; prompt/model/size/seed default to the source. Dedicated `sdxl-inpaint` checkpoint remains open; decisions recorded below (also see #27 for SDXL ControlNet guides). | M–L |
 | 2 | **FLUX 3 Klein graph** | *Done.* Third model: UNETLoader + `CLIPLoader type=flux3` + Flux2Scheduler/CFGGuider custom sampler, 30 steps at CFG 5. ~35 s per 1024² warm. Styles (lead-in), aspects, batches and edits all work. | S |
 | 3 | **Batch size + multi-return** | *Done.* `count: 1–4` renders variations in one pass via the model's native batch; files get `-01…` suffixes and metadata records the index. | S |
 | 4 | **Dynamic model discovery** | *Done.* `refreshModelCatalog` reads `/object_info/{UNETLoader,CheckpointLoaderSimple,CLIPLoader,VAELoader}` when the server is running and caches the exact dropdown options for graph building/status (`modelDiscovery.loaders`), with filesystem fallback when stopped. `sdxl` accepts any discovered checkpoint; new `model_file` on generate/edit selects and validates an exact UNET/checkpoint file. Tested against a stub `/object_info`; live verified on ComfyUI. | M |
@@ -1363,7 +1403,7 @@ not necessarily lower value — they are newer asks.
 | 24 | **Reference conditioning** (`comfy_reference`) | *Done (FLUX3/FLUX2).* Accepts 1–4 reference PNGs, VAE-encodes them and chains `ReferenceLatent` on positive and negative conditioning; references are recorded and inherited by `replay_from`. The SDXL IP-Adapter/PhotoMaker path remains open. | M–L |
 | 25 | **Style packs** (LoRA/checkpoint-aware styles) | *Done (SDXL + FLUX2/FLUX3 + Z-Image).* Per-call `lora` chains and project `.opencode/comfy.json` `stylePacks` bind a style id to a LoRA and strengths; graph builders insert `LoraLoader` chains for all four families (SDXL rewires CLIP/text encoders; FLUX/Z-Image insert before conditioning/sampling). Metadata/list/replay record the chain; LoRA compatibility is per-asset. Test LoRAs installed for FLUX2/FLUX3/Z-Image; live verified FLUX2 pixel-art (strength 0.125), FLUX3 angles (1.0), Z-Image Realism (1.0); 69 tests incl. new graph snapshots. | M |
 | 26 | **Extended prompt-only styles** | *Done and tested.* Added `watercolor`, `ink`, `manga`, `manga-color`, `pixel`, `vintage` and `blueprint`; 2026-12-14 three-model comparison added per-style default models (see style table) and FLUX2 references for photoreal finals. FLUX2 gives best colour manga and pen hatching; manga needs a colour-free prompt for pure B/W; SDXL wins watercolor/vintage/graphic/illustration/blueprint; pixel uses lower-res source + `comfy_pixelate` (#32). Blueprint labels remain unreliable. | S |
-| 27 | **Pose/structure control** | *Done (SDXL generate).* `control_image` + `control_strength`/`control_model` wire `ControlNetLoader` + `ControlNetApplyAdvanced`; tested with scribble SDXL. ControlNet on `comfy_edit`/masks remains open: SDXL-first decision + Z-Image ControlNets later recorded below. | M |
+| 27 | **Pose/structure control** | *Done (SDXL generate + edit).* `control_image` + `control_strength`/`control_model` wire `ControlNetLoader` + `ControlNetApplyAdvanced`; generate and `comfy_edit` (guide scaled to source, works with masks), tested with scribble SDXL. Live-verified blueprint guide-lock edit and mask + ControlNet edit; unit tests cover control wiring, snapshots and non-SDXL/missing/unknown errors. Z-Image Canny/Depth/Pose ControlNets remain future work (decision recorded below). | M |
 | 28 | **Typography/layout assist** | *Done (docs + crop helper).* Poster/flyer checklist covers prompt enhancement, safe margins, real-type placement, manual spellcheck and no editable vector logo promises; `comfy_crop` provides local PIL crop/scale (box or aspect+anchor, output width/height, metadata, replay-refused). | S |
 | 29 | **FLUX.2 Klein 4B as the optional fast-draft tier** | *Done.* `flux2` model: distilled 4B fp8, Apache-2.0, 4 steps / CFG 1, measured **3.5 s per 1024² warm**; supports references and edits. FLUX3 stays the final-quality model. | S |
 | 30 | **Face/detail pass** | A full-body frame at the 2048 long-side cap leaves the face around 80 px, and the sampler renders eyes at that scale unreliably: a 2026-12-13 beach test produced a clean face at 3/4 crop (`1797168083134`, 1408×2048) but visibly wrong eyes in the head-to-toe frame (`1797168868811`, 1152×2016, subject ~700 px tall). Same run also showed why a mask alone is not enough: a full-face mask at `strength` 0.55 destroyed the face (`1797158645016`), while 0.15–0.30 on a tight eye mask held it. Design: detect the face (or take a user mask), crop the region, upscale it so the face lands at several hundred px, repaint at low strength, composite back. Availability is gated on #1's inpaint checkpoint; region-local detections need a face/eye detector dependency. | M |
@@ -1375,9 +1415,13 @@ not necessarily lower value — they are newer asks.
 
 No quick wins remain in the current list.
 
-### Edit + ControlNet decisions (recorded 2026-12-15, #1/#27 — not implemented)
+### Edit + ControlNet decisions (recorded 2026-12-15, #1/#27)
 
-Decisions for the next edit/ControlNet build; recorded here before coding:
+**Status:** #27 (SDXL ControlNet on `comfy_edit`) is implemented and tested.
+#1 (`sdxl-inpaint`) remains pending candidate checkpoint approval before any
+download or implementation.
+
+Decisions recorded before coding:
 
 1. **Dedicated inpaint checkpoint:** add an SDXL inpainting checkpoint rather
    than relying only on base-checkpoint masked edits. Exact candidate file,

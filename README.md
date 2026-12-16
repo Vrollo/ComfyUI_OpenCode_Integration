@@ -48,7 +48,7 @@ graph change, review the diff and run `npm run test:update-snapshots`.
   (`RealESRGAN_x4plus.pth` / `x2plus.pth`, BSD-3-Clause). See
   [Installing an upscaler](plugins/comfy/README.md#installing-an-upscaler).
 - Optional: LoRAs in `models/loras` for style packs / `lora` chains (SDXL, FLUX2/FLUX3, Z-Image; match the architecture; per-asset licences).
-- Optional: a ControlNet in `models/controlnet` for structure/technical layouts.
+- Optional: a ControlNet in `models/controlnet` for structure/technical layouts and SDXL edit guides.
 - Optional: the `qwen3.5_9b` prompt upsampler in `models/text_encoders` for `enhance_prompt`.
 - Optional: extra checkpoints/UNETs/encoders/VAEs are discovered from ComfyUI's
   `/object_info`; pass `model_file` to choose an exact discovered file.
@@ -311,8 +311,9 @@ With a fixed seed, small local edits — eyes, clothes,
 expression, background, lighting — leave the rest of the image almost untouched.
 Identity-bearing words (age, ethnicity, face description) re-cast the subject
 even at the same seed: the seed fixes the room, not the sitter. For edits that
-must keep the image itself, use `comfy_edit` (img2img, optionally masked) rather
-than seed reuse; see [Editing an image](plugins/comfy/README.md#editing-an-image).
+must keep the image itself, use `comfy_edit` (img2img, optionally masked; add
+an SDXL `control_image` guide to lock structure) rather than seed reuse; see
+[Editing an image](plugins/comfy/README.md#editing-an-image).
 
 ## Docs
 

@@ -295,6 +295,12 @@ export interface EditInput {
   style?: string
   negativePreset?: string
   loras?: LoraSpec[]
+  /** ControlNet guide image (SDXL); locks structure/line art during the edit. */
+  controlImage?: string
+  /** ControlNet strength, 0–2. Default 1. */
+  controlStrength?: number
+  /** Exact ControlNet file in models/controlnet; auto-picks scribble/lineart. */
+  controlModel?: string
   sampler?: string
   scheduler?: string
   cfg?: number
@@ -321,6 +327,8 @@ export interface EditResult {
   style?: string
   negativePreset?: string
   loras?: ResolvedLora[]
+  /** ControlNet applied to this edit. */
+  control?: { image: string; model: string; strength: number }
   seedFrom?: string
   /** Which mask was used, if any. `auto` means found by filename convention. */
   mask?:
@@ -3272,6 +3280,8 @@ interface EditGraphOptions {
   grow?: number
   feather?: number
   loras?: ResolvedLora[]
+  /** ControlNet conditioning applied to positive/negative before sampling (SDXL). */
+  control?: { image: string; model: string; strength: number }
   modelFile?: string
   sampler?: string
   scheduler?: string
@@ -3441,10 +3451,38 @@ export function buildEditGraph(cfg: ComfyConfig, model: string, opts: EditGraphO
     latent = [add("SetLatentNoiseMask", { samples: [encoded, 0], mask: [maskId, 0] }), 0]
   }
 
+  if (opts.control) {
+    if (model !== "sdxl") {
+      throw new Error("ControlNet is wired for sdxl only in this build.")
+    }
+    const controlImage = add("LoadImage", { image: opts.control.image })
+    const controlScaled = add("ImageScale", {
+      image: [controlImage, 0],
+      upscale_method: "lanczos",
+      width: opts.width,
+      height: opts.height,
+      crop: "disabled",
+    })
+    const controlLoader = add("ControlNetLoader", {
+      control_net_name: opts.control.model,
+    })
+    const controlApply = add("ControlNetApplyAdvanced", {
+      positive: [positive, 0],
+      negative: [negative, 0],
+      control_net: [controlLoader, 0],
+      image: [controlScaled, 0],
+      strength: opts.control.strength,
+      start_percent: 0,
+      end_percent: 1,
+    })
+    positive = controlApply
+    negative = controlApply
+  }
+
   const sampler = add("KSampler", {
     model: modelRef,
     positive: [positive, 0],
-    negative: [negative, 0],
+    negative: [negative, opts.control ? 1 : 0],
     latent_image: latent,
     seed: opts.seed,
     steps: opts.steps,
@@ -3574,6 +3612,17 @@ export async function edit(
   const grow = Math.max(0, Math.round(input.maskGrow ?? 0))
   const feather = Math.max(0, Math.round(input.maskFeather ?? (input.maskBox ? 12 : 0)))
 
+  let controlSpec: { path: string; model: string; strength: number } | undefined
+  if (input.controlImage) {
+    if (model !== "sdxl") {
+      throw new Error("ControlNet on comfy_edit is SDXL-only in this build.")
+    }
+    const path = resolveImageSource(sessionDir, input.controlImage, "control image")
+    const controlModel = pickControlnet(cfg, input.controlModel)
+    const strength = Math.min(2, Math.max(0, Number(input.controlStrength ?? 1)))
+    controlSpec = { path, model: controlModel, strength }
+  }
+
   const outputConfig = resolveOutputConfig(sessionDir)
   if (!input.path) ensureOutputDir(outputConfig.dir)
   const stopWatching = watchInterrupt(cfg, input.signal)
@@ -3582,7 +3631,8 @@ export async function edit(
   await refreshModelCatalog(cfg)
   const sourceUpload = await uploadImage(cfg, sourcePath)
   const maskUpload = maskPath ? await uploadImage(cfg, maskPath) : undefined
-  const uploads = [sourceUpload, maskUpload].filter(
+  const controlUpload = controlSpec ? await uploadImage(cfg, controlSpec.path) : undefined
+  const uploads = [sourceUpload, maskUpload, controlUpload].filter(
     (upload): upload is NonNullable<typeof maskUpload> => Boolean(upload),
   )
   const uploadedName = (upload: { name: string; subfolder: string }) =>
@@ -3605,6 +3655,15 @@ export async function edit(
       grow,
       feather,
       ...(resolvedLoras.length ? { loras: resolvedLoras } : {}),
+      ...(controlUpload && controlSpec
+        ? {
+            control: {
+              image: uploadedName(controlUpload),
+              model: controlSpec.model,
+              strength: controlSpec.strength,
+            },
+          }
+        : {}),
       modelFile: input.modelFile,
       sampler: input.sampler,
       scheduler: input.scheduler,
@@ -3651,6 +3710,9 @@ export async function edit(
       style,
       negativePreset,
       lora: resolvedLoras.length ? resolvedLoras : undefined,
+      control: controlSpec
+        ? { image: controlSpec.path, model: controlSpec.model, strength: controlSpec.strength }
+        : undefined,
       seed,
       width: size.width,
       height: size.height,
@@ -3699,6 +3761,15 @@ export async function edit(
       ...(style ? { style } : {}),
       ...(negativePreset ? { negativePreset } : {}),
       ...(resolvedLoras.length ? { loras: resolvedLoras } : {}),
+      ...(controlSpec
+        ? {
+            control: {
+              image: controlSpec.path,
+              model: controlSpec.model,
+              strength: controlSpec.strength,
+            },
+          }
+        : {}),
       ...(seedFrom ? { seedFrom } : {}),
       ...(maskSpec?.kind === "file"
         ? { mask: { kind: "file" as const, path: maskPath!, auto: maskAuto } }
