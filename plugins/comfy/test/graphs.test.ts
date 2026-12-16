@@ -8,7 +8,7 @@ import test, { after } from "node:test"
 import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
 import { createServer } from "node:http"
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { basename, dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -17,6 +17,7 @@ import {
   buildEnhanceGraph,
   buildGraph,
   buildUpscaleGraph,
+  edit,
   generate,
   getQueueSummary,
   pngSize,
@@ -379,11 +380,19 @@ function attachStubWebSocket(server: any) {
 
 async function startStubComfy(golden: Buffer) {
   let submittedGraph: any
+  let uploadCount = 0
   const promptId = "stub-prompt-1"
   const server = createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", "http://127.0.0.1")
     if (req.method === "GET" && url.pathname === "/system_stats") {
       sendJson(res, { system: { os: "stub" } })
+      return
+    }
+    if (req.method === "POST" && url.pathname === "/upload/image") {
+      for await (const _chunk of req) {
+        // Drain multipart body; the stub only needs distinct upload names.
+      }
+      sendJson(res, { name: `uploaded-${++uploadCount}.png`, subfolder: "" })
       return
     }
     if (req.method === "GET" && url.pathname === `/history/${promptId}`) {
@@ -557,6 +566,83 @@ test("concurrent generate calls serialize and report queue progress", async () =
       server.close((err) => (err ? reject(err) : resolve()))
     })
     rmSync(sessionDir, { recursive: true, force: true })
+  }
+})
+
+test("edit with ControlNet and mask uploads, cleans up and records metadata", async () => {
+  const golden = readFileSync(GOLDEN_PNG)
+  const stub = await startStubComfy(golden)
+  const sessionDir = mkdtempSync(join(tmpdir(), "comfy-edit-stub-session-"))
+  const home = mkdtempSync(join(tmpdir(), "comfy-edit-stub-home-"))
+  try {
+    writeFileSync(join(sessionDir, "source.png"), golden)
+    writeFileSync(join(sessionDir, "guide.png"), golden)
+    mkdirSync(join(home, "models", "controlnet"), { recursive: true })
+    mkdirSync(join(home, "input"), { recursive: true })
+    writeFileSync(join(home, "models", "controlnet", "scribble-sdxl.safetensors"), "")
+    for (const name of ["uploaded-1.png", "uploaded-2.png"]) {
+      writeFileSync(join(home, "input", name), "")
+    }
+    const stubCfg: ComfyConfig = { ...cfg, home, baseUrl: stub.baseUrl }
+
+    const result = await edit(stubCfg, sessionDir, {
+      from: "source.png",
+      prompt: "a compact mechanical camera, blueprint",
+      model: "sdxl",
+      width: 256,
+      height: 256,
+      steps: 4,
+      seed: 11,
+      strength: 0.6,
+      maskBox: { x: 16, y: 24, width: 100, height: 80 },
+      maskFeather: 0,
+      controlImage: "guide.png",
+      path: "out/control-edit.png",
+      autoStart: false,
+    })
+
+    assert.equal(result.control?.model, "scribble-sdxl.safetensors")
+    assert.equal(result.control?.strength, 1)
+    assert.equal(result.control?.image, join(sessionDir, "guide.png"))
+    assert.equal(result.masked, true)
+
+    const info = readRenderInfo(result.path)
+    assert.equal(info?.kind, "edit")
+    assert.equal(info?.control?.model, "scribble-sdxl.safetensors")
+    assert.equal(info?.control?.strength, 1)
+    assert.equal(info?.control?.image, join(sessionDir, "guide.png"))
+    assert.equal(info?.edit?.strength, 0.6)
+    assert.equal(info?.edit?.mask?.kind, "box")
+
+    const graph = stub.graph()
+    assert.equal(graph["4"].inputs.image, "uploaded-1.png")
+    const [applyId, apply] = Object.entries(graph).find(
+      ([, node]: any) => node.class_type === "ControlNetApplyAdvanced",
+    ) as any
+    assert.equal(apply.inputs.strength, 1)
+    const scale = Object.values(graph).find(
+      (node: any) => node.class_type === "ImageScale",
+    ) as any
+    assert.equal(scale.inputs.width, 256)
+    assert.equal(scale.inputs.height, 256)
+    const controlImage = Object.values(graph).find(
+      (node: any) => node.class_type === "LoadImage" && node.inputs.image === "uploaded-2.png",
+    )
+    assert.ok(controlImage, "guide image is uploaded and loaded by the graph")
+    assert.ok(Object.values(graph).some((node: any) => node.class_type === "SetLatentNoiseMask"))
+    const sampler = Object.values(graph).find(
+      (node: any) => node.class_type === "KSampler",
+    ) as any
+    assert.deepEqual(sampler.inputs.positive, [applyId, 0])
+    assert.deepEqual(sampler.inputs.negative, [applyId, 1])
+
+    // Uploaded source and guide copies are deleted after the edit.
+    assert.equal(existsSync(join(home, "input", "uploaded-1.png")), false)
+    assert.equal(existsSync(join(home, "input", "uploaded-2.png")), false)
+  } finally {
+    await stub.close()
+    rmSync(sessionDir, { recursive: true, force: true })
+    rmSync(home, { recursive: true, force: true })
   }
 })
 
