@@ -376,8 +376,12 @@ IP-Adapter/PhotoMaker identity path, Z-Image ControlNets, a face/detail
 pass (small-subject faces lose their eyes at the 2048 cap; the SDXL inpaint
 checkpoint #1 is now available), a reference-based face/head swap tool
 (`comfy_faceswap`, planned #36, not built yet; face-only default with a
-face+hair option) and reference-image-guided masked replacement/insertion
-(planned #38). A separate
+face+hair option), reference-image-guided masked replacement/insertion
+(planned #38), native SAM3.1 automatic segmentation (`comfy_segment`, planned
+#40 — Option A first, no extra Python libraries; report checkpoint for approval
+before download), and GroundingDINO/Florence-2 + SAM2 fallback (planned #41,
+only if #40 is insufficient; custom-node venv dependencies). Manual
+`comfy_mask` remains the permanent fallback/refinement path. A separate
 vector/SVG generation
 tool is under investigation for editable, text-accurate layouts. Text generation
 and in-image lettering is also a future investigation (#35): compare a
