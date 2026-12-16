@@ -990,6 +990,8 @@ interface ModelSpec {
   shift?: number
   snap: number
   maxSide: number
+  /** True for dedicated inpainting checkpoints (masked edits only). */
+  inpaint?: boolean
 }
 
 const MODELS: Record<string, ModelSpec> = {
@@ -1031,6 +1033,26 @@ const MODELS: Record<string, ModelSpec> = {
     scheduler: "karras",
     snap: 8,
     maxSide: 2048,
+  },
+  "sdxl-inpaint": {
+    label: "SDXL Inpaint / checkpoint",
+    unet: "sd_xl_base_1.0_inpainting_0.1.safetensors",
+    unetDir: "checkpoints",
+    unetPattern: /inpaint/i,
+    clip: "",
+    clipDir: "",
+    clipPattern: /$^/,
+    clipType: "",
+    vae: "",
+    vaeDir: "",
+    vaePattern: /$^/,
+    steps: 25,
+    cfg: 7,
+    sampler: "dpmpp_2m",
+    scheduler: "karras",
+    snap: 8,
+    maxSide: 2048,
+    inpaint: true,
   },
   flux3: {
     label: "FLUX 3 Klein",
@@ -1401,7 +1423,7 @@ export function applyStyle(
     throw new Error(`Unknown style "${style}". Available: ${Object.keys(styles).join(", ")}`)
   }
 
-  if (model !== "sdxl") {
+  if (model !== "sdxl" && model !== "sdxl-inpaint") {
     // Z-Image and FLUX follow sentences better than keyword piles.
     return {
       prompt: preset.leadIn ? `${preset.leadIn} ${prompt}` : prompt,
@@ -1735,6 +1757,11 @@ export function buildGraph(
 ): Graph {
   const spec = MODELS[model]
   if (!spec) throw new Error(`Unknown model "${model}". Available: ${Object.keys(MODELS).join(", ")}`)
+  if (spec.inpaint) {
+    throw new Error(
+      `Model "${model}" is an inpainting checkpoint for masked comfy_edit calls; use model "sdxl" for comfy_generate or comfy_reference.`,
+    )
+  }
 
   if (model === "z-image-turbo") {
     const unet = pickFile(
@@ -3396,11 +3423,13 @@ export function buildEditGraph(cfg: ComfyConfig, model: string, opts: EditGraphO
     modelRef = chain.modelRef
     vaeRef = [vae, 0]
   } else {
+    const ckptEnv =
+      model === "sdxl-inpaint" ? process.env.COMFYUI_SDXL_INPAINT_CKPT : process.env.COMFYUI_SDXL_CKPT
     const ckpt = add("CheckpointLoaderSimple", {
       ckpt_name: pickFile(
         cfg,
         spec.unetDir,
-        process.env.COMFYUI_SDXL_CKPT || spec.unet,
+        ckptEnv || spec.unet,
         spec.unetPattern,
         opts.modelFile,
       ),
@@ -3412,30 +3441,26 @@ export function buildEditGraph(cfg: ComfyConfig, model: string, opts: EditGraphO
     vaeRef = [ckpt, 2]
   }
 
-  const image = add("LoadImage", { image: opts.image })
-  const encoded = add("VAEEncode", { pixels: [image, 0], vae: vaeRef })
-  let latent: [string, number] = [encoded, 0]
-
-  if (opts.mask) {
+  const addMaskChain = (mask: NonNullable<EditGraphOptions["mask"]>): string => {
     let maskId: string
-    if (opts.mask.kind === "file") {
-      maskId = add("LoadImageMask", { image: opts.mask.name, channel: "red" })
+    if (mask.kind === "file") {
+      maskId = add("LoadImageMask", { image: mask.name, channel: "red" })
     } else {
       const destination = add("SolidMask", { value: 0, width: opts.width, height: opts.height })
       const source = add("SolidMask", {
         value: 1,
-        width: opts.mask.width,
-        height: opts.mask.height,
+        width: mask.width,
+        height: mask.height,
       })
       maskId = add("MaskComposite", {
         destination: [destination, 0],
         source: [source, 0],
-        x: opts.mask.x,
-        y: opts.mask.y,
+        x: mask.x,
+        y: mask.y,
         operation: "add",
       })
     }
-    if (opts.mask.invert) maskId = add("InvertMask", { mask: [maskId, 0] })
+    if (mask.invert) maskId = add("InvertMask", { mask: [maskId, 0] })
     if ((opts.grow ?? 0) > 0) {
       maskId = add("GrowMask", { mask: [maskId, 0], expand: opts.grow, tapered_corners: true })
     }
@@ -3448,7 +3473,34 @@ export function buildEditGraph(cfg: ComfyConfig, model: string, opts: EditGraphO
         bottom: opts.feather,
       })
     }
-    latent = [add("SetLatentNoiseMask", { samples: [encoded, 0], mask: [maskId, 0] }), 0]
+    return maskId
+  }
+
+  const image = add("LoadImage", { image: opts.image })
+  let latent: [string, number]
+  if (spec.inpaint) {
+    if (!opts.mask) {
+      throw new Error(
+        `${model} requires a mask for inpainting. Pass mask or mask_box (or place <stem>_mask.png next to the source).`,
+      )
+    }
+    const maskId = addMaskChain(opts.mask)
+    latent = [
+      add("VAEEncodeForInpaint", {
+        pixels: [image, 0],
+        vae: vaeRef,
+        mask: [maskId, 0],
+        grow_mask_by: 0,
+      }),
+      0,
+    ]
+  } else {
+    const encoded = add("VAEEncode", { pixels: [image, 0], vae: vaeRef })
+    latent = [encoded, 0]
+    if (opts.mask) {
+      const maskId = addMaskChain(opts.mask)
+      latent = [add("SetLatentNoiseMask", { samples: [encoded, 0], mask: [maskId, 0] }), 0]
+    }
   }
 
   if (opts.control) {
@@ -3612,10 +3664,16 @@ export async function edit(
   const grow = Math.max(0, Math.round(input.maskGrow ?? 0))
   const feather = Math.max(0, Math.round(input.maskFeather ?? (input.maskBox ? 12 : 0)))
 
+  if (spec.inpaint && !maskSpec) {
+    throw new Error(
+      `${model} requires a mask. Pass mask or mask_box (or provide a conventional <stem>_mask.png), or use model "sdxl" for an unmasked edit.`,
+    )
+  }
+
   let controlSpec: { path: string; model: string; strength: number } | undefined
   if (input.controlImage) {
     if (model !== "sdxl") {
-      throw new Error("ControlNet on comfy_edit is SDXL-only in this build.")
+      throw new Error("ControlNet on comfy_edit is SDXL-only in this build (sdxl, not sdxl-inpaint).")
     }
     const path = resolveImageSource(sessionDir, input.controlImage, "control image")
     const controlModel = pickControlnet(cfg, input.controlModel)
@@ -4377,6 +4435,11 @@ export async function generate(
   const model = requested.model ?? defaultModelForStyle(input.style, sessionDir)
   const spec = MODELS[model]
   if (!spec) throw new Error(`Unknown model "${model}". Available: ${Object.keys(MODELS).join(", ")}`)
+  if (spec.inpaint) {
+    throw new Error(
+      `Model "${model}" is an inpainting checkpoint for masked comfy_edit calls; use model "sdxl" for comfy_generate.`,
+    )
+  }
 
   const requestedReferences = input.references?.length ? input.references : (replay?.reference ?? [])
   if (requestedReferences.length > 4) {
@@ -4688,6 +4751,7 @@ export function describeConfig(cfg: ComfyConfig, sessionDir?: string) {
     models: Object.entries(MODELS).map(([id, spec]) => ({
       id,
       label: spec.label,
+      ...(spec.inpaint ? { inpaint: true } : {}),
       files: listModelFiles(cfg, spec.unetDir, spec.unetPattern),
       defaults: { steps: spec.steps, sampler: spec.sampler, scheduler: spec.scheduler },
     })),

@@ -585,6 +585,69 @@ test("buildEditGraph wires SDXL ControlNet into edit conditioning", () => {
   )
 })
 
+test("buildEditGraph wires sdxl-inpaint through VAEEncodeForInpaint", () => {
+  const cfg = { home: "/nonexistent" } as ComfyConfig
+  const base = {
+    image: "uploaded.png",
+    prompt: "replace the object with a vase",
+    negativePrompt: "blurry",
+    width: 1024,
+    height: 512,
+    steps: 25,
+    seed: 7,
+    strength: 0.8,
+  }
+  const boxed = buildEditGraph(cfg, "sdxl-inpaint", {
+    ...base,
+    mask: { kind: "box", x: 100, y: 50, width: 300, height: 200, invert: false },
+    grow: 8,
+    feather: 12,
+  })
+  const nodes = Object.entries(boxed)
+  const ckpt = nodes.find(([, node]) => node.class_type === "CheckpointLoaderSimple")!
+  assert.equal(ckpt[1].inputs.ckpt_name, "sd_xl_base_1.0_inpainting_0.1.safetensors")
+  const encode = nodes.find(([, node]) => node.class_type === "VAEEncodeForInpaint")!
+  assert.equal(encode[1].inputs.grow_mask_by, 0)
+  const feather = nodes.find(([, node]) => node.class_type === "FeatherMask")!
+  assert.deepEqual(encode[1].inputs.mask, [feather[0], 0])
+  const types = nodes.map(([, node]) => node.class_type)
+  assert.equal(types.includes("VAEEncode"), false)
+  assert.equal(types.includes("SetLatentNoiseMask"), false)
+  assert.ok(types.includes("GrowMask"))
+
+  const fileMask = buildEditGraph(cfg, "sdxl-inpaint", {
+    ...base,
+    mask: { kind: "file", name: "mask.png", invert: true },
+  })
+  const fileNodes = Object.values(fileMask)
+  const maskLoader = fileNodes.find((node) => node.class_type === "LoadImageMask")!
+  assert.equal(maskLoader.inputs.image, "mask.png")
+  assert.ok(fileNodes.some((node) => node.class_type === "InvertMask"))
+  assert.ok(fileNodes.some((node) => node.class_type === "VAEEncodeForInpaint"))
+
+  assert.throws(
+    () => buildEditGraph(cfg, "sdxl-inpaint", base),
+    /requires a mask/,
+  )
+  assert.throws(
+    () =>
+      buildGraph(
+        cfg,
+        "sdxl-inpaint",
+        {
+          prompt: "a fox",
+          negativePrompt: "",
+          width: 512,
+          height: 512,
+          steps: 25,
+          seed: 1,
+        },
+        1,
+      ),
+    /masked comfy_edit/,
+  )
+})
+
 test("edit rejects missing, unknown and non-SDXL ControlNet requests", async () => {
   const home = mkdtempSync(join(tmpdir(), "comfy-edit-cn-home-"))
   const session = mkdtempSync(join(tmpdir(), "comfy-edit-cn-session-"))
@@ -622,6 +685,24 @@ test("edit rejects missing, unknown and non-SDXL ControlNet requests", async () 
           controlImage: "source.png",
         }),
       /SDXL-only/,
+    )
+    await assert.rejects(
+      () =>
+        edit(localCfg, session, {
+          ...base,
+          model: "sdxl-inpaint",
+          prompt: "a red fox",
+        }),
+      /requires a mask/,
+    )
+    await assert.rejects(
+      () =>
+        generate(localCfg, session, {
+          prompt: "a red fox",
+          model: "sdxl-inpaint",
+          autoStart: false,
+        }),
+      /masked comfy_edit/,
     )
   } finally {
     rmSync(home, { recursive: true, force: true })

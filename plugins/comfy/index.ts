@@ -239,7 +239,8 @@ export default Plugin.define({
     const cfg = loadConfig()
     const sessionDir = ctx.location.directory
     const models = describeConfig(cfg, sessionDir)
-      .models.map((model) => model.id)
+      .models.filter((model) => !model.inpaint)
+      .map((model) => model.id)
       .join(", ")
 
     await ctx.tool.transform((editor) => {
@@ -656,7 +657,7 @@ export default Plugin.define({
       editor.add({
         name: "comfy_edit",
         description:
-          "Edit an existing render with img2img: re-draw it at a chosen strength, optionally only inside a mask. Keeps the source's size, prompt, model and seed unless overridden. Use a mask (PNG or mask_box) to recolour one object without touching the rest; use a low strength for a polish pass and a higher one for a restyle. On SDXL, control_image adds a ControlNet guide (sketch/line art) to lock structure while recolouring or restyling.",
+          "Edit an existing render with img2img: re-draw it at a chosen strength, optionally only inside a mask. Keeps the source's size, prompt, model and seed unless overridden. Use a mask (PNG or mask_box) to recolour one object without touching the rest; use a low strength for a polish pass and a higher one for a restyle. For larger masked changes, model sdxl-inpaint uses the dedicated SDXL inpainting checkpoint and requires a mask. On SDXL, control_image adds a ControlNet guide (sketch/line art) to lock structure while recolouring or restyling.",
         input: {
           type: "object",
           properties: {
@@ -681,8 +682,9 @@ export default Plugin.define({
             },
             model: {
               type: "string",
-              enum: ["z-image-turbo", "sdxl", "flux3", "flux2"],
-              description: "Defaults to the source's model.",
+              enum: ["z-image-turbo", "sdxl", "sdxl-inpaint", "flux3", "flux2"],
+              description:
+                "Defaults to the source's model. sdxl-inpaint is the dedicated SDXL inpainting checkpoint and requires a mask (mask or mask_box, or an auto-detected <stem>_mask.png).",
             },
             model_file: {
               type: "string",

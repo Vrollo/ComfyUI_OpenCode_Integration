@@ -57,6 +57,7 @@ workflow, sampler and VAE wiring are correct — not merely non-black output.
 | --- | --- | --- | --- |
 | `z-image-turbo` (default) | `z_image_turbo_bf16`, `qwen_3_4b`, `ae` | 8 steps, CFG 1, `res_multistep` / `simple`, AuraFlow shift 3 | Apache-2.0, fast, 6B DiT. Ignores negative prompts. |
 | `sdxl` | `sd_xl_base_1.0` | 25 steps, CFG 7, `dpmpp_2m` / `karras` | OpenRAIL. Old but the strongest LoRA/ControlNet ecosystem. |
+| `sdxl-inpaint` | `sd_xl_base_1.0_inpainting_0.1` | 25 steps, CFG 7, `dpmpp_2m` / `karras` | CreativeML Open RAIL++-M (6.46 GiB). Dedicated 9-channel SDXL inpainting checkpoint for masked `comfy_edit` calls; requires a mask and uses `VAEEncodeForInpaint`. Edit-only (not accepted by `comfy_generate`). |
 | `flux2` | `flux-2-klein-4b-fp8`, `qwen_3_4b`, `flux2-vae` | 4 steps, CFG 1, `euler` / Flux2Scheduler | Apache-2.0. Fast-draft tier: ~3.5 s per 1024², references and edits work; lower detail than FLUX3 and negatives have no effect at CFG 1. |
 | `flux3` | `flux3-image-klein-base-int8-convrot`, `qwen3vl_4b_int8_convrot`, `flux2-vae` | 30 steps, CFG 5, `euler` / Flux2Scheduler | FLUX Kommunity License (free commercial use under $5M revenue). Highest quality overall; strong prompt following and editing. Heaviest per image. |
 
@@ -66,10 +67,11 @@ CheckpointLoaderSimple,CLIPLoader,VAELoader}` and uses those actual dropdown
 options (including subfolders and `extra_model_paths`) for graph building and
 `comfy_status.modelDiscovery`; when stopped it falls back to scanning the model
 folders. New files therefore self-register without editing specs: `sdxl` accepts
-any discovered checkpoint, and **`model_file`** on `comfy_generate`/`comfy_edit`
-selects an exact discovered UNET/checkpoint (validated against the list).
-Override a specific file with `COMFYUI_ZIMAGE_UNET`, `COMFYUI_ZIMAGE_CLIP`,
-`COMFYUI_ZIMAGE_VAE`, `COMFYUI_SDXL_CKPT`, `COMFYUI_FLUX3_UNET`,
+any discovered checkpoint, `sdxl-inpaint` prefers an `*inpaint*` checkpoint, and
+**`model_file`** on `comfy_generate`/`comfy_edit` selects an exact discovered
+UNET/checkpoint (validated against the list). Override a specific file with
+`COMFYUI_ZIMAGE_UNET`, `COMFYUI_ZIMAGE_CLIP`, `COMFYUI_ZIMAGE_VAE`,
+`COMFYUI_SDXL_CKPT`, `COMFYUI_SDXL_INPAINT_CKPT`, `COMFYUI_FLUX3_UNET`,
 `COMFYUI_FLUX3_CLIP`, `COMFYUI_FLUX3_VAE`, `COMFYUI_FLUX2_UNET`,
 `COMFYUI_FLUX2_CLIP` or `COMFYUI_FLUX2_VAE`.
 
@@ -357,7 +359,7 @@ and `replay_from` refuses cropped files.
 | `prompt` | source's prompt | What the result should look like. |
 | `slug` | source slug | Override default filename slug; default edit path is `<timestamp>-<slug>-edit.png`. |
 | `negative_prompt` | source's negative | |
-| `model` | source's model | `z-image-turbo`, `sdxl`, `flux3` or `flux2`. |
+| `model` | source's model | `z-image-turbo`, `sdxl`, `sdxl-inpaint`, `flux3` or `flux2`. `sdxl-inpaint` uses the dedicated inpainting checkpoint and requires a mask. |
 | `model_file` | family default | Exact discovered UNET/checkpoint file override (same as generate). |
 | `strength` | 0.35 | 0.05–0.95 denoise: polish ↔ redraw. |
 | `steps` | model default | 1–60. |
@@ -465,9 +467,55 @@ conditioned on the image, not a pixel edit.
 
 A masked edit with the base model is capable but not a dedicated inpainting
 pipeline: at high strength a seam or invented detail can appear at the mask
-edge. Feather generously, grow the mask slightly, or paint a looser mask. A
-dedicated inpaint checkpoint remains open (roadmap 1); SDXL ControlNet guides
-are supported now (below).
+edge. Feather generously, grow the mask slightly, or paint a looser mask. For
+larger masked changes use the dedicated `sdxl-inpaint` checkpoint below. SDXL
+ControlNet guides are also supported on edits (below).
+
+### Dedicated inpaint checkpoint (`sdxl-inpaint`)
+
+`model: "sdxl-inpaint"` switches to the installed 9-channel SDXL inpainting
+checkpoint, which takes the masked image and mask as conditioning instead of
+only masking the latent noise. It is **edit-only and requires a mask** — pass
+`mask`, `mask_box`, or provide a conventional `<stem>_mask.png`; unmasked calls
+(or `mask: "none"`) fail with a clear error, because ordinary img2img should use
+`model: "sdxl"`.
+
+```js
+await tools.comfy_edit({
+  from: "art/comfy/source.png",
+  model: "sdxl-inpaint",
+  prompt: "a smooth silver metal panel with a small engraved dial",
+  mask_box: { x: 230, y: 250, width: 310, height: 310 },
+  strength: 0.9,
+})
+```
+
+- Graph: `CheckpointLoaderSimple` (inpaint checkpoint) → `CLIPTextEncode` pair
+  → mask chain → `VAEEncodeForInpaint(pixels, vae, mask, grow_mask_by: 0)` →
+  `KSampler`; the usual `VAEEncode` + `SetLatentNoiseMask` path is kept for
+  `sdxl`, FLUX and Z-Image. `grow_mask_by` is 0 because the plugin already
+  applies `mask_grow`/`mask_feather` in the mask chain.
+- Preserves the normal edit defaults: source prompt/model/seed/size unless
+  overridden, all mask modes (`mask`, `mask_box`, auto sibling mask,
+  `mask_invert`, `mask_grow`, `mask_feather`), style/LoRA/sampler overrides, and
+  metadata recording (`model: "sdxl-inpaint"`, `modelLabel`, `kind: "edit"`,
+  `edit.mask`).
+- Not available for `comfy_generate` (rejected with a clear error); `model_file`
+  can still point at a different discovered inpainting checkpoint, or override
+  the default with `COMFYUI_SDXL_INPAINT_CKPT`.
+- ControlNet on `sdxl-inpaint` is not wired yet: `control_image` is accepted on
+  `sdxl` only. Use `sdxl` + mask + ControlNet, or `sdxl-inpaint` without a
+  guide.
+- Checkpoint provenance: `sd_xl_base_1.0_inpainting_0.1.safetensors`
+  (6,938,069,944 bytes / 6.46 GiB, sha256
+  `fe1b97fe…813fa8a`), repackaged from the official
+  `diffusers/stable-diffusion-xl-1.0-inpainting-0.1` weights with the FP16-fixed
+  SDXL VAE; CreativeML Open RAIL++-M licence.
+  Source: <https://huggingface.co/benjamin-paine/sd-xl-alternative-bases>.
+- Live-tested on a 768² camera source with a 310×310 box mask at `strength: 0.9`,
+  25 steps (15.1 s cold load): the masked region changed (inside-mask MAD 0.122
+  at 0–1 scale) while the rest of the frame stayed (outside 0.014). Like any
+  inpaint model, tight boxes can still show a seam — feather/grow generously.
 
 ### ControlNet on edits (SDXL)
 
@@ -488,8 +536,9 @@ await tools.comfy_edit({
 })
 ```
 
-- SDXL only in this build; FLUX/Z-Image return a clear error until their
-  ControlNet branches are wired.
+- SDXL only in this build (`sdxl`, not `sdxl-inpaint`); FLUX/Z-Image and
+  `sdxl-inpaint` return a clear error until their ControlNet branches are
+  wired.
 - Combine with `mask` / `mask_box` to restrict where the edit applies: the mask
   limits pixels, the guide supplies the shape. `mask: "none"` still ignores a
   conventional sibling mask.
@@ -1340,11 +1389,13 @@ reports `queue: {running, pending}`, an `idle` block (`timeoutMinutes`, `busy`,
 - **FLUX2 is a draft model.** At CFG 1 its negative prompt has no effect, so
   `negative_preset` is rejected; 4-step edits are subtle at best. Use FLUX3 for
   finals and stronger edits.
-- **Editing is img2img + mask (+ optional SDXL ControlNet).** `comfy_edit`
-  re-renders the source rather than moving pixels; there is no dedicated inpaint
-  checkpoint yet, so a high-strength masked edit can leave a seam or invented
-  detail at the mask edge. SDXL edits accept a `control_image` guide to lock
-  structure; FLUX/Z-Image ControlNet branches remain open.
+- **Editing is img2img + mask (+ optional SDXL ControlNet or `sdxl-inpaint`).**
+  `comfy_edit` re-renders the source rather than moving pixels; base-model
+  masked edits at high strength can leave a seam or invented detail at the mask
+  edge. Use `model: "sdxl-inpaint"` (requires a mask) for the dedicated 9-channel
+  inpaint checkpoint. SDXL edits accept a `control_image` guide to lock
+  structure; ControlNet on `sdxl-inpaint` and FLUX/Z-Image ControlNet branches
+  remain open.
 - **Illustrated styles want FLUX 2 or SDXL, not FLUX 3.** Tested 2026-12-13 on
   the same beach prompt: FLUX 2 produced a page-framed colour manga panel, SDXL
   a retro ink-comic variant, while FLUX 3 — even with `style: "anime"` and
@@ -1377,7 +1428,7 @@ not necessarily lower value — they are newer asks.
 
 | # | Enhancement | Why it matters | Effort |
 | --- | --- | --- | --- |
-| 1 | **Image-to-image / edit tool** (`comfy_edit`) | *Done (img2img + mask).* `comfy_edit` uploads the source, encodes it, re-noises at a `strength`, and optionally restricts changes to a PNG or box mask; prompt/model/size/seed default to the source. Dedicated `sdxl-inpaint` checkpoint remains open; decisions recorded below (also see #27 for SDXL ControlNet guides). | M–L |
+| 1 | **Image-to-image / edit tool** (`comfy_edit`) | *Done (img2img + mask + dedicated inpaint).* `comfy_edit` uploads the source, encodes it, re-noises at a `strength`, and optionally restricts changes to a PNG or box mask; prompt/model/size/seed default to the source. Dedicated `sdxl-inpaint` model uses `VAEEncodeForInpaint` (requires a mask, edit-only) alongside the base `SetLatentNoiseMask` path; snapshot/stub/error tests and live 768² masked edit verified. Decisions recorded below (also see #27 for SDXL ControlNet guides). | M–L |
 | 2 | **FLUX 3 Klein graph** | *Done.* Third model: UNETLoader + `CLIPLoader type=flux3` + Flux2Scheduler/CFGGuider custom sampler, 30 steps at CFG 5. ~35 s per 1024² warm. Styles (lead-in), aspects, batches and edits all work. | S |
 | 3 | **Batch size + multi-return** | *Done.* `count: 1–4` renders variations in one pass via the model's native batch; files get `-01…` suffixes and metadata records the index. | S |
 | 4 | **Dynamic model discovery** | *Done.* `refreshModelCatalog` reads `/object_info/{UNETLoader,CheckpointLoaderSimple,CLIPLoader,VAELoader}` when the server is running and caches the exact dropdown options for graph building/status (`modelDiscovery.loaders`), with filesystem fallback when stopped. `sdxl` accepts any discovered checkpoint; new `model_file` on generate/edit selects and validates an exact UNET/checkpoint file. Tested against a stub `/object_info`; live verified on ComfyUI. | M |
@@ -1406,7 +1457,7 @@ not necessarily lower value — they are newer asks.
 | 27 | **Pose/structure control** | *Done (SDXL generate + edit).* `control_image` + `control_strength`/`control_model` wire `ControlNetLoader` + `ControlNetApplyAdvanced`; generate and `comfy_edit` (guide scaled to source, works with masks), tested with scribble SDXL. Live-verified blueprint guide-lock edit and mask + ControlNet edit; unit tests cover control wiring, snapshots, non-SDXL/missing/unknown errors, and a stub-server edit test covers guide upload/cleanup, default model/strength, mask + ControlNet wiring and saved metadata. Z-Image Canny/Depth/Pose ControlNets remain future work (decision recorded below). | M |
 | 28 | **Typography/layout assist** | *Done (docs + crop helper).* Poster/flyer checklist covers prompt enhancement, safe margins, real-type placement, manual spellcheck and no editable vector logo promises; `comfy_crop` provides local PIL crop/scale (box or aspect+anchor, output width/height, metadata, replay-refused). | S |
 | 29 | **FLUX.2 Klein 4B as the optional fast-draft tier** | *Done.* `flux2` model: distilled 4B fp8, Apache-2.0, 4 steps / CFG 1, measured **3.5 s per 1024² warm**; supports references and edits. FLUX3 stays the final-quality model. | S |
-| 30 | **Face/detail pass** | A full-body frame at the 2048 long-side cap leaves the face around 80 px, and the sampler renders eyes at that scale unreliably: a 2026-12-13 beach test produced a clean face at 3/4 crop (`1797168083134`, 1408×2048) but visibly wrong eyes in the head-to-toe frame (`1797168868811`, 1152×2016, subject ~700 px tall). Same run also showed why a mask alone is not enough: a full-face mask at `strength` 0.55 destroyed the face (`1797158645016`), while 0.15–0.30 on a tight eye mask held it. Design: detect the face (or take a user mask), crop the region, upscale it so the face lands at several hundred px, repaint at low strength, composite back. Availability is gated on #1's inpaint checkpoint; region-local detections need a face/eye detector dependency. | M |
+| 30 | **Face/detail pass** | A full-body frame at the 2048 long-side cap leaves the face around 80 px, and the sampler renders eyes at that scale unreliably: a 2026-12-13 beach test produced a clean face at 3/4 crop (`1797168083134`, 1408×2048) but visibly wrong eyes in the head-to-toe frame (`1797168868811`, 1152×2016, subject ~700 px tall). Same run also showed why a mask alone is not enough: a full-face mask at `strength` 0.55 destroyed the face (`1797158645016`), while 0.15–0.30 on a tight eye mask held it. Design: detect the face (or take a user mask), crop the region, upscale it so the face lands at several hundred px, repaint at low strength, composite back. The #1 inpaint checkpoint is now available; the face/detail pass itself and region-local detection (face/eye detector dependency) remain to build. | M |
 | 31 | **Multi-shot consistency** | *Done.* `comfy_reference({ views: [...] })` emits one image per label with the same seed/references; paths get a `-<label>` suffix and metadata records `frameSet`/`frameLabel`, shown in `comfy_list`. FLUX2: three 512² views in 8 s. Concept consistency, not measured orthographic projection. | S–M |
 | 32 | **Pixel-art post-process** (`comfy_pixelate`) | *Done.* Box-downscale to a logical grid (16–512), optional palette (0–256; 256 max), nearest-neighbour upscale. Runs locally with PIL, no model/server. Guards `comfy_upscale` against smoothing pixel art. 2026-12-14: for cleaner pixels generate pixel-style sources at 384–512 before pixelating; pre-downscaling 768² adds little because pixelate box-downscales internally. | S |
 | 33 | **Vector/SVG generation tool** | *Future investigation.* A separate tool, not a diffusion model: agent-written SVG/TikZ/Mermaid/Draw.io or StarVector/OmniSVG, producing editable, text-accurate layouts. Scope the preview/export workflow and decide whether it belongs in this plugin or a companion skill/tool. | M–L |
@@ -1418,8 +1469,10 @@ No quick wins remain in the current list.
 ### Edit + ControlNet decisions (recorded 2026-12-15, #1/#27)
 
 **Status:** #27 (SDXL ControlNet on `comfy_edit`) is implemented and tested.
-#1 (`sdxl-inpaint`) remains pending candidate checkpoint approval before any
-download or implementation.
+#1 (`sdxl-inpaint`) is implemented and live-tested: the approved checkpoint
+`sd_xl_base_1.0_inpainting_0.1.safetensors` (CreativeML Open RAIL++-M,
+6.46 GiB) is installed and `comfy_edit` uses `VAEEncodeForInpaint` for masked
+`sdxl-inpaint` calls.
 
 Decisions recorded before coding:
 

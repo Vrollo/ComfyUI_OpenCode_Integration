@@ -20,7 +20,7 @@ nothing after setup.
 | Tool | Purpose |
 | --- | --- |
 | `comfy_generate` | Text-to-image with styles, LoRAs, ControlNet and batches; returns the saved PNG path(s). |
-| `comfy_edit` | img2img edit of an existing render, optionally masked, with optional SDXL ControlNet guide; keeps size/prompt/seed. |
+| `comfy_edit` | img2img edit of an existing render, optionally masked, with optional SDXL ControlNet guide or dedicated `sdxl-inpaint` checkpoint; keeps size/prompt/seed. |
 | `comfy_reference` | Generate on FLUX3/FLUX2 from 1–4 references; optional multi-view sheet. |
 | `comfy_upscale` | Resample an existing render (2x/4x ESRGAN); same image, more pixels. |
 | `comfy_pixelate` | True pixel art: logical grid + palette + nearest-neighbour; no model load. |
@@ -44,7 +44,8 @@ Options: `slug` (short filename slug; defaults to a prompt-derived slug, e.g.
 `red-fox-forest`; ignored for naming when `path` is set), `negative_prompt`
 (SDXL/FLUX; ignored by Z-Image), `model`
 (`sdxl`, `flux3`, `flux2`, or `z-image-turbo`; defaults to the style's model
-when `style` is set, else `z-image-turbo`), `model_file` (exact discovered
+when `style` is set, else `z-image-turbo`; `sdxl-inpaint` is edit-only),
+`model_file` (exact discovered
 UNET/checkpoint file from `comfy_status.modelDiscovery.loaders`; overrides the
 family default), `width`/`height` (256–4096
 requested; the model caps the long side at 2048 and scales both proportionally),
@@ -126,6 +127,10 @@ same size as the source) or `mask_box: {x,y,width,height}` restricts the change;
 a `<source-stem>_mask.png` next to the source or in `art/masks/` is picked up
 automatically. `mask_feather` defaults to 12 px for boxes. Edited files are
 labelled `EDIT …` and rejected by `replay_from` — edit the source again instead.
+For larger masked edits pass `model: "sdxl-inpaint"` (dedicated 9-channel SDXL
+inpainting checkpoint, `VAEEncodeForInpaint`); it requires a mask — pass `mask`
+or `mask_box` (or a conventional sibling mask), or it errors. It is edit-only,
+not a `comfy_generate` model, and does not accept ControlNet yet.
 
 `comfy_reference({ reference: ["a.png", "b.png"], prompt, ... })` generates a
 new scene on FLUX3 (quality) or FLUX2 (fast drafts) while keeping a
@@ -263,9 +268,9 @@ Wired but not yet enabled: MiniMax H3 (files on disk, no graph).
   face description) re-cast it even at a fixed seed. Colour words are global, so
   "violet sky" tints the whole scene, not just the sky.
 - Subject-preserving *image* edits need image conditioning: use `comfy_edit`
-  (img2img, optionally masked; SDXL can add a `control_image` ControlNet guide)
-  rather than re-rolling seeds and hoping. Inpainting remains base-model mask
-  edits for now.
+  (img2img, optionally masked; SDXL can add a `control_image` ControlNet guide;
+  larger masked edits can use `model: "sdxl-inpaint"`) rather than re-rolling
+  seeds and hoping.
 - Quote the seed that `comfy_generate` returned; never invent one. The seed is
   recorded in PNG metadata and the `.png.json` sidecar, and `comfy_list` shows it
   without opening the file.
@@ -274,7 +279,9 @@ Wired but not yet enabled: MiniMax H3 (files on disk, no graph).
 
 - `comfy_edit` is the answer to "edit the image I just made": same size, prompt,
   model and seed by default, no need to repeat them. All models edit; FLUX 3
-  blends masked edits the most cleanly.
+  blends masked edits the most cleanly, and `model: "sdxl-inpaint"` uses the
+  dedicated SDXL inpainting checkpoint for larger masked changes (requires a
+  mask; `mask`/`mask_box`/auto sibling).
 - Whole-image changes: `strength: 0.15–0.3` polishes, 0.4–0.6 restyles, 0.7+
   redraws. Masked changes: use `mask_box` around the object and a strength of
   0.6–0.8; the rest of the frame stays (measured: outside-mask MAD 0.018).
@@ -283,12 +290,14 @@ Wired but not yet enabled: MiniMax H3 (files on disk, no graph).
   `<source>_mask.png` next to the source or in `art/masks/`; they are picked up
   automatically. Use `mask: "none"` to ignore one, `"auto"` to require it.
 - Masks repaint everything inside, including background behind the subject; make
-  them as tight as the edit allows. No dedicated inpaint checkpoint yet, so high
-  strength can leave seams — say so rather than promising a retouch. On SDXL,
-  `control_image` / `control_strength` / `control_model` add a ControlNet guide
-  (sketch/line/edge, scaled to the source) to lock structure while recolouring
-  or restyling; combine with `mask`/`mask_box` to restrict where it applies.
-  Non-SDXL models reject `control_image` with a clear error.
+  them as tight as the edit allows. Base-model masked edits can still leave seams
+  at high strength — use `model: "sdxl-inpaint"` for a dedicated inpainting
+  checkpoint (requires a mask; `VAEEncodeForInpaint`), and feather/grow the
+  mask. On SDXL (`sdxl` only, not `sdxl-inpaint`), `control_image` /
+  `control_strength` / `control_model` add a ControlNet guide (sketch/line/edge,
+  scaled to the source) to lock structure while recolouring or restyling;
+  combine with `mask`/`mask_box` to restrict where it applies. Non-SDXL models
+  (and `sdxl-inpaint`) reject `control_image` with a clear error.
 - For "same image, more pixels" use `comfy_upscale`, not `comfy_edit` at a bigger
   size (the size always follows the source).
 
@@ -325,9 +334,9 @@ model recommendations:
 
 Read it when the user asks about enhancements, per-project output directories,
 licences, or which models to add next. Top planned items: an SDXL
-IP-Adapter/PhotoMaker identity path, the SDXL inpaint checkpoint, Z-Image
-ControlNets, and a face/detail pass (small-subject faces lose their eyes at
-the 2048 cap; needs the inpaint checkpoint). A separate vector/SVG generation
+IP-Adapter/PhotoMaker identity path, Z-Image ControlNets, and a face/detail
+pass (small-subject faces lose their eyes at the 2048 cap; the SDXL inpaint
+checkpoint #1 is now available). A separate vector/SVG generation
 tool is under investigation for editable, text-accurate layouts. Text generation
 and in-image lettering is also a future investigation (#35): compare a
 deterministic local `comfy_text` typesetting overlay (layers, anchors/safe
@@ -336,8 +345,8 @@ metadata) with diffusion-rendered integrated text (benchmark current models
 first; Qwen-Image only if stylized scene text justifies the cost). No new model
 is needed for exact typography. Implemented:
 project output directories, reference conditioning with multi-view sheets, style
-packs, ControlNet generate/edit, sampler/CFG overrides, cancellation, prompt
-enhancement, the FLUX.2 Klein 4B
+packs, ControlNet generate/edit, the `sdxl-inpaint` checkpoint, sampler/CFG
+overrides, cancellation, prompt enhancement, the FLUX.2 Klein 4B
 fast-draft tier (Apache-2.0, 4 steps, ~3–5 s) with FLUX3 kept for finals.
 
 ## Source

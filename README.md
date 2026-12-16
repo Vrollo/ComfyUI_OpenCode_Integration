@@ -47,6 +47,8 @@ graph change, review the diff and run `npm run test:update-snapshots`.
 - Optional: an upscale model in `models/upscale_models` for `comfy_upscale`
   (`RealESRGAN_x4plus.pth` / `x2plus.pth`, BSD-3-Clause). See
   [Installing an upscaler](plugins/comfy/README.md#installing-an-upscaler).
+- Optional: `sdxl-inpaint` for masked edits: `models/checkpoints/sd_xl_base_1.0_inpainting_0.1.safetensors`
+  (CreativeML Open RAIL++-M, inherited from the official SDXL Inpainting 0.1 weights; 6.46 GiB).
 - Optional: LoRAs in `models/loras` for style packs / `lora` chains (SDXL, FLUX2/FLUX3, Z-Image; match the architecture; per-asset licences).
 - Optional: a ControlNet in `models/controlnet` for structure/technical layouts and SDXL edit guides.
 - Optional: the `qwen3.5_9b` prompt upsampler in `models/text_encoders` for `enhance_prompt`.
@@ -312,7 +314,8 @@ expression, background, lighting — leave the rest of the image almost untouche
 Identity-bearing words (age, ethnicity, face description) re-cast the subject
 even at the same seed: the seed fixes the room, not the sitter. For edits that
 must keep the image itself, use `comfy_edit` (img2img, optionally masked; add
-an SDXL `control_image` guide to lock structure) rather than seed reuse; see
+an SDXL `control_image` guide to lock structure, or `model: "sdxl-inpaint"` for
+larger masked changes) rather than seed reuse; see
 [Editing an image](plugins/comfy/README.md#editing-an-image).
 
 ## Docs

@@ -226,6 +226,20 @@ test("edit graph snapshot: sdxl box mask + LoRA chain", () => {
   )
 })
 
+test("edit graph snapshot: sdxl-inpaint box mask", () => {
+  expectSnapshot(
+    "edit-sdxl-inpaint",
+    buildEditGraph(cfg, "sdxl-inpaint", {
+      ...editBase,
+      steps: 25,
+      strength: 0.75,
+      mask: { kind: "box", x: 64, y: 96, width: 320, height: 320, invert: false },
+      grow: 4,
+      feather: 8,
+    }),
+  )
+})
+
 test("edit graph snapshot: sdxl ControlNet", () => {
   expectSnapshot(
     "edit-sdxl-control",
@@ -566,6 +580,59 @@ test("concurrent generate calls serialize and report queue progress", async () =
       server.close((err) => (err ? reject(err) : resolve()))
     })
     rmSync(sessionDir, { recursive: true, force: true })
+  }
+})
+
+test("edit with sdxl-inpaint uses VAEEncodeForInpaint and records model/mask", async () => {
+  const golden = readFileSync(GOLDEN_PNG)
+  const stub = await startStubComfy(golden)
+  const sessionDir = mkdtempSync(join(tmpdir(), "comfy-inpaint-stub-session-"))
+  const home = mkdtempSync(join(tmpdir(), "comfy-inpaint-stub-home-"))
+  try {
+    writeFileSync(join(sessionDir, "source.png"), golden)
+    mkdirSync(join(home, "input"), { recursive: true })
+    writeFileSync(join(home, "input", "uploaded-1.png"), "")
+    const stubCfg: ComfyConfig = { ...cfg, home, baseUrl: stub.baseUrl }
+
+    const result = await edit(stubCfg, sessionDir, {
+      from: "source.png",
+      prompt: "replace the object with a ceramic vase, studio photo",
+      model: "sdxl-inpaint",
+      steps: 4,
+      seed: 12,
+      strength: 0.8,
+      maskBox: { x: 16, y: 24, width: 100, height: 80 },
+      path: "out/inpaint.png",
+      autoStart: false,
+    })
+
+    assert.equal(result.model, "SDXL Inpaint / checkpoint")
+    assert.equal(result.masked, true)
+    const info = readRenderInfo(result.path)
+    assert.equal(info?.kind, "edit")
+    assert.equal(info?.model, "sdxl-inpaint")
+    assert.equal(info?.edit?.mask?.kind, "box")
+    assert.equal(info?.edit?.strength, 0.8)
+
+    const graph = stub.graph()
+    const ckpt = Object.values(graph).find(
+      (node: any) => node.class_type === "CheckpointLoaderSimple",
+    ) as any
+    assert.equal(ckpt.inputs.ckpt_name, "sd_xl_base_1.0_inpainting_0.1.safetensors")
+    const [encodeId, encode] = Object.entries(graph).find(
+      ([, node]: any) => node.class_type === "VAEEncodeForInpaint",
+    ) as any
+    assert.equal(encode.inputs.grow_mask_by, 0)
+    const types = Object.values(graph).map((node: any) => node.class_type)
+    assert.equal(types.includes("VAEEncode"), false)
+    assert.equal(types.includes("SetLatentNoiseMask"), false)
+    const sampler = Object.values(graph).find((node: any) => node.class_type === "KSampler") as any
+    assert.deepEqual(sampler.inputs.latent_image, [encodeId, 0])
+    assert.equal(existsSync(join(home, "input", "uploaded-1.png")), false)
+  } finally {
+    await stub.close()
+    rmSync(sessionDir, { recursive: true, force: true })
+    rmSync(home, { recursive: true, force: true })
   }
 })
 
