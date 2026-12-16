@@ -1463,6 +1463,7 @@ not necessarily lower value — they are newer asks.
 | 33 | **Vector/SVG generation tool** | *Future investigation.* A separate tool, not a diffusion model: agent-written SVG/TikZ/Mermaid/Draw.io or StarVector/OmniSVG, producing editable, text-accurate layouts. Scope the preview/export workflow and decide whether it belongs in this plugin or a companion skill/tool. | M–L |
 | 34 | **Posterize post-process** (`comfy_posterize`) | *Done.* Full-resolution levels (2–16) or palette (2–256), optional dither/edge overlay; no downscale. Local PIL, no model/server. Tested: photoreal → print/poster, manga → cleaned plates, watercolor → flat bands. `kind: "posterize"`, `comfy_list` labels `POSTERIZE 4l`, `replay_from` refuses it. | S |
 | 35 | **Text generation + in-image lettering** | *Future investigation.* Decide the best approach before building: deterministic local typesetting (`comfy_text` PIL/SVG with layer/anchor/font/wrap/effects/bubble presets; exact spelling, no model) versus diffusion-rendered integrated text (test current models first; Qwen-Image 2512 only if stylized scene text justifies the 20B cost). Details and features to design below. | M |
+| 36 | **Reference-based face/head swap** (`comfy_faceswap`) | *Planned — not implemented.* Keep a chosen variation as the target and replace its face from a reference image. Uses existing FLUX.2 Klein 4B + approved MIT `bfs_head_v1_flux-klein_4b.safetensors` LoRA and built-in `ReferenceLatent`. Start with a **face-only** default plus an explicit face+hair (head) option; live comparisons decide whether the default should change. Default output `<timestamp>-<slug>-faceswap.png` with `kind: "faceswap"` metadata. | M |
 
 No quick wins remain in the current list.
 
@@ -1501,6 +1502,44 @@ Decisions recorded before coding:
    source/model/strength metadata; snapshot + live tests (guide lock, mask +
    ControlNet together, missing/unknown model errors). No extra user decision
    needed here.
+
+### Face/head swap decisions (recorded 2026-12-16, #36 — planned, not implemented)
+
+Decisions recorded before building; no `comfy_faceswap` code or graph changes
+have been made yet.
+
+1. **Approach:** use the existing **FLUX.2 Klein 4B** model with the approved
+   MIT BFS head-swap LoRA (`bfs_head_v1_flux-klein_4b.safetensors`,
+   369,644,384 bytes, sha256
+   `77aabcd6144612dd4873080b99283dd9a27977712548bee161894f62c91ff09c`,
+   source <https://huggingface.co/Alissonerdx/BFS-Best-Face-Swap>), stored in
+   `models/loras/`. Wire it through ComfyUI's built-in `ReferenceLatent` and
+   `LoraLoaderModelOnly`; no new Python dependencies, no InsightFace/ONNX
+   pipeline, and no new base model.
+2. **Meaningful use case:** a generated variation has the right body, scene,
+   lighting or pose but the wrong face. Pass that variation as the target/body
+   image and a face/head reference as the second image to transfer identity
+   while preserving the chosen frame.
+3. **Input contract:** body-first, matching the BFS LoRA: Picture 1 is the
+   target/body image (`from`), Picture 2 is the reference face/head (`face`).
+   The prompt follows the BFS head-swap contract (keep target lighting,
+   environment, pose, body, clothing and framing; take identity from the
+   reference); body/background composition is preserved by the LoRA/reference
+   conditioning rather than a literal pixel lock.
+4. **Modes:** start with **face-only as the default** (replace the face while
+   preserving the target's hair), with an explicit **face + hair / head** option
+   (`mode: "face"` default, `mode: "head"` option). Live comparisons will decide
+   whether the default should change.
+5. **API/metadata scope:** dedicated `comfy_faceswap({ from, face, prompt?, mode?,
+   seed?, steps?, path?, auto_start? })`; default output
+   `<timestamp>-<slug>-faceswap.png`; record `kind: "faceswap"` metadata with
+   target, face reference, mode and LoRA; label `FACESWAP` in `comfy_list`;
+   refuse `replay_from` on faceswap outputs. Keep the BFS default prompt unless
+   the user supplies prompt overrides/expression guidance.
+6. **Implementation sequence (later):** graph snapshots + unit/stub tests for the
+   FLUX.2 reference/LoRA wiring and missing-LoRA errors, then live face-only vs
+   face+hair comparisons on generated variations before choosing the final
+   default. The LoRA download is approved; the feature is not built yet.
 
 ### Text generation and in-image lettering (future investigation, #35)
 

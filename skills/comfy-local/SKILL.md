@@ -334,9 +334,11 @@ model recommendations:
 
 Read it when the user asks about enhancements, per-project output directories,
 licences, or which models to add next. Top planned items: an SDXL
-IP-Adapter/PhotoMaker identity path, Z-Image ControlNets, and a face/detail
+IP-Adapter/PhotoMaker identity path, Z-Image ControlNets, a face/detail
 pass (small-subject faces lose their eyes at the 2048 cap; the SDXL inpaint
-checkpoint #1 is now available). A separate vector/SVG generation
+checkpoint #1 is now available), and a reference-based face/head swap tool
+(`comfy_faceswap`, planned #36, not built yet; face-only default with a
+face+hair option). A separate vector/SVG generation
 tool is under investigation for editable, text-accurate layouts. Text generation
 and in-image lettering is also a future investigation (#35): compare a
 deterministic local `comfy_text` typesetting overlay (layers, anchors/safe
