@@ -22,6 +22,9 @@ import {
   getQueueSummary,
   pngSize,
   readRenderInfo,
+  remove,
+  REMOVE_DEFAULT_PROMPT,
+  REMOVE_DEFAULT_NEGATIVE,
 } from "../core.ts"
 import type { ComfyConfig } from "../core.ts"
 
@@ -580,6 +583,65 @@ test("concurrent generate calls serialize and report queue progress", async () =
       server.close((err) => (err ? reject(err) : resolve()))
     })
     rmSync(sessionDir, { recursive: true, force: true })
+  }
+})
+
+test("remove generates prompt-free candidates with remove metadata and cleanup", async () => {
+  const golden = readFileSync(GOLDEN_PNG)
+  const stub = await startStubComfy(golden)
+  const sessionDir = mkdtempSync(join(tmpdir(), "comfy-remove-stub-session-"))
+  const home = mkdtempSync(join(tmpdir(), "comfy-remove-stub-home-"))
+  try {
+    writeFileSync(join(sessionDir, "source.png"), golden)
+    writeFileSync(join(sessionDir, "source.png.json"), JSON.stringify({ seed: 700, prompt: "source prompt" }))
+    mkdirSync(join(home, "input"), { recursive: true })
+    for (const name of ["uploaded-1.png", "uploaded-2.png"]) {
+      writeFileSync(join(home, "input", name), "")
+    }
+    const stubCfg: ComfyConfig = { ...cfg, home, baseUrl: stub.baseUrl }
+
+    const results = await remove(stubCfg, sessionDir, {
+      from: "source.png",
+      maskBox: { x: 16, y: 24, width: 100, height: 80 },
+      slug: "beach-clean",
+      count: 2,
+      steps: 4,
+      autoStart: false,
+    })
+
+    assert.equal(results.length, 2)
+    assert.equal(results[0].kind, "remove")
+    assert.equal(results[0].batchIndex, 1)
+    assert.equal(results[0].batchCount, 2)
+    assert.equal(results[0].seed, 701)
+    assert.equal(results[1].seed, 702)
+    assert.match(basename(results[0].path), /^\d{8}-\d{6}-\d{3}-beach-clean-remove-01\.png$/)
+    assert.match(basename(results[1].path), /^\d{8}-\d{6}-\d{3}-beach-clean-remove-02\.png$/)
+
+    const sidecar = JSON.parse(readFileSync(`${results[0].path}.json`, "utf8"))
+    assert.equal(sidecar.kind, "remove")
+    assert.equal(sidecar.model, "sdxl-inpaint")
+    assert.equal(sidecar.prompt, REMOVE_DEFAULT_PROMPT)
+    assert.equal(sidecar.negativePrompt, REMOVE_DEFAULT_NEGATIVE)
+    assert.equal(sidecar.edit.strength, 0.95)
+    assert.equal(sidecar.edit.feather, 24)
+    assert.equal(sidecar.edit.mask.kind, "box")
+    assert.equal(sidecar.batchIndex, 1)
+    assert.equal(sidecar.batchCount, 2)
+    const info = readRenderInfo(results[0].path)
+    assert.equal(info?.kind, "remove")
+    assert.equal(info?.model, "sdxl-inpaint")
+
+    const graph = stub.graph()
+    assert.ok(Object.values(graph).some((node: any) => node.class_type === "InpaintModelConditioning"))
+    const encode = Object.values(graph).find((node: any) => node.class_type === "CLIPTextEncode") as any
+    assert.equal(encode.inputs.text, REMOVE_DEFAULT_PROMPT)
+    assert.equal(existsSync(join(home, "input", "uploaded-1.png")), false)
+    assert.equal(existsSync(join(home, "input", "uploaded-2.png")), false)
+  } finally {
+    await stub.close()
+    rmSync(sessionDir, { recursive: true, force: true })
+    rmSync(home, { recursive: true, force: true })
   }
 })
 

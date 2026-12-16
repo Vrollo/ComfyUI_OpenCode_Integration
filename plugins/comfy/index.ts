@@ -3,6 +3,8 @@
  *
  * Adds these tools:
  *   comfy_generate  - text-to-image on the local GPU
+ *   comfy_edit      - img2img edits (and SDXL inpaint/ControlNet guides)
+ *   comfy_remove    - prompt-free masked object removal with candidate fills
  *   comfy_upscale   - resample an existing render with a local upscale model
  *   comfy_crop      - local crop/scale helper for poster and flyer layouts
  *   comfy_list      - browse recent renders and their settings
@@ -34,6 +36,7 @@ import {
   pixelate,
   posterize,
   refreshModelCatalog,
+  remove,
   resolveOutputConfig,
   sanitizeSlug,
   slugifyPrompt,
@@ -627,8 +630,10 @@ export default Plugin.define({
             const detail =
               render.kind === "upscale"
                 ? `UPSCALE ${render.upscale?.factor ?? "?"}x from ${render.upscale?.from ? basename(render.upscale.from) : "?"}`
-                : render.kind === "edit"
-                  ? `EDIT ${render.edit?.strength ?? "?"} from ${render.edit?.from ? basename(render.edit.from) : "?"}${render.edit?.mask ? " (masked)" : ""}`
+                : render.kind === "remove"
+                  ? `REMOVE ${render.edit?.strength ?? "?"} from ${render.edit?.from ? basename(render.edit.from) : "?"}${render.edit?.mask ? " (masked)" : ""}`
+                  : render.kind === "edit"
+                    ? `EDIT ${render.edit?.strength ?? "?"} from ${render.edit?.from ? basename(render.edit.from) : "?"}${render.edit?.mask ? " (masked)" : ""}`
                   : render.kind === "pixelate"
                     ? `PIXELATE ${render.pixelate?.size ?? "?"}px/${render.pixelate?.colors ?? "?"}c`
                     : render.kind === "posterize"
@@ -881,6 +886,177 @@ export default Plugin.define({
           lines.push(`Mask: ${maskNote} | From: ${result.from}`)
           lines.push(`Saved to: ${result.path}`)
           return imageResult(lines.join("\n"), [result.path])
+        },
+      })
+
+      editor.add({
+        name: "comfy_remove",
+        description:
+          "Remove an object from an existing image without writing a prompt: mask the object (PNG or mask_box) and the local SDXL inpainting model fills the region with matching background. Generates 3 candidate variations by default so you can pick the cleanest fill. Optional prompt override for unusual cases. Uses sdxl-inpaint and requires a mask; outputs are labelled REMOVE.",
+        input: {
+          type: "object",
+          properties: {
+            from: {
+              type: "string",
+              description:
+                "Source render: PNG path (or its .png.json), relative to the session directory, or \"last\".",
+            },
+            mask: {
+              type: "string",
+              description:
+                "White-on-black PNG mask, same size as the source; white areas are replaced with background. Relative to the session directory. Omit to auto-detect <source>_mask.png next to the source or in art/masks/; pass \"auto\" to require one.",
+            },
+            mask_box: {
+              type: "object",
+              properties: {
+                x: { type: "integer", minimum: 0 },
+                y: { type: "integer", minimum: 0 },
+                width: { type: "integer", minimum: 1 },
+                height: { type: "integer", minimum: 1 },
+              },
+              required: ["x", "y", "width", "height"],
+              additionalProperties: false,
+              description:
+                "Rectangular mask in source pixels, e.g. around one object. Mutually exclusive with mask.",
+            },
+            mask_invert: {
+              type: "boolean",
+              description: "Treat black as the removable area instead of white.",
+            },
+            mask_grow: {
+              type: "integer",
+              minimum: 0,
+              maximum: 256,
+              description: "Expand the mask by this many pixels (useful to cover fringes or shadows). Default 0.",
+            },
+            mask_feather: {
+              type: "integer",
+              minimum: 0,
+              maximum: 256,
+              description:
+                "Soften the mask edge by this many pixels to hide the seam. Default 24 for removal.",
+            },
+            count: {
+              type: "integer",
+              minimum: 1,
+              maximum: 4,
+              description:
+                "Candidate fills to generate with consecutive seeds (1–4). Default 3 so you can pick the cleanest result.",
+            },
+            prompt: {
+              type: "string",
+              description:
+                "Optional override for the built-in background-continuation prompt. Usually omit for prompt-free removal.",
+            },
+            negative_prompt: {
+              type: "string",
+              description: "Optional override for the built-in removal negatives.",
+            },
+            slug: {
+              type: "string",
+              description:
+                "Optional filename slug; defaults to the source's slug. Default files use <timestamp>-<slug>-remove.png (candidates get -01, -02, ...).",
+            },
+            strength: {
+              type: "number",
+              minimum: 0.05,
+              maximum: 0.95,
+              description: "Denoise strength for the masked fill. Default 0.95 for clean background replacement.",
+            },
+            steps: {
+              type: "integer",
+              minimum: 1,
+              maximum: 60,
+              description: "Sampling steps. Defaults to the model's sweet spot.",
+            },
+            seed: {
+              type: "integer",
+              description:
+                "First candidate seed; additional candidates use seed+1, seed+2, etc. Defaults to the source's seed + 1 (or random).",
+            },
+            seed_from: {
+              type: "string",
+              description: "Reuse the seed of another render, or \"last\". Ignored when seed is set.",
+            },
+            path: {
+              type: "string",
+              description:
+                "Where to save the removed PNG, or base path for candidates (suffixes -01, -02...). Defaults to the resolved output directory as <timestamp>-<slug>-remove.png.",
+            },
+            auto_start: {
+              type: "boolean",
+              description: "Start the ComfyUI server if it is not running. Default true.",
+            },
+          },
+          required: ["from"],
+          additionalProperties: false,
+        },
+        options: { codemode: true },
+        execute: async (raw, context) => {
+          const input = raw as Record<string, unknown>
+          const box = input.mask_box as Record<string, unknown> | undefined
+          const results = await remove(
+            cfg,
+            sessionDir,
+            {
+              from: String(input.from ?? ""),
+              mask: input.mask ? String(input.mask) : undefined,
+              maskBox: box
+                ? {
+                    x: Number(box.x),
+                    y: Number(box.y),
+                    width: Number(box.width),
+                    height: Number(box.height),
+                  }
+                : undefined,
+              maskInvert: input.mask_invert === true,
+              maskGrow: typeof input.mask_grow === "number" ? input.mask_grow : undefined,
+              maskFeather:
+                typeof input.mask_feather === "number" ? input.mask_feather : undefined,
+              count: typeof input.count === "number" ? input.count : undefined,
+              prompt: input.prompt ? String(input.prompt) : undefined,
+              negativePrompt: input.negative_prompt ? String(input.negative_prompt) : undefined,
+              slug: input.slug ? String(input.slug) : undefined,
+              strength: typeof input.strength === "number" ? input.strength : undefined,
+              steps: typeof input.steps === "number" ? input.steps : undefined,
+              seed: typeof input.seed === "number" ? input.seed : undefined,
+              seedFrom: input.seed_from ? String(input.seed_from) : undefined,
+              path: input.path ? String(input.path) : undefined,
+              autoStart: input.auto_start === false ? false : true,
+              signal: context.signal,
+            },
+            (status) => context.progress({ status }),
+          )
+
+          const first = results[0]
+          const seconds = (results.reduce((sum, r) => sum + r.durationMs, 0) / 1000).toFixed(1)
+          const head =
+            results.length === 1
+              ? `Removed object from ${first.width}x${first.height} with ${first.model} in ${seconds}s.`
+              : `Removed object from ${first.width}x${first.height} with ${first.model} in ${seconds}s (${results.length} candidates).`
+          const lines = [head]
+          if (results.length === 1) {
+            const seedNote = first.seedFrom ? ` (reused from ${first.seedFrom})` : ""
+            lines.push(`Seed: ${first.seed}${seedNote} | Steps: ${first.steps} | Prompt id: ${first.promptId}`)
+          } else {
+            lines.push(`Steps: ${first.steps} | Seeds: ${results.map((r) => r.seed).join(", ")}`)
+          }
+          const maskNote =
+            first.mask?.kind === "file"
+              ? `${first.mask.auto ? "auto " : ""}${first.mask.path}`
+              : first.mask?.kind === "box"
+                ? `box ${first.mask.width}x${first.mask.height} at ${first.mask.x},${first.mask.y}`
+                : "none"
+          lines.push(`Mask: ${maskNote} | From: ${first.from}`)
+          if (results.length === 1) {
+            lines.push(`Saved to: ${first.path}`)
+          } else {
+            lines.push("Saved to:")
+            for (const result of results) {
+              lines.push(`  ${result.path} (seed ${result.seed})`)
+            }
+          }
+          return imageResult(lines.join("\n"), results.map((result) => result.path))
         },
       })
 

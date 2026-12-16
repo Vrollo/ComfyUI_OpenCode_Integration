@@ -20,6 +20,7 @@ opencode service restart
 | --- | --- |
 | `comfy_generate` | Text-to-image with style/aspect presets, LoRA chains, ControlNet guides and 1–4 variations. Saves a PNG plus metadata, returns its absolute path(s). |
 | `comfy_edit` | img2img edit of an existing render, optionally inside a mask (PNG or box), with optional SDXL ControlNet guide. Same size, prompt, model and seed by default. |
+| `comfy_remove` | Prompt-free masked object removal with `sdxl-inpaint`: mask an object and get 3 candidate background fills by default. Optional prompt override. |
 | `comfy_reference` | Generate from 1–4 reference images on FLUX3 or FLUX2, for character/product consistency; optional multi-view sheet. |
 | `comfy_upscale` | Resample an existing render with a local ESRGAN model; keeps the composition. |
 | `comfy_pixelate` | Turn a render into true pixel art: logical grid + palette + nearest-neighbour. |
@@ -227,6 +228,12 @@ await tools.comfy_edit({
 // Polish pass: same prompt and seed as the source, only 0.2 strength
 await tools.comfy_edit({ from: "last", strength: 0.2 })
 
+// Prompt-free removal: mask the beachball, get 3 candidate fills
+await tools.comfy_remove({
+  from: "art/comfy/beach-with-ball.png",
+  mask: "art/comfy/beach-ball-mask.png",
+})
+
 // Keep a character or product consistent across a new scene (FLUX3)
 await tools.comfy_reference({
   reference: ["art/refs/fisherman.png"],
@@ -379,6 +386,30 @@ and `replay_from` refuses cropped files.
 | `path` | resolved output dir as `<timestamp>-<slug>-edit.png` | Absolute or session-relative. |
 | `auto_start` | `true` | Start ComfyUI if the API is unreachable. |
 
+`comfy_remove` options:
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `from` | required | Source PNG path (or `.png.json`), relative to the session dir, or `"last"`. |
+| `mask` | auto | White-on-black PNG mask, same size as the source. A `<source-stem>_mask.png` next to the source or in `art/masks/` is auto-detected; `"auto"` requires one. Removal needs a mask (or `mask_box`). |
+| `mask_box` | — | `{x, y, width, height}` in source pixels. Mutually exclusive with `mask`. |
+| `mask_invert` | `false` | Remove black instead of white. |
+| `mask_grow` | 0 | Expand the mask (px) to cover shadows/fringes. |
+| `mask_feather` | 24 | Soften the mask edge (px) to hide the seam. |
+| `count` | 3 | Candidate fills to generate (1–4) with consecutive seeds; default 3 lets you pick the cleanest. |
+| `prompt` | built-in fill prompt | Optional override; usually omit for prompt-free removal. |
+| `negative_prompt` | built-in removal negatives | Optional override. |
+| `slug` | source slug | Default files are `<timestamp>-<slug>-remove.png`; candidates get `-01…`. |
+| `strength` | 0.95 | High denoise for clean background replacement. |
+| `steps` | model default | 1–60. |
+| `seed` | source seed + 1, else random | First candidate seed; additional candidates use seed+1, +2, … |
+| `seed_from` | — | Another render's seed, or `"last"`. Ignored when `seed` is set. |
+| `path` | resolved output dir | Output path, or base path for candidates (`-01`, `-02`). |
+| `auto_start` | `true` | Start ComfyUI if unreachable. |
+
+Removal results are tagged `kind: "remove"`, labelled `REMOVE …` in
+`comfy_list`, and rejected by `replay_from` (start from the source render).
+
 `comfy_reference` options:
 
 | Option | Default | Meaning |
@@ -523,6 +554,39 @@ await tools.comfy_edit({
   `InpaintModelConditioning` removed the visible edge on both the fisherman and
   woman prompts. Soft masking helps, but aligning the mask edge with natural
   boundaries still gives the cleanest result.
+
+### Prompt-free removal (`comfy_remove`)
+
+Mask the unwanted object and call `comfy_remove` — no prompt needed:
+
+```js
+await tools.comfy_remove({
+  from: "art/comfy/inpaint-demo/beach-with-ball.png",
+  mask: "art/comfy/inpaint-demo/beach-ball-mask.png",
+})
+```
+
+- Uses the `sdxl-inpaint` checkpoint with `InpaintModelConditioning` (soft mask)
+  at default `strength: 0.95`, `mask_feather: 24`, and the built-in
+  background-continuation prompt (`clean empty background seamlessly continuing
+  the surrounding scene, matching the existing lighting, perspective, texture,
+  color and grain, photorealistic, sharp focus, no objects`) plus removal
+  negatives.
+- Generates **3 candidate fills by default** (consecutive seeds) so you can pick
+  the cleanest result; pass `count: 1–4`. The first candidate seed is the
+  source's recorded seed + 1 (or random) to avoid repeating the source noise,
+  which can bias generation toward recreating an object-shaped remnant.
+- Optional `prompt` / `negative_prompt` overrides for scenes where the automatic
+  fill needs guidance (e.g. continuing a waterline or rippled sand).
+- Live-tested on the 768² beachball demo: prompt-free run with default 3
+  candidates produced three clean sand fills (seeds 37002–37004) at ~4 s each
+  warm; reusing the source seed (37001) produced object-shaped artifacts, which
+  is why candidates are seed-offset and multiple by default.
+- Masks are required; use an object-shaped PNG mask (include shadows/contact
+  edges) or `mask_box`. Keep the mask generous around the object so the soft
+  feather doesn't leave fringes.
+- Records `kind: "remove"` + `edit` (from/strength/mask) in metadata; default
+  filenames are `<timestamp>-<slug>-remove-01.png` etc.
 
 ### ControlNet on edits (SDXL)
 
@@ -1471,7 +1535,7 @@ not necessarily lower value — they are newer asks.
 | 34 | **Posterize post-process** (`comfy_posterize`) | *Done.* Full-resolution levels (2–16) or palette (2–256), optional dither/edge overlay; no downscale. Local PIL, no model/server. Tested: photoreal → print/poster, manga → cleaned plates, watercolor → flat bands. `kind: "posterize"`, `comfy_list` labels `POSTERIZE 4l`, `replay_from` refuses it. | S |
 | 35 | **Text generation + in-image lettering** | *Future investigation.* Decide the best approach before building: deterministic local typesetting (`comfy_text` PIL/SVG with layer/anchor/font/wrap/effects/bubble presets; exact spelling, no model) versus diffusion-rendered integrated text (test current models first; Qwen-Image 2512 only if stylized scene text justifies the 20B cost). Details and features to design below. | M |
 | 36 | **Reference-based face/head swap** (`comfy_faceswap`) | *Planned — not implemented.* Keep a chosen variation as the target and replace its face from a reference image. Uses existing FLUX.2 Klein 4B + approved MIT `bfs_head_v1_flux-klein_4b.safetensors` LoRA and built-in `ReferenceLatent`. Start with a **face-only** default plus an explicit face+hair (head) option; live comparisons decide whether the default should change. Default output `<timestamp>-<slug>-faceswap.png` with `kind: "faceswap"` metadata. | M |
-| 37 | **Prompt-free remove mode** (`comfy_remove` or remove mode on `comfy_edit`) | *Planned — not implemented.* Lightroom-style object removal: mask an object and get a clean background fill without writing a prompt. Use the existing `sdxl-inpaint` path (high strength) with a built-in background-continuation prompt and removal negatives, optional prompt override, and optional multiple seed variations (e.g. 3 candidates to choose from). Record remove/mask metadata; live test on the beachball demo. | S–M |
+| 37 | **Prompt-free remove mode** (`comfy_remove`) | *Done.* `comfy_remove({ from, mask/mask_box, count? })` removes a masked object without a prompt using `sdxl-inpaint` + `InpaintModelConditioning` at default `strength: 0.95`, built-in background-continuation prompt/removal negatives, `mask_feather` 24, and 3 candidates by default (seeds source seed + 1, +2, …). Optional prompt/negative overrides. Records `kind: "remove"` + mask metadata, `REMOVE` label in `comfy_list`, refused by `replay_from`. Stub tests + live 768² beachball prompt-free run verified (3 clean candidates); note default seed offset avoids source-seed object artifacts. | S–M |
 | 38 | **Reference-guided masked replacement** | *Planned investigation — not implemented.* Provide a second image as source material for what goes inside a mask on the target (e.g. a pothole, bench, vase or material reference), with the fill matching target perspective and lighting. Current `sdxl-inpaint` only accepts a text prompt; evaluate FLUX2/FLUX3 `ReferenceLatent` + masked edit composition versus a caption/description-assisted inpaint fallback (and later adapters). Record the reference image and mask in metadata. | M–L |
 
 No quick wins remain in the current list.
@@ -1555,17 +1619,18 @@ have been made yet.
    face+hair comparisons on generated variations before choosing the final
    default. The LoRA download is approved; the feature is not built yet.
 
-### Remove mode + reference-guided replacement decisions (recorded 2026-12-16, #37/#38 — planned, not implemented)
+### Remove mode + reference-guided replacement decisions (recorded 2026-12-16, #37 implemented / #38 planned)
 
-1. **Prompt-free remove mode (#37):** add a Lightroom-style workflow for
+1. **Prompt-free remove mode (#37 — implemented):** Lightroom-style workflow for
    removing an unwanted object from a masked region. The user supplies only the
-   source image and mask (or `mask_box`), no prompt; the tool automatically uses
-   a background-continuation prompt plus removal negatives on the
-   `sdxl-inpaint` path at high strength (near 0.95), with an optional prompt
-   override and optional multiple seed candidates (e.g. 3 variations) so the
-   user can pick the cleanest fill. Reuse the existing beachball demo for live
-   comparison. Record remove/mask metadata (`kind: "remove"` or edit variant;
-   `comfy_list` label; `replay_from` refusal) in the eventual implementation.
+   source image and mask (or `mask_box`), no prompt; `comfy_remove` uses a
+   built-in background-continuation prompt plus removal negatives on the
+   `sdxl-inpaint` path at default `strength: 0.95`, with optional prompt override
+   and 3 candidate fills by default (consecutive seeds, source seed offset by +1
+   to avoid repeating source noise), `mask_feather` default 24. Records
+   `kind: "remove"` + mask metadata; `comfy_list` labels `REMOVE`; `replay_from`
+   refuses remove outputs. Live-tested on the beachball demo. Early object
+   removal/insertion experiments also informed the high-strength default.
 2. **Reference-guided masked replacement (#38):** support an additional
    reference image indicating what a masked region should become (object,
    material, texture or scene element). `sdxl-inpaint` currently has no
@@ -1576,8 +1641,9 @@ have been made yet.
    where the reference image is described/captioned into the inpaint prompt,
    and (c) any future SDXL reference adapter. Preserve target framing/lighting,
    support irregular masks and record the reference path + mask metadata.
-3. **Status:** both are roadmap items only; no implementation is included in
-   this commit.
+3. **Status:** #37 (`comfy_remove`) is implemented and live-tested; #38
+   (reference-guided masked replacement) remains a planned investigation with
+   no implementation yet.
 
 ### Text generation and in-image lettering (future investigation, #35)
 

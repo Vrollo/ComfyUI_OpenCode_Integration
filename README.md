@@ -2,8 +2,8 @@
 
 Local image generation for [OpenCode](https://opencode.ai): a plugin that turns a
 local [ComfyUI](https://github.com/comfyanonymous/ComfyUI) install into the
-`comfy_generate`, `comfy_edit` and `comfy_upscale` tools, plus a skill that tells
-every agent the tools exist.
+`comfy_generate`, `comfy_edit`, `comfy_remove` and `comfy_upscale` tools, plus a
+skill that tells every agent the tools exist.
 
 Free, offline, GPU-only, no uploads, no per-image cost.
 
@@ -11,9 +11,9 @@ Free, offline, GPU-only, no uploads, no per-image cost.
 
 ```
 plugins/comfy/            the plugin (installed to ~/.config/opencode/plugins/comfy)
-├── index.ts              tool definitions: comfy_generate, comfy_edit, comfy_reference,
-│                         comfy_upscale, comfy_pixelate, comfy_posterize, comfy_crop,
-│                         comfy_list, comfy_status, comfy_stop_server
+├── index.ts              tool definitions: comfy_generate, comfy_edit, comfy_remove,
+│                         comfy_reference, comfy_upscale, comfy_pixelate, comfy_posterize,
+│                         comfy_crop, comfy_list, comfy_status, comfy_stop_server
 ├── core.ts               ComfyUI client, graphs, server lifecycle, config, render metadata
 ├── test/metadata.test.ts  metadata, presets, edit graphs, upscale tests (no GPU)
 ├── test/graphs.test.ts    graph snapshots + golden-render stub-server test (no GPU)
@@ -240,6 +240,12 @@ await tools.comfy_edit({
   strength: 0.75,
 })
 
+// Prompt-free removal: mask an object, get candidate background fills
+await tools.comfy_remove({
+  from: "art/comfy/inpaint-demo/beach-with-ball.png",
+  mask: "art/comfy/inpaint-demo/beach-ball-mask.png",
+})
+
 // Keep a character/product consistent in a new scene (FLUX3)
 await tools.comfy_reference({
   reference: ["art/refs/fisherman.png"],
@@ -286,6 +292,7 @@ renders; `comfy_generate` restarts it when needed.
 | Pixel art | `flux2` style `pixel` at 384–512, then `comfy_pixelate` |
 | Poster/print or flat comic bands | any render, then `comfy_posterize` |
 | Crop/scale for a poster or flyer | `comfy_crop` (local PIL; aspect/anchor or box, optional width/height) |
+| Remove an object from a photo | `comfy_remove` with a mask (prompt-free; 3 candidate fills by default) |
 | Highest quality, best prompt following, editing | `flux3` (~35 s per 1024², 30 steps) |
 | Same character or product across images | `comfy_reference` on `flux3`/`flux2` (1–4 references) |
 | Short text in the image | `z-image-turbo`, then check the spelling |

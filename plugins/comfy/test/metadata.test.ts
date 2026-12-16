@@ -58,6 +58,7 @@ import {
   pixelateDimensions,
   posterizeLut,
   readRenderInfo,
+  remove,
   resolveOutputConfig,
   resolveReplaySource,
   resolveSize,
@@ -713,6 +714,14 @@ test("edit rejects missing, unknown and non-SDXL ControlNet requests", async () 
         }),
       /masked comfy_edit/,
     )
+    await assert.rejects(
+      () =>
+        remove(localCfg, session, {
+          from: "source.png",
+          autoStart: false,
+        }),
+      /requires a mask/,
+    )
   } finally {
     rmSync(home, { recursive: true, force: true })
     rmSync(session, { recursive: true, force: true })
@@ -737,6 +746,28 @@ test("buildEditGraph uses the Z-Image loaders and VAE", () => {
   assert.ok(types.includes("ModelSamplingAuraFlow"))
   const encode = Object.values(graph).find((node) => node.class_type === "VAEEncode")!
   assert.deepEqual(encode.inputs.vae, ["3", 0])
+})
+
+test("resolveReplaySource refuses remove results", () => {
+  const dir = mkdtempSync(join(tmpdir(), "comfy-remove-replay-"))
+  try {
+    const png = join(dir, "20261216-120000-000-beach-remove-01.png")
+    writeFileSync(png, minimalPng())
+    writeFileSync(
+      `${png}.json`,
+      JSON.stringify({
+        seed: 42,
+        prompt: "clean background",
+        kind: "remove",
+        edit: { from: "/src.png", strength: 0.95 },
+      }),
+    )
+    assert.throws(() => resolveReplaySource(dir, png), /remove result, not a generation/)
+    const info = readRenderInfo(png)
+    assert.equal(info?.kind, "remove")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 test("readRenderInfo exposes edit metadata", () => {

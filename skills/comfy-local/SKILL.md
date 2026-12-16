@@ -21,6 +21,7 @@ nothing after setup.
 | --- | --- |
 | `comfy_generate` | Text-to-image with styles, LoRAs, ControlNet and batches; returns the saved PNG path(s). |
 | `comfy_edit` | img2img edit of an existing render, optionally masked, with optional SDXL ControlNet guide or dedicated `sdxl-inpaint` checkpoint; keeps size/prompt/seed. |
+| `comfy_remove` | Prompt-free masked object removal with `sdxl-inpaint`; 3 candidate fills by default, optional prompt override. |
 | `comfy_reference` | Generate on FLUX3/FLUX2 from 1–4 references; optional multi-view sheet. |
 | `comfy_upscale` | Resample an existing render (2x/4x ESRGAN); same image, more pixels. |
 | `comfy_pixelate` | True pixel art: logical grid + palette + nearest-neighbour; no model load. |
@@ -131,6 +132,14 @@ For larger masked edits pass `model: "sdxl-inpaint"` (dedicated 9-channel SDXL
 inpainting checkpoint, `InpaintModelConditioning` with soft mask); it requires a mask — pass `mask`
 or `mask_box` (or a conventional sibling mask), or it errors. It is edit-only,
 not a `comfy_generate` model, and does not accept ControlNet yet.
+
+`comfy_remove({ from, mask?, mask_box?, count?, prompt?, ... })` removes an object
+without a prompt: mask the object and `sdxl-inpaint` fills matching background.
+Defaults: `count: 3` candidate fills (seeds offset from source seed), `strength:
+0.95`, `mask_feather: 24`, built-in background-continuation prompt and removal
+negatives. Optional `prompt`/`negative_prompt` override for difficult scenes.
+Outputs are `<timestamp>-<slug>-remove-01.png` etc., metadata `kind: "remove"`,
+`comfy_list` label `REMOVE`, refused by `replay_from`.
 
 `comfy_reference({ reference: ["a.png", "b.png"], prompt, ... })` generates a
 new scene on FLUX3 (quality) or FLUX2 (fast drafts) while keeping a
@@ -338,8 +347,8 @@ IP-Adapter/PhotoMaker identity path, Z-Image ControlNets, a face/detail
 pass (small-subject faces lose their eyes at the 2048 cap; the SDXL inpaint
 checkpoint #1 is now available), a reference-based face/head swap tool
 (`comfy_faceswap`, planned #36, not built yet; face-only default with a
-face+hair option), a prompt-free object-removal mode (planned #37), and
-reference-image-guided masked replacement/insertion (planned #38). A separate
+face+hair option) and reference-image-guided masked replacement/insertion
+(planned #38). A separate
 vector/SVG generation
 tool is under investigation for editable, text-accurate layouts. Text generation
 and in-image lettering is also a future investigation (#35): compare a
@@ -349,8 +358,8 @@ metadata) with diffusion-rendered integrated text (benchmark current models
 first; Qwen-Image only if stylized scene text justifies the cost). No new model
 is needed for exact typography. Implemented:
 project output directories, reference conditioning with multi-view sheets, style
-packs, ControlNet generate/edit, the `sdxl-inpaint` checkpoint, sampler/CFG
-overrides, cancellation, prompt enhancement, the FLUX.2 Klein 4B
+packs, ControlNet generate/edit, the `sdxl-inpaint` checkpoint, prompt-free
+`comfy_remove`, sampler/CFG overrides, cancellation, prompt enhancement, the FLUX.2 Klein 4B
 fast-draft tier (Apache-2.0, 4 steps, ~3–5 s) with FLUX3 kept for finals.
 
 ## Source

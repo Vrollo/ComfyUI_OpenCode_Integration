@@ -310,6 +310,38 @@ export interface EditInput {
   seedFrom?: string
   path?: string
   autoStart?: boolean
+  /** Internal output mode: regular edit or prompt-free remove candidate. */
+  mode?: "edit" | "remove"
+  /** Internal batch position for multi-candidate remove/edit output naming. */
+  batchIndex?: number
+  batchCount?: number
+  batchStamp?: number
+}
+
+export interface RemoveInput {
+  from: string
+  /** Optional override for the built-in background-continuation fill prompt. */
+  prompt?: string
+  /** Optional override for the built-in removal negatives. */
+  negativePrompt?: string
+  slug?: string
+  mask?: string
+  maskBox?: { x: number; y: number; width: number; height: number }
+  maskInvert?: boolean
+  maskGrow?: number
+  maskFeather?: number
+  strength?: number
+  steps?: number
+  seed?: number
+  seedFrom?: string
+  count?: number
+  modelFile?: string
+  sampler?: string
+  scheduler?: string
+  cfg?: number
+  signal?: AbortSignal
+  path?: string
+  autoStart?: boolean
 }
 
 export interface EditResult {
@@ -329,6 +361,11 @@ export interface EditResult {
   loras?: ResolvedLora[]
   /** ControlNet applied to this edit. */
   control?: { image: string; model: string; strength: number }
+  /** Output mode: regular edit or prompt-free remove. */
+  kind?: "edit" | "remove"
+  /** 1-based position and total for multi-candidate remove calls. */
+  batchIndex?: number
+  batchCount?: number
   seedFrom?: string
   /** Which mask was used, if any. `auto` means found by filename convention. */
   mask?:
@@ -381,8 +418,8 @@ export interface RenderMetadata {
   shift?: number
   promptId: string
   durationMs: number
-  /** "generate" (default), "upscale", "edit", "pixelate", "posterize" or "crop". */
-  kind?: "generate" | "upscale" | "edit" | "pixelate" | "posterize" | "crop"
+  /** "generate" (default), "upscale", "edit", "remove", "pixelate", "posterize" or "crop". */
+  kind?: "generate" | "upscale" | "edit" | "remove" | "pixelate" | "posterize" | "crop"
   /** Present on upscaled files. */
   upscale?: { model: string; from: string; factor: number; tiled?: boolean }
   /** Present on pixelated files. */
@@ -437,7 +474,7 @@ export interface RenderInfo {
   /** Reference images recorded with the render. */
   reference?: string[]
   /** Present on upscaled files; absent means a generated render. */
-  kind?: "generate" | "upscale" | "edit" | "pixelate" | "posterize" | "crop"
+  kind?: "generate" | "upscale" | "edit" | "remove" | "pixelate" | "posterize" | "crop"
   /** Present on upscaled files: what produced them. */
   upscale?: { model: string; from: string; factor: number; tiled?: boolean }
   /** Present on pixelated files. */
@@ -3000,6 +3037,11 @@ export function resolveReplaySource(sessionDir: string, spec: string): RenderInf
       `${source} is an edit, not a generation. Edit its source again (comfy_edit), or replay_from the source render.`,
     )
   }
+  if (info.kind === "remove") {
+    throw new Error(
+      `${source} is a remove result, not a generation. Start from its source render, or remove again with comfy_remove.`,
+    )
+  }
   if (info.kind === "pixelate") {
     throw new Error(
       `${source} is a pixelated post-process, not a generation. Replay its source render, or run comfy_pixelate again.`,
@@ -3565,6 +3607,7 @@ export async function edit(
   onProgress?: Progress,
 ): Promise<EditResult> {
   const started = Date.now()
+  const mode = input.mode === "remove" ? "remove" : "edit"
   const sourcePath = resolveImageSource(sessionDir, input.from, "edit")
   const size = pngSize(readFileSync(sourcePath))
   if (!size) throw new Error(`Not a PNG: ${sourcePath}`)
@@ -3735,7 +3778,7 @@ export async function edit(
     })
 
     await onProgress?.(
-      `Editing ${size.width}x${size.height} with ${spec.label} at strength ${strength}`,
+      `${mode === "remove" ? "Removing object from" : "Editing"} ${size.width}x${size.height} with ${spec.label} at strength ${strength}`,
     )
     const { promptId, entry } = await submitAndWait(cfg, graph, started, onProgress, input.signal)
 
@@ -3751,12 +3794,22 @@ export async function edit(
         ? sanitizeSlug(recorded.slug)
         : slugFromFilenameStem(sourceStem) ??
           slugifyPrompt(recorded?.prompt ?? basePrompt)
-    const target = input.path
+    const requestedPath = input.path
       ? isAbsolute(input.path)
         ? input.path
         : resolve(sessionDir, input.path)
-      : outputPathFor(undefined, outputConfig.dir, `${baseSlug}-edit`, ext, 0, 1)
-    const finalPath = extname(target) ? target : `${target}${ext}`
+      : undefined
+    const total = Math.max(1, Math.round(Number(input.batchCount) || 1))
+    const index = Math.min(Math.max(0, Math.round(Number(input.batchIndex) || 0)), total - 1)
+    const finalPath = outputPathFor(
+      requestedPath,
+      outputConfig.dir,
+      `${baseSlug}-${mode === "remove" ? "remove" : "edit"}`,
+      ext,
+      index,
+      total,
+      input.batchStamp,
+    )
     await mkdir(join(finalPath, ".."), { recursive: true })
 
     const metadata: RenderMetadata = {
@@ -3786,7 +3839,8 @@ export async function edit(
       shift: input.shift ?? spec.shift,
       promptId,
       durationMs: Date.now() - started,
-      kind: "edit",
+      ...(total > 1 ? { batchIndex: index + 1, batchCount: total } : {}),
+      kind: mode,
       edit: {
         from: sourcePath,
         strength,
@@ -3821,6 +3875,8 @@ export async function edit(
       strength,
       masked: Boolean(maskSpec),
       durationMs: Date.now() - started,
+      kind: mode,
+      ...(total > 1 ? { batchIndex: index + 1, batchCount: total } : {}),
       ...(style ? { style } : {}),
       ...(negativePreset ? { negativePreset } : {}),
       ...(resolvedLoras.length ? { loras: resolvedLoras } : {}),
@@ -3854,6 +3910,89 @@ export async function edit(
       await unlink(upload.inputPath).catch(() => {})
     }
   }
+}
+
+/** Built-in prompt for prompt-free object removal (background continuation). */
+export const REMOVE_DEFAULT_PROMPT =
+  "clean empty background seamlessly continuing the surrounding scene, matching the existing lighting, perspective, texture, color and grain, photorealistic, sharp focus, no objects"
+/** Built-in negatives for prompt-free object removal. */
+export const REMOVE_DEFAULT_NEGATIVE =
+  "objects, subject, person, animal, text, watermark, logo, seam, border, blurry, distorted, duplicate, artifacts"
+
+/**
+ * Remove an object from a source image: mask the object and let sdxl-inpaint
+ * fill the region with matching background. No prompt is required; multiple
+ * candidates (default 3) use consecutive seeds so the caller can choose the
+ * cleanest fill.
+ */
+export async function remove(
+  cfg: ComfyConfig,
+  sessionDir: string,
+  input: RemoveInput,
+  onProgress?: Progress,
+): Promise<EditResult[]> {
+  const count = Math.min(Math.max(Math.round(Number(input.count ?? 3) || 3), 1), 4)
+  const sourcePath = resolveImageSource(sessionDir, input.from, "edit")
+  const recorded = readRenderInfo(sourcePath)
+  const stamp = Date.now()
+  let baseSeed: number
+  if (Number.isFinite(input.seed)) {
+    baseSeed = Math.trunc(input.seed as number)
+  } else if (input.seedFrom) {
+    baseSeed = resolveSeedFrom(sessionDir, input.seedFrom).seed
+  } else if (recorded?.seed !== undefined) {
+    // Avoid candidate 1 reusing the source seed/noise, which can bias toward
+    // recreating an object-shaped remnant; offset deterministic candidates.
+    baseSeed = recorded.seed + 1
+  } else {
+    baseSeed = Math.floor(Math.random() * 2 ** 32)
+  }
+  const prompt = input.prompt?.trim() ? input.prompt.trim() : REMOVE_DEFAULT_PROMPT
+  const negativePrompt = input.negativePrompt ?? REMOVE_DEFAULT_NEGATIVE
+  const results: EditResult[] = []
+  for (let index = 0; index < count; index++) {
+    const result = await edit(
+      cfg,
+      sessionDir,
+      {
+        from: input.from,
+        prompt,
+        negativePrompt,
+        slug: input.slug,
+        model: "sdxl-inpaint",
+        modelFile: input.modelFile,
+        strength: input.strength ?? 0.95,
+        steps: input.steps,
+        mask: input.mask,
+        maskBox: input.maskBox,
+        maskInvert: input.maskInvert,
+        maskGrow: input.maskGrow,
+        maskFeather: input.maskFeather ?? 24,
+        seed: baseSeed + index,
+        path: input.path,
+        autoStart: input.autoStart,
+        signal: input.signal,
+        mode: "remove",
+        batchIndex: index,
+        batchCount: count,
+        batchStamp: stamp,
+        sampler: input.sampler,
+        scheduler: input.scheduler,
+        cfg: input.cfg,
+      },
+      index === 0
+        ? async (status) => {
+            await onProgress?.(count > 1 ? `${status} (candidate 1/${count})` : status)
+          }
+        : onProgress
+          ? async (status) => {
+              await onProgress(status.replace(/^Removing object from/, `Removing candidate ${index + 1}/${count} from`))
+            }
+          : undefined,
+    )
+    results.push(result)
+  }
+  return results
 }
 
 const PIXELATE_SCRIPT = `
