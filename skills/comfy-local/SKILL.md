@@ -378,8 +378,9 @@ checkpoint #1 is now available), a reference-based face/head swap tool
 (`comfy_faceswap`, planned #36, not built yet; face-only default with a
 face+hair option), reference-image-guided masked replacement/insertion
 (planned #38), native SAM3.1 automatic segmentation (`comfy_segment`, planned
-#40 — Option A first, no extra Python libraries; report checkpoint for approval
-before download), and GroundingDINO/Florence-2 + SAM2 fallback (planned #41,
+#40 — Option A first, no extra Python libraries; SAM3.1 checkpoint downloaded
+and verified 2026-12-16, tool not built yet), and GroundingDINO/Florence-2 +
+SAM2 fallback (planned #41,
 only if #40 is insufficient; custom-node venv dependencies). Manual
 `comfy_mask` remains the permanent fallback/refinement path. A separate
 vector/SVG generation
