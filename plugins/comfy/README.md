@@ -1471,6 +1471,8 @@ not necessarily lower value — they are newer asks.
 | 34 | **Posterize post-process** (`comfy_posterize`) | *Done.* Full-resolution levels (2–16) or palette (2–256), optional dither/edge overlay; no downscale. Local PIL, no model/server. Tested: photoreal → print/poster, manga → cleaned plates, watercolor → flat bands. `kind: "posterize"`, `comfy_list` labels `POSTERIZE 4l`, `replay_from` refuses it. | S |
 | 35 | **Text generation + in-image lettering** | *Future investigation.* Decide the best approach before building: deterministic local typesetting (`comfy_text` PIL/SVG with layer/anchor/font/wrap/effects/bubble presets; exact spelling, no model) versus diffusion-rendered integrated text (test current models first; Qwen-Image 2512 only if stylized scene text justifies the 20B cost). Details and features to design below. | M |
 | 36 | **Reference-based face/head swap** (`comfy_faceswap`) | *Planned — not implemented.* Keep a chosen variation as the target and replace its face from a reference image. Uses existing FLUX.2 Klein 4B + approved MIT `bfs_head_v1_flux-klein_4b.safetensors` LoRA and built-in `ReferenceLatent`. Start with a **face-only** default plus an explicit face+hair (head) option; live comparisons decide whether the default should change. Default output `<timestamp>-<slug>-faceswap.png` with `kind: "faceswap"` metadata. | M |
+| 37 | **Prompt-free remove mode** (`comfy_remove` or remove mode on `comfy_edit`) | *Planned — not implemented.* Lightroom-style object removal: mask an object and get a clean background fill without writing a prompt. Use the existing `sdxl-inpaint` path (high strength) with a built-in background-continuation prompt and removal negatives, optional prompt override, and optional multiple seed variations (e.g. 3 candidates to choose from). Record remove/mask metadata; live test on the beachball demo. | S–M |
+| 38 | **Reference-guided masked replacement** | *Planned investigation — not implemented.* Provide a second image as source material for what goes inside a mask on the target (e.g. a pothole, bench, vase or material reference), with the fill matching target perspective and lighting. Current `sdxl-inpaint` only accepts a text prompt; evaluate FLUX2/FLUX3 `ReferenceLatent` + masked edit composition versus a caption/description-assisted inpaint fallback (and later adapters). Record the reference image and mask in metadata. | M–L |
 
 No quick wins remain in the current list.
 
@@ -1552,6 +1554,30 @@ have been made yet.
    FLUX.2 reference/LoRA wiring and missing-LoRA errors, then live face-only vs
    face+hair comparisons on generated variations before choosing the final
    default. The LoRA download is approved; the feature is not built yet.
+
+### Remove mode + reference-guided replacement decisions (recorded 2026-12-16, #37/#38 — planned, not implemented)
+
+1. **Prompt-free remove mode (#37):** add a Lightroom-style workflow for
+   removing an unwanted object from a masked region. The user supplies only the
+   source image and mask (or `mask_box`), no prompt; the tool automatically uses
+   a background-continuation prompt plus removal negatives on the
+   `sdxl-inpaint` path at high strength (near 0.95), with an optional prompt
+   override and optional multiple seed candidates (e.g. 3 variations) so the
+   user can pick the cleanest fill. Reuse the existing beachball demo for live
+   comparison. Record remove/mask metadata (`kind: "remove"` or edit variant;
+   `comfy_list` label; `replay_from` refusal) in the eventual implementation.
+2. **Reference-guided masked replacement (#38):** support an additional
+   reference image indicating what a masked region should become (object,
+   material, texture or scene element). `sdxl-inpaint` currently has no
+   reference-image input and `comfy_reference` is whole-scene FLUX2/FLUX3
+   generation rather than masked replacement, so this is a planned
+   investigation. Evaluate (a) FLUX2/FLUX3 reference-latent conditioning
+   combined with masked img2img/inpaint composition, (b) a lighter fallback
+   where the reference image is described/captioned into the inpaint prompt,
+   and (c) any future SDXL reference adapter. Preserve target framing/lighting,
+   support irregular masks and record the reference path + mask metadata.
+3. **Status:** both are roadmap items only; no implementation is included in
+   this commit.
 
 ### Text generation and in-image lettering (future investigation, #35)
 
