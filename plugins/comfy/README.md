@@ -1594,7 +1594,7 @@ not necessarily lower value — they are newer asks.
 | 37 | **Prompt-free remove mode** (`comfy_remove`) | *Done.* `comfy_remove({ from, mask/mask_box, count? })` removes a masked object without a prompt using `sdxl-inpaint` + `InpaintModelConditioning` at default `strength: 0.95`, built-in background-continuation prompt/removal negatives, `mask_feather` 24, and 3 candidates by default (seeds source seed + 1, +2, …). Optional prompt/negative overrides. Records `kind: "remove"` + mask metadata, `REMOVE` label in `comfy_list`, refused by `replay_from`. Stub tests + live 768² beachball prompt-free run verified (3 clean candidates); note default seed offset avoids source-seed object artifacts. | S–M |
 | 38 | **Reference-guided masked replacement** | *Planned investigation — not implemented.* Provide a second image as source material for what goes inside a mask on the target (e.g. a pothole, bench, vase or material reference), with the fill matching target perspective and lighting. Current `sdxl-inpaint` only accepts a text prompt; evaluate FLUX2/FLUX3 `ReferenceLatent` + masked edit composition versus a caption/description-assisted inpaint fallback (and later adapters). Record the reference image and mask in metadata. | M–L |
 | 39 | **Local mask builder + multi-region masks** | *Done.* New `comfy_mask` local PIL tool draws/combines boxes/rectangles/ellipses/polygons (`op: add/subtract`), starts from a base mask, supports `invert`/`grow`/`feather`, saves `<source>_mask.png` + red overlay preview for auto-detection. `comfy_edit`/`comfy_remove` accept `mask_boxes` arrays (union of up to 20 rectangles) alongside `mask_box`. Validated shape/graph/stub tests and live mask-tool verification; closes the local vision-model mask-creation gap and the thin-artifact cleanup workflow. | S |
-| 40 | **Automatic text-grounded segmentation** (`comfy_segment`) | *Planned — not implemented.* **Option A first:** use ComfyUI 0.46 native SAM3.1 (`SAM3_Detect` + `CheckpointLoaderSimple` + `CLIPTextEncode` + mask export) with `sam3.1_multiplex_fp16.safetensors` in `models/checkpoints/` (1.75 GB; repo `Comfy-Org/sam3.1` from `facebook/sam3.1`; **SAM License**; sha256 `9ba99c92703c2e8b4f47de2d34a539bb8e18923049e238b780d70dbe6368eb03`; report/approve before download). Add `comfy_segment({ from, prompt?, bbox?, points?, threshold?, refine_iterations?, individual_masks? })` returning a mask PNG + red overlay preview for review and feeding `comfy_edit`/`comfy_remove` (optionally `detect` convenience). Supports open-vocabulary text detection, box-prompt refinement and point prompts; **no extra Python libraries or custom nodes** required; manual `comfy_mask` remains available/unchanged. | M |
+| 40 | **Automatic text-grounded segmentation** (`comfy_segment`) | *Planned — not implemented.* **Option A first:** use ComfyUI 0.46 native SAM3.1 (`SAM3_Detect` + `CheckpointLoaderSimple` + `CLIPTextEncode` + mask export) with `sam3.1_multiplex_fp16.safetensors` in `models/checkpoints/` (1.75 GB; repo `Comfy-Org/sam3.1` from `facebook/sam3.1`; **SAM License**; sha256 `9ba99c92703c2e8b4f47de2d34a539bb8e18923049e238b780d70dbe6368eb03`; downloaded and SHA-256 verified 2026-12-16; not built yet). Add `comfy_segment({ from, prompt?, bbox?, points?, threshold?, refine_iterations?, individual_masks? })` returning a mask PNG + red overlay preview for review and feeding `comfy_edit`/`comfy_remove` (optionally `detect` convenience). Supports open-vocabulary text detection, box-prompt refinement and point prompts; **no extra Python libraries or custom nodes** required; manual `comfy_mask` remains available/unchanged. | M |
 | 41 | **Fallback grounding + SAM2 segmentation** | *Planned fallback — not implemented; only if #40 is insufficient.* Evaluate GroundingDINO (or Florence-2) for text→box phrase grounding plus SAM2 for box/point→pixel mask through ComfyUI custom node packs. Requires extra weights and Python dependencies installed into the ComfyUI venv (not globally); check ROCm/Python 3.14 compatibility, VRAM offload options and per-model licences. | M–L |
 
 No quick wins remain in the current list.
@@ -1704,7 +1704,7 @@ have been made yet.
    (reference-guided masked replacement) remains a planned investigation with
    no implementation yet.
 
-### Detection/segmentation decisions (recorded 2026-12-16, #40/#41 — planned, not implemented)
+### Detection/segmentation decisions (recorded 2026-12-16, #40/#41 — checkpoint downloaded, not implemented)
 
 1. **Option A first (#40): native SAM3.1 `comfy_segment`.** ComfyUI 0.46
    already ships `SAM3_Detect` (open-vocabulary detection + mask segmentation
@@ -1715,7 +1715,7 @@ have been made yet.
      bytes) in `models/checkpoints/`; source `Comfy-Org/sam3.1` (base
      `facebook/sam3.1`); **SAM License**; sha256
      `9ba99c92703c2e8b4f47de2d34a539bb8e18923049e238b780d70dbe6368eb03`;
-     report and get approval before downloading;
+     downloaded and SHA-256 verified 2026-12-16 after approval;
    - inputs: source `from`, optional text prompt (e.g. `"beach ball"`), optional
      bbox/point prompts to refine or segment a known area, threshold,
      refine_iterations, individual_masks; outputs mask PNG + red overlay preview
@@ -1738,8 +1738,9 @@ have been made yet.
    Recommended chain: agent/VLM prompt or rough box → `comfy_segment` (or
    `comfy_mask` for manual shapes) → red overlay review → `comfy_edit` /
    `comfy_remove`.
-4. **Status:** #40 and #41 are roadmap items only; no model download,
-   dependency install, code or graph changes are included yet.
+4. **Status:** #40 and #41 remain roadmap items; the SAM3.1 checkpoint is
+   downloaded and verified, but no `comfy_segment` code, dependency install or
+   graph changes are included yet.
 
 ### Text generation and in-image lettering (future investigation, #35)
 
