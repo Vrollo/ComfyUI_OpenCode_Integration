@@ -51,6 +51,7 @@ import {
   injectPngText,
   listRenders,
   mergeReplayInput,
+  normalizeMaskShapes,
   pickUpscaler,
   pngSize,
   readPngText,
@@ -555,6 +556,78 @@ test("clampMaskBox keeps coordinates inside the image", () => {
   })
   assert.throws(() => clampMaskBox({ x: 2000, y: 0, width: 10, height: 10 }, 1024, 512), /outside/)
   assert.throws(() => clampMaskBox({ x: 0, y: 0, width: 0, height: 10 }, 1024, 512), /positive/)
+})
+
+test("normalizeMaskShapes validates boxes, ellipses and polygons", () => {
+  assert.deepEqual(
+    normalizeMaskShapes([
+      { type: "box", x: 10, y: 20, width: 30, height: 40 },
+      { type: "rectangle", op: "subtract", x: 0, y: 0, width: 5, height: 6 },
+      { type: "ellipse", x: 1.5, y: 2.5, width: 10, height: 12 },
+      { type: "polygon", points: [[0, 0], [10, 0], [5, 5]] },
+      { type: "polygon", op: "subtract", points: [{ x: 1, y: 1 }, { x: 3, y: 1 }, { x: 2, y: 3 }] },
+    ]),
+    [
+      { type: "box", op: "add", x: 10, y: 20, width: 30, height: 40 },
+      { type: "box", op: "subtract", x: 0, y: 0, width: 5, height: 6 },
+      { type: "ellipse", op: "add", x: 1.5, y: 2.5, width: 10, height: 12 },
+      { type: "polygon", op: "add", points: [[0, 0], [10, 0], [5, 5]] },
+      { type: "polygon", op: "subtract", points: [[1, 1], [3, 1], [2, 3]] },
+    ],
+  )
+  assert.deepEqual(normalizeMaskShapes(undefined), [])
+  assert.throws(() => normalizeMaskShapes("box"), /must be an array/)
+  assert.throws(() => normalizeMaskShapes([{ type: "star" }]), /box, rectangle, ellipse or polygon/)
+  assert.throws(
+    () => normalizeMaskShapes([{ type: "box", x: 0, y: 0, width: 0, height: 4 }]),
+    /width and height must be positive/,
+  )
+  assert.throws(
+    () => normalizeMaskShapes([{ type: "ellipse", x: 0, y: 0, width: 4, height: 4, op: "xor" }]),
+    /op must be add or subtract/,
+  )
+  assert.throws(
+    () => normalizeMaskShapes([{ type: "polygon", points: [[0, 0], [1, 1]] }]),
+    /at least 3/,
+  )
+  assert.throws(
+    () => normalizeMaskShapes([{ type: "polygon", points: [[0, 0], [1, "x"], [2, 2]] }]),
+    /finite numbers/,
+  )
+})
+
+test("buildEditGraph chains multiple mask boxes as a union", () => {
+  const cfg = { home: "/nonexistent" } as ComfyConfig
+  const graph = buildEditGraph(cfg, "sdxl", {
+    image: "uploaded.png",
+    prompt: "clean sky",
+    negativePrompt: "",
+    width: 1920,
+    height: 384,
+    steps: 20,
+    seed: 1,
+    strength: 0.8,
+    mask: {
+      kind: "boxes",
+      boxes: [
+        { x: 100, y: 20, width: 50, height: 30 },
+        { x: 400, y: 40, width: 80, height: 60 },
+      ],
+      invert: false,
+    },
+  })
+  const nodes = Object.entries(graph)
+  const composites = nodes.filter(([, node]) => node.class_type === "MaskComposite")
+  assert.equal(composites.length, 2)
+  assert.equal(composites[0][1].inputs.x, 100)
+  assert.equal(composites[0][1].inputs.y, 20)
+  assert.equal(composites[1][1].inputs.x, 400)
+  assert.equal(composites[1][1].inputs.y, 40)
+  assert.deepEqual(composites[1][1].inputs.destination, [composites[0][0], 0])
+  const types = nodes.map(([, node]) => node.class_type)
+  assert.equal(types.filter((type) => type === "SolidMask").length, 3)
+  const noiseMask = nodes.find(([, node]) => node.class_type === "SetLatentNoiseMask")!
+  assert.deepEqual(noiseMask[1].inputs.mask, [composites[1][0], 0])
 })
 
 test("buildEditGraph wires img2img and the mask branch", () => {

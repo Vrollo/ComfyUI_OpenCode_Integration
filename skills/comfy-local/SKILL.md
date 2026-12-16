@@ -27,6 +27,7 @@ nothing after setup.
 | `comfy_pixelate` | True pixel art: logical grid + palette + nearest-neighbour; no model load. |
 | `comfy_posterize` | Full-resolution colour bands: levels/palette + optional dither/edges; no model load. |
 | `comfy_crop` | Local crop/scale for poster/flyer framing: box or aspect+anchor, optional output size. |
+| `comfy_mask` | Local PIL mask builder: boxes/rectangles/ellipses/polygons, add/subtract, base, invert/grow/feather, overlay preview; defaults to `<source>_mask.png`. |
 | `comfy_list` | Recent renders with prompt, seed, model and size. |
 | `comfy_metadata` | Read a render's metadata (prompt/seed/model/size/kind/sidecar) from a PNG, `.png.json`, bare filename, or `"last"`. |
 | `comfy_status` | Server state, queue depth, idle timer, models + `modelDiscovery` loader files from `/object_info`, resolved output dir. |
@@ -134,7 +135,7 @@ inpainting checkpoint, `InpaintModelConditioning` with soft mask); it requires a
 or `mask_box` (or a conventional sibling mask), or it errors. It is edit-only,
 not a `comfy_generate` model, and does not accept ControlNet yet.
 
-`comfy_remove({ from, mask?, mask_box?, count?, prompt?, ... })` removes an object
+`comfy_remove({ from, mask?, mask_box?, mask_boxes?, count?, prompt?, ... })` removes an object
 without a prompt: mask the object and `sdxl-inpaint` fills matching background.
 Defaults: `count: 3` candidate fills (seeds offset from source seed), `strength:
 0.95`, `mask_feather: 24`, built-in background-continuation prompt and removal
@@ -169,6 +170,18 @@ local crop/scale helper for posters and flyers: exact `box` or aspect ratio (`4:
 `16:9`, or presets) with `anchor` (center/top/bottom/left/right/combinations),
 then optional output width/height (one side preserves crop ratio; both resize
 exactly). No model/server; `kind: "crop"` is refused by `replay_from`.
+
+`comfy_mask({ from, shapes?, base?, invert?, grow?, feather?, overlay?, path? })`
+builds a white-on-black mask locally in PIL (no model/server). Shapes:
+`{type:"box"|"rectangle"|"ellipse", x, y, width, height}` or
+`{type:"polygon", points:[[x,y],...]}`, with optional `op:"add"|"subtract"`;
+`base` combines an existing mask; `invert`/`grow`/`feather` post-process; default
+saves `<source>_mask.png` next to the source (auto-detected by edit/remove) and a
+red `<mask>-overlay.png` preview. Use it to turn visual regions into
+pixel-accurate masks instead of guessing coordinates or hand-writing PNGs.
+`mask_boxes: [{x,y,width,height}, ...]` is also accepted directly by
+`comfy_edit`/`comfy_remove` as a union of rectangular regions (mutually
+exclusive with `mask`/`mask_box`).
 
 Poster/flyer typography checklist: generate art/background first with copy
 space; add exact headlines/CTAs in a real design tool; if the model renders text
@@ -307,14 +320,22 @@ Wired but not yet enabled: MiniMax H3 (files on disk, no graph).
   `<source>_mask.png` next to the source or in `art/masks/`; they are picked up
   automatically. Use `mask: "none"` to ignore one, `"auto"` to require it.
 - Masks repaint everything inside, including background behind the subject; make
-  them as tight as the edit allows. Base-model masked edits can still leave seams
-  at high strength — use `model: "sdxl-inpaint"` for a dedicated inpainting
-  checkpoint (requires a mask; `InpaintModelConditioning` keeps feathering soft), and feather/grow the
-  mask. On SDXL (`sdxl` only, not `sdxl-inpaint`), `control_image` /
-  `control_strength` / `control_model` add a ControlNet guide (sketch/line/edge,
-  scaled to the source) to lock structure while recolouring or restyling;
-  combine with `mask`/`mask_box` to restrict where it applies. Non-SDXL models
+  them as tight as the edit allows. For non-rectangular regions, build a mask with
+  `comfy_mask` shapes/polygons (or pass `mask_boxes` for multiple rectangles);
+  verify the red overlay before editing. Base-model masked edits can still leave
+  seams at high strength — use `model: "sdxl-inpaint"` for a dedicated inpainting
+  checkpoint (requires a mask; `InpaintModelConditioning` keeps feathering soft),
+  and feather/grow the mask. On SDXL (`sdxl` only, not `sdxl-inpaint`),
+  `control_image` / `control_strength` / `control_model` add a ControlNet guide
+  (sketch/line/edge, scaled to the source) to lock structure while recolouring
+  or restyling; combine with a mask to restrict where it applies. Non-SDXL models
   (and `sdxl-inpaint`) reject `control_image` with a clear error.
+- **Cleaning thin artifacts/lines:** use a tight `comfy_mask` mask around just the
+  artifacts, higher strength (FLUX3 ~0.8–0.9; repeated low-strength full-scene
+  passes at 0.4–0.55 preserve/compound high-contrast lines), and a *positive*
+  replacement prompt describing the clean sky/clouds/surface; put
+  `lines, wires, scratches, text, artifacts` in `negative_prompt`. Broad masks at
+  low strength leave lines. For prompt-free fills use tight-mask `comfy_remove`.
 - For "same image, more pixels" use `comfy_upscale`, not `comfy_edit` at a bigger
   size (the size always follows the source).
 
@@ -367,7 +388,8 @@ first; Qwen-Image only if stylized scene text justifies the cost). No new model
 is needed for exact typography. Implemented:
 project output directories, reference conditioning with multi-view sheets, style
 packs, ControlNet generate/edit, the `sdxl-inpaint` checkpoint, prompt-free
-`comfy_remove`, sampler/CFG overrides, cancellation, prompt enhancement, the FLUX.2 Klein 4B
+`comfy_remove`, local `comfy_mask` + `mask_boxes` masks, sampler/CFG overrides,
+cancellation, prompt enhancement, the FLUX.2 Klein 4B
 fast-draft tier (Apache-2.0, 4 steps, ~3–5 s) with FLUX3 kept for finals.
 
 ## Source

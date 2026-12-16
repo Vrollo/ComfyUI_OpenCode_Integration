@@ -5,6 +5,7 @@
  *   comfy_generate  - text-to-image on the local GPU
  *   comfy_edit      - img2img edits (and SDXL inpaint/ControlNet guides)
  *   comfy_remove    - prompt-free masked object removal with candidate fills
+ *   comfy_mask      - local mask builder (boxes/ellipses/polygons + overlay)
  *   comfy_upscale   - resample an existing render with a local upscale model
  *   comfy_crop      - local crop/scale helper for poster and flyer layouts
  *   comfy_list      - browse recent renders and their settings
@@ -25,6 +26,7 @@ import {
   NEGATIVE_PRESETS,
   STYLES,
   clearModelCatalog,
+  createMask,
   crop,
   describeConfig,
   edit,
@@ -45,7 +47,7 @@ import {
   stopServer,
   upscale,
 } from "./core.ts"
-import type { CropAnchor, LoraSpec } from "./core.ts"
+import type { CropAnchor, CropBox, LoraSpec, MaskShape } from "./core.ts"
 
 /** Image-producing tools return text plus PNG file content for TUI/desktop thumbnails. */
 function imageResult(text: string, paths: string[]) {
@@ -234,6 +236,19 @@ function parseLoras(raw: unknown): LoraSpec[] | undefined {
       name: String(item.name ?? ""),
       strength: typeof item.strength === "number" ? item.strength : undefined,
       strengthClip: typeof item.strength_clip === "number" ? item.strength_clip : undefined,
+    }
+  })
+}
+
+function parseMaskBoxes(raw: unknown): CropBox[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  return raw.map((entry) => {
+    const box = entry as Record<string, unknown>
+    return {
+      x: Number(box.x),
+      y: Number(box.y),
+      width: Number(box.width),
+      height: Number(box.height),
     }
   })
 }
@@ -590,6 +605,119 @@ export default Plugin.define({
       })
 
       editor.add({
+        name: "comfy_mask",
+        description:
+          "Create or update a white-on-black mask PNG locally with PIL (no model or server) from boxes, ellipses and polygons, with optional base mask, subtract shapes, invert, grow and feather. Writes the mask and a red translucent overlay preview; defaults to <source-stem>_mask.png next to the source so comfy_edit/comfy_remove pick it up automatically. Use this instead of hand-writing PNG masks; shape coordinates are in source pixels.",
+        input: {
+          type: "object",
+          properties: {
+            from: {
+              type: "string",
+              description:
+                "Source render the mask applies to; sets mask width/height. PNG path (or .png.json sidecar), relative to session dir or resolved output dir, or \"last\" (an actual render, not a mask).",
+            },
+            base: {
+              type: "string",
+              description:
+                "Optional existing mask PNG (same size as source) to start from; shapes then add/subtract on top.",
+            },
+            shapes: {
+              type: "array",
+              description:
+                "Shapes drawn in order. White areas are replaced by edit/inpaint. Example: [{type:\"ellipse\", x:850, y:45, width:65, height:80}, {type:\"box\", x:1410, y:15, width:180, height:47}].",
+              items: {
+                type: "object",
+                properties: {
+                  type: {
+                    type: "string",
+                    enum: ["box", "rectangle", "ellipse", "polygon"],
+                    description: "box/rectangle = filled rectangle, ellipse = filled ellipse (x,y,width,height bounds), polygon = filled polygon from points.",
+                  },
+                  op: {
+                    type: "string",
+                    enum: ["add", "subtract"],
+                    description: "add (default) paints white; subtract paints black to cut holes/regions out.",
+                  },
+                  x: { type: "number", description: "Left x in source pixels (box/rectangle/ellipse)." },
+                  y: { type: "number", description: "Top y in source pixels (box/rectangle/ellipse)." },
+                  width: { type: "number", description: "Width in pixels (box/rectangle/ellipse)." },
+                  height: { type: "number", description: "Height in pixels (box/rectangle/ellipse)." },
+                  points: {
+                    type: "array",
+                    minItems: 3,
+                    items: {
+                      type: "array",
+                      items: { type: "number" },
+                      minItems: 2,
+                      maxItems: 2,
+                    },
+                    description: "Polygon vertices as [x, y] pairs (at least 3).",
+                  },
+                },
+                required: ["type"],
+                additionalProperties: false,
+              },
+            },
+            invert: {
+              type: "boolean",
+              description: "Invert the final mask (black editable area instead of white). Default false.",
+            },
+            grow: {
+              type: "integer",
+              minimum: 0,
+              maximum: 256,
+              description: "Expand the mask outward by this many pixels (dilation). Default 0.",
+            },
+            feather: {
+              type: "integer",
+              minimum: 0,
+              maximum: 256,
+              description: "Gaussian-blur the mask edge by this many pixels for softer blending. Default 0.",
+            },
+            overlay: {
+              type: "boolean",
+              description: "Also save a red translucent preview <mask>-overlay.png. Default true.",
+            },
+            path: {
+              type: "string",
+              description:
+                "Output mask PNG path, absolute or session-relative. Defaults to <source-dir>/<source-stem>_mask.png (overwrites any existing sibling mask; pass path for alternate masks).",
+            },
+          },
+          required: ["from"],
+          additionalProperties: false,
+        },
+        options: { codemode: true },
+        execute: async (raw, context) => {
+          const input = raw as Record<string, unknown>
+          const result = await createMask(cfg, sessionDir, {
+            from: String(input.from ?? ""),
+            base: input.base ? String(input.base) : undefined,
+            shapes: Array.isArray(input.shapes)
+              ? (input.shapes as MaskShape[])
+              : input.shapes === undefined
+                ? undefined
+                : (input.shapes as MaskShape[]),
+            invert: input.invert === true,
+            grow: typeof input.grow === "number" ? input.grow : undefined,
+            feather: typeof input.feather === "number" ? input.feather : undefined,
+            overlay: input.overlay === false ? false : true,
+            path: input.path ? String(input.path) : undefined,
+          })
+          const seconds = (result.durationMs / 1000).toFixed(2)
+          const lines = [
+            `Created mask ${result.width}x${result.height} at ${result.path} (${result.shapes} shape(s), invert ${result.invert}, grow ${result.grow}, feather ${result.feather}) in ${seconds}s.`,
+          ]
+          if (result.overlay) {
+            lines.push(`Overlay preview: ${result.overlay} (red = masked/replaced area).`)
+          }
+          lines.push(`Source: ${result.from}`)
+          const paths = result.overlay ? [result.overlay, result.path] : [result.path]
+          return imageResult(lines.join("\n"), paths)
+        },
+      })
+
+      editor.add({
         name: "comfy_list",
         description:
           "List recent local renders, newest first, with the prompt, seed, model, size and steps recovered from their metadata. Use it to find an earlier image before reusing its seed with seed_from.",
@@ -763,6 +891,24 @@ export default Plugin.define({
               description:
                 "Rectangular mask in source pixels, e.g. around one object. Mutually exclusive with mask.",
             },
+            mask_boxes: {
+              type: "array",
+              minItems: 1,
+              maxItems: 20,
+              items: {
+                type: "object",
+                properties: {
+                  x: { type: "integer", minimum: 0 },
+                  y: { type: "integer", minimum: 0 },
+                  width: { type: "integer", minimum: 1 },
+                  height: { type: "integer", minimum: 1 },
+                },
+                required: ["x", "y", "width", "height"],
+                additionalProperties: false,
+              },
+              description:
+                "Multiple rectangular mask regions in source pixels (union), e.g. several thin artifacts or objects. Mutually exclusive with mask and mask_box.",
+            },
             mask_invert: {
               type: "boolean",
               description: "Treat black as the editable area instead of white.",
@@ -852,6 +998,7 @@ export default Plugin.define({
         execute: async (raw, context) => {
           const input = raw as Record<string, unknown>
           const box = input.mask_box as Record<string, unknown> | undefined
+          const maskBoxes = parseMaskBoxes(input.mask_boxes)
           const result = await edit(
             cfg,
             sessionDir,
@@ -873,6 +1020,7 @@ export default Plugin.define({
                     height: Number(box.height),
                   }
                 : undefined,
+              maskBoxes,
               maskInvert: input.mask_invert === true,
               maskGrow: typeof input.mask_grow === "number" ? input.mask_grow : undefined,
               maskFeather:
@@ -918,7 +1066,9 @@ export default Plugin.define({
               ? `${result.mask.auto ? "auto " : ""}${result.mask.path}`
               : result.mask?.kind === "box"
                 ? `box ${result.mask.width}x${result.mask.height} at ${result.mask.x},${result.mask.y}`
-                : "none"
+                : result.mask?.kind === "boxes"
+                  ? `boxes ${result.mask.boxes.length} (${result.mask.boxes.map((b) => `${b.width}x${b.height}@${b.x},${b.y}`).join("; ")})`
+                  : "none"
           lines.push(`Mask: ${maskNote} | From: ${result.from}`)
           lines.push(`Saved to: ${result.path}`)
           return imageResult(lines.join("\n"), [result.path])
@@ -954,6 +1104,24 @@ export default Plugin.define({
               additionalProperties: false,
               description:
                 "Rectangular mask in source pixels, e.g. around one object. Mutually exclusive with mask.",
+            },
+            mask_boxes: {
+              type: "array",
+              minItems: 1,
+              maxItems: 20,
+              items: {
+                type: "object",
+                properties: {
+                  x: { type: "integer", minimum: 0 },
+                  y: { type: "integer", minimum: 0 },
+                  width: { type: "integer", minimum: 1 },
+                  height: { type: "integer", minimum: 1 },
+                },
+                required: ["x", "y", "width", "height"],
+                additionalProperties: false,
+              },
+              description:
+                "Multiple rectangular mask regions in source pixels (union), e.g. several thin artifacts or objects. Mutually exclusive with mask and mask_box.",
             },
             mask_invert: {
               type: "boolean",
@@ -1031,6 +1199,7 @@ export default Plugin.define({
         execute: async (raw, context) => {
           const input = raw as Record<string, unknown>
           const box = input.mask_box as Record<string, unknown> | undefined
+          const maskBoxes = parseMaskBoxes(input.mask_boxes)
           const results = await remove(
             cfg,
             sessionDir,
@@ -1045,6 +1214,7 @@ export default Plugin.define({
                     height: Number(box.height),
                   }
                 : undefined,
+              maskBoxes,
               maskInvert: input.mask_invert === true,
               maskGrow: typeof input.mask_grow === "number" ? input.mask_grow : undefined,
               maskFeather:
@@ -1082,7 +1252,9 @@ export default Plugin.define({
               ? `${first.mask.auto ? "auto " : ""}${first.mask.path}`
               : first.mask?.kind === "box"
                 ? `box ${first.mask.width}x${first.mask.height} at ${first.mask.x},${first.mask.y}`
-                : "none"
+                : first.mask?.kind === "boxes"
+                  ? `boxes ${first.mask.boxes.length} (${first.mask.boxes.map((b) => `${b.width}x${b.height}@${b.x},${b.y}`).join("; ")})`
+                  : "none"
           lines.push(`Mask: ${maskNote} | From: ${first.from}`)
           if (results.length === 1) {
             lines.push(`Saved to: ${first.path}`)

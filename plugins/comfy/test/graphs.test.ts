@@ -602,7 +602,10 @@ test("remove generates prompt-free candidates with remove metadata and cleanup",
 
     const results = await remove(stubCfg, sessionDir, {
       from: "source.png",
-      maskBox: { x: 16, y: 24, width: 100, height: 80 },
+      maskBoxes: [
+        { x: 16, y: 24, width: 100, height: 80 },
+        { x: 150, y: 50, width: 40, height: 30 },
+      ],
       slug: "beach-clean",
       count: 2,
       steps: 4,
@@ -625,7 +628,8 @@ test("remove generates prompt-free candidates with remove metadata and cleanup",
     assert.equal(sidecar.negativePrompt, REMOVE_DEFAULT_NEGATIVE)
     assert.equal(sidecar.edit.strength, 0.95)
     assert.equal(sidecar.edit.feather, 24)
-    assert.equal(sidecar.edit.mask.kind, "box")
+    assert.equal(sidecar.edit.mask.kind, "boxes")
+    assert.equal(sidecar.edit.mask.boxes.length, 2)
     assert.equal(sidecar.batchIndex, 1)
     assert.equal(sidecar.batchCount, 2)
     const info = readRenderInfo(results[0].path)
@@ -634,6 +638,10 @@ test("remove generates prompt-free candidates with remove metadata and cleanup",
 
     const graph = stub.graph()
     assert.ok(Object.values(graph).some((node: any) => node.class_type === "InpaintModelConditioning"))
+    assert.equal(
+      Object.values(graph).filter((node: any) => node.class_type === "MaskComposite").length,
+      2,
+    )
     const encode = Object.values(graph).find((node: any) => node.class_type === "CLIPTextEncode") as any
     assert.equal(encode.inputs.text, REMOVE_DEFAULT_PROMPT)
     assert.equal(existsSync(join(home, "input", "uploaded-1.png")), false)

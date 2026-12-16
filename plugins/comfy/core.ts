@@ -272,6 +272,58 @@ export interface CropResult {
   durationMs: number
 }
 
+export interface MaskShape {
+  /** box and rectangle are aliases; polygon uses points. */
+  type: "box" | "rectangle" | "ellipse" | "polygon"
+  /** add paints white (default); subtract paints black. */
+  op?: "add" | "subtract"
+  x?: number
+  y?: number
+  width?: number
+  height?: number
+  /** Polygon vertices as [x, y] pairs or {x, y} objects (at least 3). */
+  points?: Array<[number, number] | { x: number; y: number }> | number[][]
+}
+
+export interface NormalizedMaskShape {
+  type: "box" | "ellipse" | "polygon"
+  op: "add" | "subtract"
+  x?: number
+  y?: number
+  width?: number
+  height?: number
+  points?: Array<[number, number]>
+}
+
+export interface MaskInput {
+  /** Source render the mask will apply to; defines mask width/height. */
+  from: string
+  /** Optional existing mask PNG to start from (same size as source). */
+  base?: string
+  /** Shapes drawn in order; default empty allowed when `base` is given. */
+  shapes?: MaskShape[]
+  invert?: boolean
+  grow?: number
+  feather?: number
+  /** Save a red translucent preview `<mask>-overlay.png`. Default true. */
+  overlay?: boolean
+  /** Output mask path; defaults to `<source-dir>/<source-stem>_mask.png`. */
+  path?: string
+}
+
+export interface MaskResult {
+  path: string
+  from: string
+  overlay?: string
+  width: number
+  height: number
+  shapes: number
+  invert: boolean
+  grow: number
+  feather: number
+  durationMs: number
+}
+
 export interface EditInput {
   /** Source render: PNG path (or its .png.json), relative to `sessionDir`, or "last". */
   from: string
@@ -289,6 +341,8 @@ export interface EditInput {
   mask?: string
   /** Rectangular mask in source pixels, as an alternative to a mask PNG. */
   maskBox?: { x: number; y: number; width: number; height: number }
+  /** Multiple rectangular mask regions (union), alternative to mask/mask_box. */
+  maskBoxes?: CropBox[]
   maskInvert?: boolean
   maskGrow?: number
   maskFeather?: number
@@ -327,6 +381,7 @@ export interface RemoveInput {
   slug?: string
   mask?: string
   maskBox?: { x: number; y: number; width: number; height: number }
+  maskBoxes?: CropBox[]
   maskInvert?: boolean
   maskGrow?: number
   maskFeather?: number
@@ -370,6 +425,7 @@ export interface EditResult {
   /** Which mask was used, if any. `auto` means found by filename convention. */
   mask?:
     | { kind: "box"; x: number; y: number; width: number; height: number }
+    | { kind: "boxes"; boxes: CropBox[] }
     | { kind: "file"; path: string; auto: boolean }
 }
 
@@ -439,7 +495,10 @@ export interface RenderMetadata {
   edit?: {
     from: string
     strength: number
-    mask?: { kind: "box"; x: number; y: number; width: number; height: number } | { kind: "file"; path: string; auto?: boolean }
+    mask?:
+      | { kind: "box"; x: number; y: number; width: number; height: number }
+      | { kind: "boxes"; boxes: CropBox[] }
+      | { kind: "file"; path: string; auto?: boolean }
     invert?: boolean
     grow?: number
     feather?: number
@@ -3429,6 +3488,7 @@ interface EditGraphOptions {
   mask?:
     | { kind: "file"; name: string; invert: boolean }
     | { kind: "box"; x: number; y: number; width: number; height: number; invert: boolean }
+    | { kind: "boxes"; boxes: CropBox[]; invert: boolean }
   prompt: string
   negativePrompt: string
   width: number
@@ -3578,19 +3638,23 @@ export function buildEditGraph(cfg: ComfyConfig, model: string, opts: EditGraphO
     if (mask.kind === "file") {
       maskId = add("LoadImageMask", { image: mask.name, channel: "red" })
     } else {
-      const destination = add("SolidMask", { value: 0, width: opts.width, height: opts.height })
-      const source = add("SolidMask", {
-        value: 1,
-        width: mask.width,
-        height: mask.height,
-      })
-      maskId = add("MaskComposite", {
-        destination: [destination, 0],
-        source: [source, 0],
-        x: mask.x,
-        y: mask.y,
-        operation: "add",
-      })
+      const boxes = mask.kind === "boxes" ? mask.boxes : [mask]
+      let destination = add("SolidMask", { value: 0, width: opts.width, height: opts.height })
+      for (const box of boxes) {
+        const source = add("SolidMask", {
+          value: 1,
+          width: box.width,
+          height: box.height,
+        })
+        destination = add("MaskComposite", {
+          destination: [destination, 0],
+          source: [source, 0],
+          x: box.x,
+          y: box.y,
+          operation: "add",
+        })
+      }
+      maskId = destination
     }
     if (mask.invert) maskId = add("InvertMask", { mask: [maskId, 0] })
     if ((opts.grow ?? 0) > 0) {
@@ -3703,7 +3767,12 @@ export async function edit(
   if (!size) throw new Error(`Not a PNG: ${sourcePath}`)
   const recorded = readRenderInfo(sourcePath)
 
+  if (input.maskBoxes !== undefined && input.maskBoxes.length === 0) {
+    throw new Error("mask_boxes needs at least one box.")
+  }
   if (input.mask && input.maskBox) throw new Error("Pass either mask or mask_box, not both.")
+  if (input.mask && input.maskBoxes?.length) throw new Error("Pass either mask or mask_boxes, not both.")
+  if (input.maskBox && input.maskBoxes?.length) throw new Error("Pass either mask_box or mask_boxes, not both.")
 
   const model =
     input.model && MODELS[input.model]
@@ -3795,12 +3864,20 @@ export async function edit(
       )
     }
     maskSpec = { kind: "file", name: "", invert: input.maskInvert === true }
-  } else if (input.maskBox) {
-    const box = clampMaskBox(input.maskBox, size.width, size.height)
-    maskSpec = { kind: "box", ...box, invert: input.maskInvert === true }
+  } else if (input.maskBox || input.maskBoxes?.length) {
+    const boxes = (input.maskBox ? [input.maskBox] : input.maskBoxes!).map((box) =>
+      clampMaskBox(box, size.width, size.height),
+    )
+    maskSpec =
+      boxes.length === 1
+        ? { kind: "box", ...boxes[0], invert: input.maskInvert === true }
+        : { kind: "boxes", boxes, invert: input.maskInvert === true }
   }
   const grow = Math.max(0, Math.round(input.maskGrow ?? 0))
-  const feather = Math.max(0, Math.round(input.maskFeather ?? (input.maskBox ? 12 : 0)))
+  const feather = Math.max(
+    0,
+    Math.round(input.maskFeather ?? (input.maskBox || input.maskBoxes?.length ? 12 : 0)),
+  )
 
   if (spec.inpaint && !maskSpec) {
     throw new Error(
@@ -3944,7 +4021,9 @@ export async function edit(
             }
           : maskSpec?.kind === "box"
             ? { mask: { kind: "box" as const, x: maskSpec.x, y: maskSpec.y, width: maskSpec.width, height: maskSpec.height } }
-            : {}),
+            : maskSpec?.kind === "boxes"
+              ? { mask: { kind: "boxes" as const, boxes: maskSpec.boxes } }
+              : {}),
         ...(input.maskInvert ? { invert: true } : {}),
         ...(grow ? { grow } : {}),
         ...(feather ? { feather } : {}),
@@ -3992,7 +4071,9 @@ export async function edit(
                 height: maskSpec.height,
               },
             }
-          : {}),
+          : maskSpec?.kind === "boxes"
+            ? { mask: { kind: "boxes" as const, boxes: maskSpec.boxes } }
+            : {}),
     }
   } finally {
     stopWatching()
@@ -4055,6 +4136,7 @@ export async function remove(
         steps: input.steps,
         mask: input.mask,
         maskBox: input.maskBox,
+        maskBoxes: input.maskBoxes,
         maskInvert: input.maskInvert,
         maskGrow: input.maskGrow,
         maskFeather: input.maskFeather ?? 24,
@@ -4083,6 +4165,186 @@ export async function remove(
     results.push(result)
   }
   return results
+}
+
+export function normalizeMaskShapes(raw: unknown): NormalizedMaskShape[] {
+  if (raw === undefined) return []
+  if (!Array.isArray(raw)) throw new Error("shapes must be an array of shape objects.")
+  return raw.map((entry, index) => {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+      throw new Error(`shapes[${index}] must be an object.`)
+    }
+    const shape = entry as Record<string, unknown>
+    const rawType = String(shape.type ?? "").toLowerCase()
+    const type =
+      rawType === "rectangle" ? "box" : rawType === "box" || rawType === "ellipse" || rawType === "polygon" ? rawType : undefined
+    if (!type) {
+      throw new Error(`shapes[${index}].type must be box, rectangle, ellipse or polygon.`)
+    }
+    const opRaw = shape.op === undefined ? "add" : String(shape.op).toLowerCase()
+    if (opRaw !== "add" && opRaw !== "subtract") {
+      throw new Error(`shapes[${index}].op must be add or subtract.`)
+    }
+    const op = opRaw as "add" | "subtract"
+    if (type === "polygon") {
+      if (!Array.isArray(shape.points) || shape.points.length < 3) {
+        throw new Error(`shapes[${index}].points must contain at least 3 [x, y] points.`)
+      }
+      const points: Array<[number, number]> = shape.points.map((point, pointIndex) => {
+        let x: number
+        let y: number
+        if (Array.isArray(point) && point.length >= 2) {
+          x = Number(point[0])
+          y = Number(point[1])
+        } else if (point && typeof point === "object") {
+          const p = point as Record<string, unknown>
+          x = Number(p.x)
+          y = Number(p.y)
+        } else {
+          throw new Error(`shapes[${index}].points[${pointIndex}] must be [x, y] or {x, y}.`)
+        }
+        if (!Number.isFinite(x) || !Number.isFinite(y)) {
+          throw new Error(`shapes[${index}].points[${pointIndex}] must contain finite numbers.`)
+        }
+        return [x, y]
+      })
+      return { type, op, points }
+    }
+    const x = Number(shape.x)
+    const y = Number(shape.y)
+    const width = Number(shape.width)
+    const height = Number(shape.height)
+    if (![x, y, width, height].every((value) => Number.isFinite(value))) {
+      throw new Error(`shapes[${index}] (${type}) needs numeric x, y, width and height.`)
+    }
+    if (width <= 0 || height <= 0) {
+      throw new Error(`shapes[${index}] (${type}) width and height must be positive.`)
+    }
+    return { type, op, x, y, width, height }
+  })
+}
+
+const MASK_CREATE_SCRIPT = `
+import sys, json
+from PIL import Image, ImageDraw, ImageFilter
+src_path, base_path, dst_path, overlay_path, shapes_json, invert, grow, feather = sys.argv[1:]
+invert = invert == "1"
+grow, feather = int(grow), int(feather)
+shapes = json.loads(shapes_json)
+src = Image.open(src_path).convert("RGB")
+W, H = src.size
+if base_path:
+    mask = Image.open(base_path).convert("L")
+    if mask.size != (W, H):
+        raise SystemExit(f"base mask size {mask.size} does not match source {(W, H)}")
+else:
+    mask = Image.new("L", (W, H), 0)
+draw = ImageDraw.Draw(mask)
+for shape in shapes:
+    fill = 0 if shape.get("op") == "subtract" else 255
+    t = shape["type"]
+    if t in ("box", "ellipse"):
+        x, y, w, h = (int(round(float(shape[k]))) for k in ("x", "y", "width", "height"))
+        box = [x, y, x + w - 1, y + h - 1]
+        if t == "box":
+            draw.rectangle(box, fill=fill)
+        else:
+            draw.ellipse(box, fill=fill)
+    elif t == "polygon":
+        pts = [(int(round(float(p[0]))), int(round(float(p[1])))) for p in shape["points"]]
+        draw.polygon(pts, fill=fill)
+if invert:
+    mask = Image.eval(mask, lambda p: 255 - p)
+if grow > 0:
+    for _ in range(grow):
+        mask = mask.filter(ImageFilter.MaxFilter(3))
+if feather > 0:
+    mask = mask.filter(ImageFilter.GaussianBlur(float(feather)))
+mask.save(dst_path)
+if overlay_path:
+    alpha = mask.point(lambda p: int(p * 0.45))
+    red = Image.new("RGBA", (W, H), (255, 0, 0, 255))
+    red.putalpha(alpha)
+    Image.alpha_composite(src.convert("RGBA"), red).convert("RGB").save(overlay_path)
+print(json.dumps({"width": W, "height": H}))
+`
+
+/**
+ * Create/update a white-on-black mask PNG locally in PIL from boxes, ellipses
+ * and polygons, with optional base mask, subtract shapes, invert, grow and
+ * feather. No model/server; also writes a translucent red overlay preview.
+ */
+export async function createMask(
+  cfg: ComfyConfig,
+  sessionDir: string,
+  input: MaskInput,
+): Promise<MaskResult> {
+  const started = Date.now()
+  const sourcePath = resolveImageSource(sessionDir, input.from, "source")
+  const sourceSize = pngSize(readFileSync(sourcePath))
+  if (!sourceSize) throw new Error(`Not a PNG: ${sourcePath}`)
+  const basePath = input.base ? resolveImageSource(sessionDir, input.base, "mask") : undefined
+  if (basePath) {
+    const baseSize = pngSize(readFileSync(basePath))
+    if (baseSize?.width !== sourceSize.width || baseSize?.height !== sourceSize.height) {
+      throw new Error(
+        `Base mask is ${baseSize?.width ?? "?"}x${baseSize?.height ?? "?"} but the source is ${sourceSize.width}x${sourceSize.height}.`,
+      )
+    }
+  }
+  const shapes = normalizeMaskShapes(input.shapes)
+  if (!basePath && shapes.length === 0) {
+    throw new Error("Provide at least one shape (or a base mask) to create a mask.")
+  }
+  const invert = input.invert === true
+  const grow = Math.min(256, Math.max(0, Math.round(Number(input.grow ?? 0))))
+  const feather = Math.min(256, Math.max(0, Math.round(Number(input.feather ?? 0))))
+  const stem = basename(sourcePath).replace(/\.png$/i, "")
+  const target = input.path
+    ? isAbsolute(input.path)
+      ? input.path
+      : resolve(sessionDir, input.path)
+    : join(dirname(sourcePath), `${stem}_mask.png`)
+  const finalPath = extname(target) ? target : `${target}.png`
+  if (resolve(finalPath) === resolve(sourcePath)) {
+    throw new Error("Mask output would overwrite the source; pass a different path.")
+  }
+  const writeOverlay = input.overlay !== false
+  const overlayPath = writeOverlay ? finalPath.replace(/\.png$/i, "-overlay.png") : ""
+  await mkdir(dirname(finalPath), { recursive: true })
+  try {
+    execFileSync(
+      cfg.python,
+      [
+        "-c",
+        MASK_CREATE_SCRIPT,
+        sourcePath,
+        basePath ?? "",
+        finalPath,
+        overlayPath,
+        JSON.stringify(shapes),
+        invert ? "1" : "0",
+        String(grow),
+        String(feather),
+      ],
+      { encoding: "utf8", timeout: 120_000 },
+    )
+  } catch (error) {
+    throw new Error(`Mask creation failed (${cfg.python} + PIL): ${(error as Error).message}`)
+  }
+  const outSize = pngSize(readFileSync(finalPath)) ?? sourceSize
+  return {
+    path: finalPath,
+    from: sourcePath,
+    ...(writeOverlay ? { overlay: overlayPath } : {}),
+    width: outSize.width,
+    height: outSize.height,
+    shapes: shapes.length,
+    invert,
+    grow,
+    feather,
+    durationMs: Date.now() - started,
+  }
 }
 
 const PIXELATE_SCRIPT = `

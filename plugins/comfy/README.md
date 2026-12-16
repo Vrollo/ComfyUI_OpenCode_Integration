@@ -26,6 +26,7 @@ opencode service restart
 | `comfy_pixelate` | Turn a render into true pixel art: logical grid + palette + nearest-neighbour. |
 | `comfy_posterize` | Full-resolution colour quantization: levels or palette, dither/edges; poster and print looks. |
 | `comfy_crop` | Local crop/scale helper: exact box or aspect/anchor crop, optional output width/height; poster and flyer framing. |
+| `comfy_mask` | Local mask builder (PIL): boxes/rectangles/ellipses/polygons, add/subtract, base mask, invert/grow/feather, overlay preview; defaults to `<source>_mask.png`. |
 | `comfy_list` | Recent renders, newest first, with prompt/seed/model/size. |
 | `comfy_metadata` | Read a render's metadata (prompt, seed, model, size, kind, sidecar) from a PNG or `.png.json`; bare filenames resolve in output dir/`art/comfy`, or `"last"`. |
 | `comfy_status` | Server state, live queue depth, idle-shutdown timer, installed models and upscalers, config, output directory. |
@@ -242,6 +243,17 @@ await tools.comfy_reference({
   aspect: "square",
 })
 
+// Build a precise mask from shapes; preview overlay; saves next to the source
+await tools.comfy_mask({
+  from: "art/comfy/local_ai_test/morinoyama-artifact-cleanup-edit.png",
+  shapes: [
+    { type: "ellipse", x: 850, y: 45, width: 65, height: 80 },
+    { type: "box", x: 1410, y: 15, width: 180, height: 47 },
+  ],
+  grow: 4,
+  feather: 6,
+})
+
 // True pixel art: 128x128 logical grid, 64 colours, 8x nearest-neighbour
 await tools.comfy_pixelate({
   from: "art/comfy/lora-test/pixel-lora.png",
@@ -359,6 +371,22 @@ RealESRGAN_x4plus) in **51.0 s**, 25 MB PNG. Result/metadata carry
 Local PIL only, no model/server. `kind: "crop"`; `comfy_list` labels it `CROP`,
 and `replay_from` refuses cropped files.
 
+`comfy_mask` options:
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `from` | required | Source render (defines width/height); PNG/sidecar or `"last"`. |
+| `shapes` | `[]` | Array drawn in order: `{type: "box"|"rectangle"|"ellipse", x, y, width, height}` or `{type: "polygon", points: [[x,y], ...]}`, optional `op: "add"|"subtract"`. |
+| `base` | — | Existing mask PNG (same size) to start from; shapes add/subtract on top. |
+| `invert` | `false` | Invert the final mask. |
+| `grow` | 0 | Dilate mask outward by N px. |
+| `feather` | 0 | Gaussian-blur mask edge by N px. |
+| `overlay` | `true` | Also write a red translucent preview `<mask>-overlay.png`. |
+| `path` | `<source-dir>/<source-stem>_mask.png` | Output mask PNG. Default is the sibling mask `comfy_edit`/`comfy_remove` auto-detect (overwrites existing default mask; pass `path` for alternates). |
+
+Local PIL only, no model/server. Returns the mask and overlay paths plus PNG
+content. Shape coordinates are source pixels; boxes/ellipses are filled shapes.
+
 `comfy_edit` options:
 
 | Option | Default | Meaning |
@@ -372,7 +400,8 @@ and `replay_from` refuses cropped files.
 | `strength` | 0.35 | 0.05–0.95 denoise: polish ↔ redraw. |
 | `steps` | model default | 1–60. |
 | `mask` | auto | White-on-black PNG, same size as the source. A `<source-stem>_mask.png` next to the source or in `art/masks/` is picked up automatically; `"none"` ignores it, `"auto"` requires it. |
-| `mask_box` | — | `{x, y, width, height}` in source pixels. Mutually exclusive with `mask`. |
+| `mask_box` | — | `{x, y, width, height}` in source pixels. Mutually exclusive with `mask`/`mask_boxes`. |
+| `mask_boxes` | — | Array of `{x, y, width, height}` regions combined as a union (1–20); useful for several thin artifacts/objects. Mutually exclusive with `mask`/`mask_box`. |
 | `mask_invert` | `false` | Edit black instead of white. |
 | `mask_grow` | 0 | Expand the mask (px) to cover fringes. |
 | `mask_feather` | 12 (box), 0 (PNG) | Soften the mask edge (px) to hide the seam. |
@@ -393,7 +422,8 @@ and `replay_from` refuses cropped files.
 | --- | --- | --- |
 | `from` | required | Source PNG path (or `.png.json`), relative to the session dir, or `"last"`. |
 | `mask` | auto | White-on-black PNG mask, same size as the source. A `<source-stem>_mask.png` next to the source or in `art/masks/` is auto-detected; `"auto"` requires one. Removal needs a mask (or `mask_box`). |
-| `mask_box` | — | `{x, y, width, height}` in source pixels. Mutually exclusive with `mask`. |
+| `mask_box` | — | `{x, y, width, height}` in source pixels. Mutually exclusive with `mask`/`mask_boxes`. |
+| `mask_boxes` | — | Array of rectangular regions combined as a union (1–20); mutually exclusive with `mask`/`mask_box`. |
 | `mask_invert` | `false` | Remove black instead of white. |
 | `mask_grow` | 0 | Expand the mask (px) to cover shadows/fringes. |
 | `mask_feather` | 24 | Soften the mask edge (px) to hide the seam. |
@@ -483,9 +513,17 @@ conditioned on the image, not a pixel edit.
   `art/masks/`; `comfy_edit` uses it automatically when no `mask` is passed.
   `mask: "none"` ignores an existing conventional mask, `mask: "auto"` fails if
   there is none. An explicit `mask` path always wins.
-- `mask_box: {x, y, width, height}` is the quick alternative for "this object".
-  It is clamped to the image; `mask_feather` defaults to 12 px for boxes so the
-  edge blends.
+- `mask_box: {x, y, width, height}` is the quick alternative for "this object";
+  `mask_boxes: [{x,y,width,height}, ...]` unions several rectangles (clamped to
+  the image). `mask_feather` defaults to 12 px for boxes so the edge blends.
+- **Create precise masks with `comfy_mask`** rather than hand-writing PNGs:
+  draw boxes/rectangles/ellipses/polygons with `op: "add"|"subtract"`, start
+  from a `base` mask, `invert`/`grow`/`feather`, and get a red `overlay` preview.
+  It saves `<source-stem>_mask.png` next to the source by default, so
+  `comfy_edit`/`comfy_remove` pick it up automatically. This is the right tool
+  for a local vision model to turn visual regions into pixel-accurate masks
+  (e.g. several thin artifacts around a volcano) without relying on vision for
+  exact pixel coordinates.
 - `mask_grow` expands the region to cover fringes (hair, glow, motion blur);
   `mask_invert` flips white/black.
 - Measured on the motorcycle at `strength: 0.75` with a 460×350 box: inside the
@@ -496,6 +534,14 @@ conditioned on the image, not a pixel edit.
 - Conventional sibling masks (`base-b_mask.png` next to `base-b.png`) are fine:
   `comfy_list` ignores unseeded PNGs and `"last"` skips them. `art/masks/` is
   tidier when several sources share a directory.
+- Cleaning thin artifact lines: use a **tight mask** around just the artifacts
+  (e.g. `comfy_mask` shapes or `mask_boxes`), a higher edit strength (FLUX3
+  ~0.8–0.9; avoid repeated low-strength full-sky passes), and a **positive**
+  replacement prompt describing the clean sky/clouds; put `lines, wires,
+  scratches, text, artifacts` in `negative_prompt`. A broad sky mask at low
+  strength preserves high-contrast lines and can compound artifacts across
+  iterations. For prompt-free cleanup, `comfy_remove` also works on the tight
+  artifact mask.
 
 A masked edit with the base model is capable but not a dedicated inpainting
 pipeline: at high strength a seam or invented detail can appear at the mask
@@ -1547,6 +1593,7 @@ not necessarily lower value — they are newer asks.
 | 36 | **Reference-based face/head swap** (`comfy_faceswap`) | *Planned — not implemented.* Keep a chosen variation as the target and replace its face from a reference image. Uses existing FLUX.2 Klein 4B + approved MIT `bfs_head_v1_flux-klein_4b.safetensors` LoRA and built-in `ReferenceLatent`. Start with a **face-only** default plus an explicit face+hair (head) option; live comparisons decide whether the default should change. Default output `<timestamp>-<slug>-faceswap.png` with `kind: "faceswap"` metadata. | M |
 | 37 | **Prompt-free remove mode** (`comfy_remove`) | *Done.* `comfy_remove({ from, mask/mask_box, count? })` removes a masked object without a prompt using `sdxl-inpaint` + `InpaintModelConditioning` at default `strength: 0.95`, built-in background-continuation prompt/removal negatives, `mask_feather` 24, and 3 candidates by default (seeds source seed + 1, +2, …). Optional prompt/negative overrides. Records `kind: "remove"` + mask metadata, `REMOVE` label in `comfy_list`, refused by `replay_from`. Stub tests + live 768² beachball prompt-free run verified (3 clean candidates); note default seed offset avoids source-seed object artifacts. | S–M |
 | 38 | **Reference-guided masked replacement** | *Planned investigation — not implemented.* Provide a second image as source material for what goes inside a mask on the target (e.g. a pothole, bench, vase or material reference), with the fill matching target perspective and lighting. Current `sdxl-inpaint` only accepts a text prompt; evaluate FLUX2/FLUX3 `ReferenceLatent` + masked edit composition versus a caption/description-assisted inpaint fallback (and later adapters). Record the reference image and mask in metadata. | M–L |
+| 39 | **Local mask builder + multi-region masks** | *Done.* New `comfy_mask` local PIL tool draws/combines boxes/rectangles/ellipses/polygons (`op: add/subtract`), starts from a base mask, supports `invert`/`grow`/`feather`, saves `<source>_mask.png` + red overlay preview for auto-detection. `comfy_edit`/`comfy_remove` accept `mask_boxes` arrays (union of up to 20 rectangles) alongside `mask_box`. Validated shape/graph/stub tests and live mask-tool verification; closes the local vision-model mask-creation gap and the thin-artifact cleanup workflow. | S |
 
 No quick wins remain in the current list.
 
