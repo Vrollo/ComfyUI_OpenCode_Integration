@@ -139,8 +139,10 @@ not a `comfy_generate` model, and does not accept ControlNet yet.
 `comfy_remove({ from, mask?, mask_box?, mask_boxes?, count?, prompt?, ... })` removes an object
 without a prompt: mask the object and `sdxl-inpaint` fills matching background.
 Defaults: `count: 3` candidate fills (seeds offset from source seed), `strength:
-0.95`, `mask_feather: 24`, built-in background-continuation prompt and removal
-negatives. Optional `prompt`/`negative_prompt` override for difficult scenes.
+0.95`, `mask_grow: 12`, `mask_feather: 4`, built-in background-continuation
+prompt and removal negatives. The grow/feather defaults keep the soft blend on
+surrounding background for tight object/SAM3 masks (pass explicit values to
+override; avoid high feather on exact outlines — it can leave ghost edges). Optional `prompt`/`negative_prompt` override for difficult scenes.
 Outputs are `<timestamp>-<slug>-remove-01.png` etc., metadata `kind: "remove"`,
 `comfy_list` label `REMOVE`, refused by `replay_from`.
 

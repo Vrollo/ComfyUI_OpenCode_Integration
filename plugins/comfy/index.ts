@@ -1265,7 +1265,7 @@ export default Plugin.define({
       editor.add({
         name: "comfy_remove",
         description:
-          "Remove an object from an existing image without writing a prompt: mask the object (PNG or mask_box) and the local SDXL inpainting model fills the region with matching background. Generates 3 candidate variations by default so you can pick the cleanest fill. Optional prompt override for unusual cases. Uses sdxl-inpaint and requires a mask; outputs are labelled REMOVE.",
+          "Remove an object from an existing image without writing a prompt: mask the object (PNG or mask_box) and the local SDXL inpainting model fills the region with matching background. Generates 3 candidate variations by default so you can pick the cleanest fill; defaults grow tight masks by 12 px and feather by 4 px so object-shaped/SAM3 masks do not leave ghost fringes. Optional prompt override for unusual cases. Uses sdxl-inpaint and requires a mask; outputs are labelled REMOVE.",
         input: {
           type: "object",
           properties: {
@@ -1318,14 +1318,14 @@ export default Plugin.define({
               type: "integer",
               minimum: 0,
               maximum: 256,
-              description: "Expand the mask by this many pixels (useful to cover fringes or shadows). Default 0.",
+              description: "Expand the mask outward by this many pixels before feathering. Default 12 for removal (keeps feathering outside tight object/SAM3 masks, avoiding ghost fringes; pass 0 to disable).",
             },
             mask_feather: {
               type: "integer",
               minimum: 0,
               maximum: 256,
               description:
-                "Soften the mask edge by this many pixels to hide the seam. Default 24 for removal.",
+                "Soften the mask edge by this many pixels to hide the seam. Default 4 for removal (use larger values only for generous masks; tight masks + high feather can leave ghost edges).",
             },
             count: {
               type: "integer",

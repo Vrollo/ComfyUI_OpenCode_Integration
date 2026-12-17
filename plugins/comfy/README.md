@@ -464,8 +464,8 @@ positive-point-only 22,357 px (0.8 s warm).
 | `mask_box` | — | `{x, y, width, height}` in source pixels. Mutually exclusive with `mask`/`mask_boxes`. |
 | `mask_boxes` | — | Array of rectangular regions combined as a union (1–20); mutually exclusive with `mask`/`mask_box`. |
 | `mask_invert` | `false` | Remove black instead of white. |
-| `mask_grow` | 0 | Expand the mask (px) to cover shadows/fringes. |
-| `mask_feather` | 24 | Soften the mask edge (px) to hide the seam. |
+| `mask_grow` | 12 | Expand the mask outward (px) before feathering; keeps the feather band outside tight object/SAM3 masks and avoids ghost fringes. Pass 0 to disable. |
+| `mask_feather` | 4 | Soften the mask edge (px). Use larger values only for generous masks; tight masks + high feather can leave ghost edges. |
 | `count` | 3 | Candidate fills to generate (1–4) with consecutive seeds; default 3 lets you pick the cleanest. |
 | `prompt` | built-in fill prompt | Optional override; usually omit for prompt-free removal. |
 | `negative_prompt` | built-in removal negatives | Optional override. |
@@ -660,11 +660,15 @@ await tools.comfy_remove({
 ```
 
 - Uses the `sdxl-inpaint` checkpoint with `InpaintModelConditioning` (soft mask)
-  at default `strength: 0.95`, `mask_feather: 24`, and the built-in
-  background-continuation prompt (`clean empty background seamlessly continuing
-  the surrounding scene, matching the existing lighting, perspective, texture,
-  color and grain, photorealistic, sharp focus, no objects`) plus removal
-  negatives.
+  at default `strength: 0.95`, `mask_grow: 12`, `mask_feather: 4`, and the
+  built-in background-continuation prompt (`clean empty background seamlessly
+  continuing the surrounding scene, matching the existing lighting, perspective,
+  texture, color and grain, photorealistic, sharp focus, no objects`) plus
+  removal negatives. The grow/feather defaults are tuned for tight
+  object/SAM3 masks: a 24 px feather on an exact ball outline previously left a
+  translucent ghost sphere because the feather band cut into the object; growing
+  12 px outward and feathering 4 px places the soft blend on surrounding
+  background instead. Pass `mask_grow`/`mask_feather` explicitly to override.
 - Generates **3 candidate fills by default** (consecutive seeds) so you can pick
   the cleanest result; pass `count: 1–4`. The first candidate seed is the
   source's recorded seed + 1 (or random) to avoid repeating the source noise,
@@ -1639,7 +1643,7 @@ not necessarily lower value — they are newer asks.
 | 34 | **Posterize post-process** (`comfy_posterize`) | *Done.* Full-resolution levels (2–16) or palette (2–256), optional dither/edge overlay; no downscale. Local PIL, no model/server. Tested: photoreal → print/poster, manga → cleaned plates, watercolor → flat bands. `kind: "posterize"`, `comfy_list` labels `POSTERIZE 4l`, `replay_from` refuses it. | S |
 | 35 | **Text generation + in-image lettering** | *Future investigation.* Decide the best approach before building: deterministic local typesetting (`comfy_text` PIL/SVG with layer/anchor/font/wrap/effects/bubble presets; exact spelling, no model) versus diffusion-rendered integrated text (test current models first; Qwen-Image 2512 only if stylized scene text justifies the 20B cost). Details and features to design below. | M |
 | 36 | **Reference-based face/head swap** (`comfy_faceswap`) | *Planned — not implemented.* Keep a chosen variation as the target and replace its face from a reference image. Uses existing FLUX.2 Klein 4B + approved MIT `bfs_head_v1_flux-klein_4b.safetensors` LoRA and built-in `ReferenceLatent`. Start with a **face-only** default plus an explicit face+hair (head) option; live comparisons decide whether the default should change. Default output `<timestamp>-<slug>-faceswap.png` with `kind: "faceswap"` metadata. | M |
-| 37 | **Prompt-free remove mode** (`comfy_remove`) | *Done.* `comfy_remove({ from, mask/mask_box, count? })` removes a masked object without a prompt using `sdxl-inpaint` + `InpaintModelConditioning` at default `strength: 0.95`, built-in background-continuation prompt/removal negatives, `mask_feather` 24, and 3 candidates by default (seeds source seed + 1, +2, …). Optional prompt/negative overrides. Records `kind: "remove"` + mask metadata, `REMOVE` label in `comfy_list`, refused by `replay_from`. Stub tests + live 768² beachball prompt-free run verified (3 clean candidates); note default seed offset avoids source-seed object artifacts. | S–M |
+| 37 | **Prompt-free remove mode** (`comfy_remove`) | *Done.* `comfy_remove({ from, mask/mask_box, count? })` removes a masked object without a prompt using `sdxl-inpaint` + `InpaintModelConditioning` at default `strength: 0.95`, `mask_grow: 12`, `mask_feather: 4`, built-in background-continuation prompt/removal negatives, and 3 candidates by default (seeds source seed + 1, +2, …). Optional prompt/negative overrides. Records `kind: "remove"` + mask metadata, `REMOVE` label in `comfy_list`, refused by `replay_from`. Stub tests + live 768² beachball prompt-free run verified (3 clean candidates); note default seed offset avoids source-seed object artifacts; grow/feather defaults were tuned after an exact SAM3 ball mask with 24 px feather left a ghost outline. | S–M |
 | 38 | **Reference-guided masked replacement** | *Planned investigation — not implemented.* Provide a second image as source material for what goes inside a mask on the target (e.g. a pothole, bench, vase or material reference), with the fill matching target perspective and lighting. Current `sdxl-inpaint` only accepts a text prompt; evaluate FLUX2/FLUX3 `ReferenceLatent` + masked edit composition versus a caption/description-assisted inpaint fallback (and later adapters). Record the reference image and mask in metadata. | M–L |
 | 39 | **Local mask builder + multi-region masks** | *Done.* New `comfy_mask` local PIL tool draws/combines boxes/rectangles/ellipses/polygons (`op: add/subtract`), starts from a base mask, supports `invert`/`grow`/`feather`, saves `<source>_mask.png` + red overlay preview for auto-detection. `comfy_edit`/`comfy_remove` accept `mask_boxes` arrays (union of up to 20 rectangles) alongside `mask_box`. Validated shape/graph/stub tests and live mask-tool verification; closes the local vision-model mask-creation gap and the thin-artifact cleanup workflow. | S |
 | 40 | **Automatic text-grounded segmentation** (`comfy_segment`) | *Done (Option A).* Added `comfy_segment({ from, prompt?, bbox?, bboxes?, positive_points?, negative_points?, threshold?, refine_iterations?, individual_masks?, path?, overlay? })` using ComfyUI 0.46 native `SAM3_Detect` + `sam3.1_multiplex_fp16.safetensors` (1.75 GB; SAM License; SHA-256 verified). Prompt/bbox/point prompts work live on the beachball demo; writes white-on-black mask + red overlay, reports white-pixel count and empty-mask warning; default sibling mask auto-detected by edit/remove; graph snapshot + validation tests; no custom nodes or extra Python libraries. | M |
@@ -1734,7 +1738,9 @@ have been made yet.
    built-in background-continuation prompt plus removal negatives on the
    `sdxl-inpaint` path at default `strength: 0.95`, with optional prompt override
    and 3 candidate fills by default (consecutive seeds, source seed offset by +1
-   to avoid repeating source noise), `mask_feather` default 24. Records
+   to avoid repeating source noise), `mask_grow` default 12 and `mask_feather`
+   default 4 (tuned for tight object/SAM3 masks; larger feathers can leave ghost
+   fringes on exact outlines). Records
    `kind: "remove"` + mask metadata; `comfy_list` labels `REMOVE`; `replay_from`
    refuses remove outputs. Live-tested on the beachball demo. Early object
    removal/insertion experiments also informed the high-strength default.
