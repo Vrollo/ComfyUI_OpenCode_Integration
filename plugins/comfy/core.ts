@@ -3119,23 +3119,48 @@ async function writeRenderFiles(target: string, bytes: Buffer, meta: RenderMetad
  * `foo.png.json` sidecar name. This lets bare render/mask names work no matter
  * whether the agent's working directory is the project root or a subfolder.
  */
+function findFileInTree(root: string, names: Set<string>, maxDepth = 4): string | undefined {
+  const queue: Array<{ dir: string; depth: number }> = [{ dir: resolve(root), depth: 0 }]
+  const visited = new Set<string>()
+  while (queue.length > 0) {
+    const { dir, depth } = queue.shift()!
+    if (visited.has(dir)) continue
+    visited.add(dir)
+    let entries
+    try {
+      entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))
+    } catch {
+      continue
+    }
+    for (const entry of entries) {
+      if (entry.isFile() && names.has(entry.name)) return join(dir, entry.name)
+    }
+    if (depth >= maxDepth) continue
+    for (const entry of entries) {
+      if (!entry.isDirectory() || entry.name.startsWith(".")) continue
+      queue.push({ dir: join(dir, entry.name), depth: depth + 1 })
+    }
+  }
+  return undefined
+}
+
 function resolveExistingUserPath(
   sessionDir: string,
   spec: string,
   extraDirs: string[] = [],
 ): string | undefined {
+  const bare = !isAbsolute(spec) && !spec.includes("/") && !spec.includes("\\")
   const variants = [spec]
   if (/\.json$/i.test(spec)) variants.push(spec.replace(/\.json$/i, ""))
+  if (bare && !/\.[A-Za-z0-9]{1,6}$/.test(spec)) {
+    variants.push(`${spec}.png`, `${spec}.png.json`)
+  }
   if (isAbsolute(spec)) {
     for (const variant of variants) if (existsSync(variant)) return variant
     return undefined
   }
-  const bases = [
-    sessionDir,
-    resolveOutputConfig(sessionDir).dir,
-    join(sessionDir, "art", "comfy"),
-    ...extraDirs,
-  ]
+  const outputDir = resolveOutputConfig(sessionDir).dir
+  const bases = [sessionDir, outputDir, join(sessionDir, "art", "comfy"), ...extraDirs]
   const seen = new Set<string>()
   for (const base of bases) {
     const resolvedBase = resolve(base)
@@ -3144,6 +3169,20 @@ function resolveExistingUserPath(
     for (const variant of variants) {
       const candidate = resolve(resolvedBase, variant)
       if (existsSync(candidate)) return candidate
+    }
+  }
+  // Bare filenames (e.g. from a model that only knows the PNG basename) also
+  // search subfolders of the resolved output dirs, such as art/comfy/local_ai_test.
+  if (bare) {
+    const names = new Set(variants)
+    const roots = [outputDir, join(sessionDir, "art", "comfy"), ...extraDirs]
+    const searched = new Set<string>()
+    for (const root of roots) {
+      const resolvedRoot = resolve(root)
+      if (searched.has(resolvedRoot)) continue
+      searched.add(resolvedRoot)
+      const found = findFileInTree(resolvedRoot, names)
+      if (found) return found
     }
   }
   return undefined

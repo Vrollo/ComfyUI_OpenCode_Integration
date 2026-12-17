@@ -221,8 +221,10 @@ calls are serialized across sessions.
   `<session>/art/comfy/`). Bare filenames and relative paths passed to
   `comfy_metadata`, `from`, `mask`, `seed_from`, `replay_from` and other file
   inputs resolve in the session dir, resolved output dir and `art/comfy/`
-  (masks also check `art/masks/`). `comfy_list`/`seed_from` also fall back for
-  renders made before the metadata feature.
+  (masks also check `art/masks/`). Bare names also search output subfolders
+  (e.g. `local_ai_test/foo.png` or `foo.png`) and work without `.png`.
+  `comfy_list`/`seed_from` also fall back for renders made before the metadata
+  feature.
 - Relative `path` resolves against the session working directory; absolute
   `path` wins.
 - `comfy_upscale` defaults to `<source>-<factor>x.png` next to the source.

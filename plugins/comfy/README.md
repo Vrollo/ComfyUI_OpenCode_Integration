@@ -1173,7 +1173,9 @@ Read metadata with `comfy_metadata({ file: "<name>.png" })`,
 open `.png.json` relative to the working directory. Bare filenames (and relative
 paths like `subdir/foo.png`) are resolved against the session directory, the
 resolved output directory and `<session>/art/comfy/`; masks also check
-`<session>/art/masks/`. The same fallback applies to `from`, `mask`,
+`<session>/art/masks/`. Bare names also search subfolders of the output
+directories (e.g. `local_ai_test/foo.png` or just `foo.png`) and work without
+the `.png` extension. The same fallback applies to `from`, `mask`,
 `seed_from`, `replay_from` and other file inputs, and missing-path errors name
 the output directory checked.
 

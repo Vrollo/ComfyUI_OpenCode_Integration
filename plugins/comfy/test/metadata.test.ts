@@ -141,6 +141,14 @@ test("bare render/mask names resolve from output dirs and metadata reader works"
     const latest = readRenderMetadata(session, "last")
     assert.equal(latest.info.seed, 42)
 
+    const nestedDir = join(outDir, "local_ai_test")
+    mkdirSync(nestedDir, { recursive: true })
+    const nested = join(nestedDir, "nested-beach.png")
+    writeFileSync(nested, minimalPng())
+    assert.equal(resolveImageSource(session, "nested-beach.png"), nested)
+    assert.equal(resolveImageSource(session, "nested-beach"), nested)
+    assert.equal(readRenderMetadata(session, "nested-beach.png").path, nested)
+
     const masksDir = join(session, "art", "masks")
     mkdirSync(masksDir, { recursive: true })
     const mask = join(masksDir, "object-mask.png")
