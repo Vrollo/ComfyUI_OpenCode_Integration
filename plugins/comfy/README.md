@@ -27,6 +27,7 @@ opencode service restart
 | `comfy_posterize` | Full-resolution colour quantization: levels or palette, dither/edges; poster and print looks. |
 | `comfy_crop` | Local crop/scale helper: exact box or aspect/anchor crop, optional output width/height; poster and flyer framing. |
 | `comfy_mask` | Local mask builder (PIL): boxes/rectangles/ellipses/polygons, add/subtract, base mask, invert/grow/feather, overlay preview; defaults to `<source>_mask.png`. |
+| `comfy_segment` | Automatic object/region mask with ComfyUI native SAM3.1: text prompt, bbox hint or point prompts → mask PNG + red overlay preview. |
 | `comfy_list` | Recent renders, newest first, with prompt/seed/model/size. |
 | `comfy_metadata` | Read a render's metadata (prompt, seed, model, size, kind, sidecar) from a PNG or `.png.json`; bare filenames resolve in output dir/`art/comfy`, or `"last"`. |
 | `comfy_status` | Server state, live queue depth, idle-shutdown timer, installed models and upscalers, config, output directory. |
@@ -243,6 +244,17 @@ await tools.comfy_reference({
   aspect: "square",
 })
 
+// Auto-segment an object with native SAM3.1, then prompt-free remove
+await tools.comfy_segment({
+  from: "art/comfy/inpaint-demo/beach-with-ball.png",
+  prompt: "beach ball",
+  path: "art/comfy/inpaint-demo/sam3-beachball-mask.png",
+})
+await tools.comfy_remove({
+  from: "art/comfy/inpaint-demo/beach-with-ball.png",
+  mask: "art/comfy/inpaint-demo/sam3-beachball-mask.png",
+})
+
 // Build a precise mask from shapes; preview overlay; saves next to the source
 await tools.comfy_mask({
   from: "art/comfy/local_ai_test/morinoyama-artifact-cleanup-edit.png",
@@ -387,6 +399,33 @@ and `replay_from` refuses cropped files.
 Local PIL only, no model/server. Returns the mask and overlay paths plus PNG
 content. Shape coordinates are source pixels; boxes/ellipses are filled shapes.
 
+`comfy_segment` options:
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `from` | required | Source render (defines mask size); PNG/sidecar or `"last"`. |
+| `prompt` | — | Text object description, e.g. `"beach ball"`. At least one of `prompt`, `bbox`/`bboxes`, or `positive_points` is required. |
+| `bbox` | — | Single `{x, y, width, height}` hint in source pixels; with a prompt it restricts detection, without a prompt it segments the object inside the box. Mutually exclusive with `bboxes`. |
+| `bboxes` | — | Array of 1–20 boxes; without a prompt each box is segmented. |
+| `positive_points` / `negative_points` | — | Arrays of `{x, y}` pixel points to include/exclude. |
+| `threshold` | 0.5 | Detection confidence threshold for text prompts (0–1). |
+| `refine_iterations` | 2 | SAM decoder refinement passes (0–5). |
+| `individual_masks` | `false` | Output one mask per object/box instead of the union; files get `-01`, `-02` suffixes. |
+| `path` | `<source-dir>/<source-stem>_mask.png` | Output mask PNG (overwrites existing sibling mask; pass `path` for alternates). |
+| `overlay` | `true` | Save red translucent preview `<mask>-overlay.png`. |
+| `auto_start` | `true` | Start ComfyUI if unreachable. |
+
+Uses ComfyUI 0.46 native **`SAM3_Detect`** and `sam3.1_multiplex_fp16.safetensors`
+in `models/checkpoints/` (1.75 GB, `Comfy-Org/sam3.1` from `facebook/sam3.1`,
+SAM License, SHA-256 verified 2026-12-16). No custom nodes or extra Python
+libraries. Outputs white-on-black mask PNG(s) + red overlay preview(s), reports
+white-pixel count and warns if the mask is empty (lower threshold or add a
+bbox/point hint). Default sibling mask is auto-detected by
+`comfy_edit`/`comfy_remove`; refine with `comfy_mask` (base + shapes/grow/
+feather), e.g. to include a shadow. Live-tested on the beachball demo: prompt
+`"beach ball"` 22,402 white px (16.7 s cold), bbox-only 22,584 px (0.8 s warm),
+positive-point-only 22,357 px (0.8 s warm).
+
 `comfy_edit` options:
 
 | Option | Default | Meaning |
@@ -516,6 +555,13 @@ conditioned on the image, not a pixel edit.
 - `mask_box: {x, y, width, height}` is the quick alternative for "this object";
   `mask_boxes: [{x,y,width,height}, ...]` unions several rectangles (clamped to
   the image). `mask_feather` defaults to 12 px for boxes so the edge blends.
+- **Automatic masks with `comfy_segment`** use native SAM3.1: give a text
+  prompt (`"beach ball"`), a bbox hint, and/or positive/negative points; it
+  writes the mask (default sibling `<source>_mask.png`) and a red overlay
+  preview. Inspect the overlay and white-pixel count; if the detected mask is
+  too tight (e.g. object only, no shadow), layer it into `comfy_mask` with
+  `base` + extra shapes/grow/feather. For arbitrary thin artifacts where text
+  detection is unreliable, use `comfy_mask` directly.
 - **Create precise masks with `comfy_mask`** rather than hand-writing PNGs:
   draw boxes/rectangles/ellipses/polygons with `op: "add"|"subtract"`, start
   from a `base` mask, `invert`/`grow`/`feather`, and get a red `overlay` preview.
@@ -1594,7 +1640,7 @@ not necessarily lower value — they are newer asks.
 | 37 | **Prompt-free remove mode** (`comfy_remove`) | *Done.* `comfy_remove({ from, mask/mask_box, count? })` removes a masked object without a prompt using `sdxl-inpaint` + `InpaintModelConditioning` at default `strength: 0.95`, built-in background-continuation prompt/removal negatives, `mask_feather` 24, and 3 candidates by default (seeds source seed + 1, +2, …). Optional prompt/negative overrides. Records `kind: "remove"` + mask metadata, `REMOVE` label in `comfy_list`, refused by `replay_from`. Stub tests + live 768² beachball prompt-free run verified (3 clean candidates); note default seed offset avoids source-seed object artifacts. | S–M |
 | 38 | **Reference-guided masked replacement** | *Planned investigation — not implemented.* Provide a second image as source material for what goes inside a mask on the target (e.g. a pothole, bench, vase or material reference), with the fill matching target perspective and lighting. Current `sdxl-inpaint` only accepts a text prompt; evaluate FLUX2/FLUX3 `ReferenceLatent` + masked edit composition versus a caption/description-assisted inpaint fallback (and later adapters). Record the reference image and mask in metadata. | M–L |
 | 39 | **Local mask builder + multi-region masks** | *Done.* New `comfy_mask` local PIL tool draws/combines boxes/rectangles/ellipses/polygons (`op: add/subtract`), starts from a base mask, supports `invert`/`grow`/`feather`, saves `<source>_mask.png` + red overlay preview for auto-detection. `comfy_edit`/`comfy_remove` accept `mask_boxes` arrays (union of up to 20 rectangles) alongside `mask_box`. Validated shape/graph/stub tests and live mask-tool verification; closes the local vision-model mask-creation gap and the thin-artifact cleanup workflow. | S |
-| 40 | **Automatic text-grounded segmentation** (`comfy_segment`) | *Planned — not implemented.* **Option A first:** use ComfyUI 0.46 native SAM3.1 (`SAM3_Detect` + `CheckpointLoaderSimple` + `CLIPTextEncode` + mask export) with `sam3.1_multiplex_fp16.safetensors` in `models/checkpoints/` (1.75 GB; repo `Comfy-Org/sam3.1` from `facebook/sam3.1`; **SAM License**; sha256 `9ba99c92703c2e8b4f47de2d34a539bb8e18923049e238b780d70dbe6368eb03`; downloaded and SHA-256 verified 2026-12-16; not built yet). Add `comfy_segment({ from, prompt?, bbox?, points?, threshold?, refine_iterations?, individual_masks? })` returning a mask PNG + red overlay preview for review and feeding `comfy_edit`/`comfy_remove` (optionally `detect` convenience). Supports open-vocabulary text detection, box-prompt refinement and point prompts; **no extra Python libraries or custom nodes** required; manual `comfy_mask` remains available/unchanged. | M |
+| 40 | **Automatic text-grounded segmentation** (`comfy_segment`) | *Done (Option A).* Added `comfy_segment({ from, prompt?, bbox?, bboxes?, positive_points?, negative_points?, threshold?, refine_iterations?, individual_masks?, path?, overlay? })` using ComfyUI 0.46 native `SAM3_Detect` + `sam3.1_multiplex_fp16.safetensors` (1.75 GB; SAM License; SHA-256 verified). Prompt/bbox/point prompts work live on the beachball demo; writes white-on-black mask + red overlay, reports white-pixel count and empty-mask warning; default sibling mask auto-detected by edit/remove; graph snapshot + validation tests; no custom nodes or extra Python libraries. | M |
 | 41 | **Fallback grounding + SAM2 segmentation** | *Planned fallback — not implemented; only if #40 is insufficient.* Evaluate GroundingDINO (or Florence-2) for text→box phrase grounding plus SAM2 for box/point→pixel mask through ComfyUI custom node packs. Requires extra weights and Python dependencies installed into the ComfyUI venv (not globally); check ROCm/Python 3.14 compatibility, VRAM offload options and per-model licences. | M–L |
 
 No quick wins remain in the current list.
@@ -1704,7 +1750,7 @@ have been made yet.
    (reference-guided masked replacement) remains a planned investigation with
    no implementation yet.
 
-### Detection/segmentation decisions (recorded 2026-12-16, #40/#41 — checkpoint downloaded, not implemented)
+### Detection/segmentation decisions (recorded 2026-12-16, #40 implemented / #41 planned)
 
 1. **Option A first (#40): native SAM3.1 `comfy_segment`.** ComfyUI 0.46
    already ships `SAM3_Detect` (open-vocabulary detection + mask segmentation
@@ -1738,9 +1784,10 @@ have been made yet.
    Recommended chain: agent/VLM prompt or rough box → `comfy_segment` (or
    `comfy_mask` for manual shapes) → red overlay review → `comfy_edit` /
    `comfy_remove`.
-4. **Status:** #40 and #41 remain roadmap items; the SAM3.1 checkpoint is
-   downloaded and verified, but no `comfy_segment` code, dependency install or
-   graph changes are included yet.
+4. **Status:** #40 (`comfy_segment` with native SAM3.1) is implemented and
+   live-tested (prompt, bbox and point prompts); the checkpoint is installed and
+   verified. #41 (GroundingDINO/Florence-2 + SAM2 fallback) remains planned and
+   unbuilt; manual `comfy_mask` remains the permanent refinement/fallback path.
 
 ### Text generation and in-image lettering (future investigation, #35)
 

@@ -45,6 +45,7 @@ import {
   resolveStylePack,
   resolveStyles,
   sanitizeSlug,
+  segment,
   slugFromFilenameStem,
   slugifyPrompt,
   styleWarnings,
@@ -628,6 +629,30 @@ test("buildEditGraph chains multiple mask boxes as a union", () => {
   assert.equal(types.filter((type) => type === "SolidMask").length, 3)
   const noiseMask = nodes.find(([, node]) => node.class_type === "SetLatentNoiseMask")!
   assert.deepEqual(noiseMask[1].inputs.mask, [composites[1][0], 0])
+})
+
+test("segment rejects missing hints and conflicting boxes before starting a server", async () => {
+  const session = mkdtempSync(join(tmpdir(), "comfy-segment-errors-"))
+  try {
+    writeFileSync(join(session, "source.png"), minimalPng())
+    const localCfg = { home: "/nonexistent", baseUrl: "http://127.0.0.1:1" } as ComfyConfig
+    await assert.rejects(
+      () => segment(localCfg, session, { from: "source.png", autoStart: false }),
+      /Provide a text prompt, a bbox\/bboxes hint, or positive_points/,
+    )
+    await assert.rejects(
+      () =>
+        segment(localCfg, session, {
+          from: "source.png",
+          bbox: { x: 0, y: 0, width: 1, height: 1 },
+          bboxes: [{ x: 0, y: 0, width: 1, height: 1 }],
+          autoStart: false,
+        }),
+      /either bbox or bboxes/,
+    )
+  } finally {
+    rmSync(session, { recursive: true, force: true })
+  }
 })
 
 test("buildEditGraph wires img2img and the mask branch", () => {

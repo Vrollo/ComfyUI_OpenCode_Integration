@@ -16,6 +16,7 @@ import {
   buildEditGraph,
   buildEnhanceGraph,
   buildGraph,
+  buildSegmentGraph,
   buildUpscaleGraph,
   edit,
   generate,
@@ -311,6 +312,41 @@ test("edit graph snapshot: flux3 file mask + invert", () => {
       grow: 2,
     }),
   )
+})
+
+test("segment graph snapshot: sam3 prompt + bbox + point hints", () => {
+  expectSnapshot(
+    "segment-sam3",
+    buildSegmentGraph(cfg, {
+      image: "uploaded.png",
+      prompt: "beach ball",
+      bboxes: [{ x: 10, y: 20, width: 100, height: 80 }],
+      positivePoints: [{ x: 50, y: 60 }],
+      negativePoints: [{ x: 5, y: 5 }],
+      threshold: 0.55,
+      refineIterations: 3,
+      individualMasks: true,
+      width: 1024,
+      height: 512,
+    }),
+  )
+})
+
+test("buildSegmentGraph omits text conditioning when prompt is absent", () => {
+  const graph = buildSegmentGraph(cfg, {
+    image: "uploaded.png",
+    bboxes: [{ x: 10, y: 20, width: 100, height: 80 }],
+    width: 1024,
+    height: 512,
+  })
+  const nodes = Object.entries(graph)
+  assert.equal(nodes.some(([, node]) => node.class_type === "CLIPTextEncode"), false)
+  assert.ok(nodes.some(([, node]) => node.class_type === "CreateBoundingBoxes"))
+  const detect = nodes.find(([, node]) => node.class_type === "SAM3_Detect")!
+  assert.equal("conditioning" in detect[1].inputs, false)
+  assert.deepEqual(detect[1].inputs.bboxes, ["3", 1])
+  const maskImage = nodes.find(([, node]) => node.class_type === "MaskToImage")!
+  assert.deepEqual(maskImage[1].inputs.mask, [detect[0], 0])
 })
 
 test("enhance-prompt graph snapshot", () => {

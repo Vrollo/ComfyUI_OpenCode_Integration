@@ -28,6 +28,7 @@ nothing after setup.
 | `comfy_posterize` | Full-resolution colour bands: levels/palette + optional dither/edges; no model load. |
 | `comfy_crop` | Local crop/scale for poster/flyer framing: box or aspect+anchor, optional output size. |
 | `comfy_mask` | Local PIL mask builder: boxes/rectangles/ellipses/polygons, add/subtract, base, invert/grow/feather, overlay preview; defaults to `<source>_mask.png`. |
+| `comfy_segment` | Auto-segment objects with native SAM3.1 from text/bbox/point prompts → mask PNG + red overlay preview. |
 | `comfy_list` | Recent renders with prompt, seed, model and size. |
 | `comfy_metadata` | Read a render's metadata (prompt/seed/model/size/kind/sidecar) from a PNG, `.png.json`, bare filename, or `"last"`. |
 | `comfy_status` | Server state, queue depth, idle timer, models + `modelDiscovery` loader files from `/object_info`, resolved output dir. |
@@ -170,6 +171,17 @@ local crop/scale helper for posters and flyers: exact `box` or aspect ratio (`4:
 `16:9`, or presets) with `anchor` (center/top/bottom/left/right/combinations),
 then optional output width/height (one side preserves crop ratio; both resize
 exactly). No model/server; `kind: "crop"` is refused by `replay_from`.
+
+`comfy_segment({ from, prompt?, bbox?, bboxes?, positive_points?, negative_points?, threshold?, refine_iterations?, individual_masks?, path?, overlay? })`
+auto-segments objects with ComfyUI's native SAM3.1 (`SAM3_Detect` +
+`sam3.1_multiplex_fp16.safetensors` in `models/checkpoints`, no extra Python
+libraries). Give at least one of a text prompt (`"beach ball"`), a bbox/bboxes
+hint, or positive points (negative points optional). Writes a white-on-black
+mask (default `<source>_mask.png` sibling, auto-detected by edit/remove) + red
+overlay preview, reports white-pixel count, and warns if empty (lower threshold
+or add bbox/point). Use `comfy_mask` with `base` to add missing areas like a
+shadow, grow/feather, or for arbitrary thin artifacts where text detection is
+unreliable.
 
 `comfy_mask({ from, shapes?, base?, invert?, grow?, feather?, overlay?, path? })`
 builds a white-on-black mask locally in PIL (no model/server). Shapes:
@@ -378,9 +390,8 @@ checkpoint #1 is now available), a reference-based face/head swap tool
 (`comfy_faceswap`, planned #36, not built yet; face-only default with a
 face+hair option), reference-image-guided masked replacement/insertion
 (planned #38), native SAM3.1 automatic segmentation (`comfy_segment`, planned
-#40 — Option A first, no extra Python libraries; SAM3.1 checkpoint downloaded
-and verified 2026-12-16, tool not built yet), and GroundingDINO/Florence-2 +
-SAM2 fallback (planned #41,
+#40 — implemented: native SAM3.1 `comfy_segment`, no extra Python libraries),
+and GroundingDINO/Florence-2 + SAM2 fallback (planned #41,
 only if #40 is insufficient; custom-node venv dependencies). Manual
 `comfy_mask` remains the permanent fallback/refinement path. A separate
 vector/SVG generation
@@ -393,8 +404,8 @@ first; Qwen-Image only if stylized scene text justifies the cost). No new model
 is needed for exact typography. Implemented:
 project output directories, reference conditioning with multi-view sheets, style
 packs, ControlNet generate/edit, the `sdxl-inpaint` checkpoint, prompt-free
-`comfy_remove`, local `comfy_mask` + `mask_boxes` masks, sampler/CFG overrides,
-cancellation, prompt enhancement, the FLUX.2 Klein 4B
+`comfy_remove`, local `comfy_mask` + `mask_boxes` masks, native SAM3.1
+`comfy_segment`, sampler/CFG overrides, cancellation, prompt enhancement, the FLUX.2 Klein 4B
 fast-draft tier (Apache-2.0, 4 steps, ~3–5 s) with FLUX3 kept for finals.
 
 ## Source

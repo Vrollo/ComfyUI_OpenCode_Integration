@@ -324,6 +324,68 @@ export interface MaskResult {
   durationMs: number
 }
 
+export interface SegmentPoint {
+  x: number
+  y: number
+}
+
+export interface SegmentInput {
+  /** Source render to segment. */
+  from: string
+  /** Text description of the object/region (e.g. "beach ball"). */
+  prompt?: string
+  /** Optional single bounding-box hint in source pixels. */
+  bbox?: CropBox
+  /** Optional multiple bounding-box hints (union / per-box segmentation). */
+  bboxes?: CropBox[]
+  positivePoints?: SegmentPoint[]
+  negativePoints?: SegmentPoint[]
+  threshold?: number
+  refineIterations?: number
+  individualMasks?: boolean
+  /** Output mask path; defaults to <source-dir>/<source-stem>_mask.png (with -01.. for multiple masks). */
+  path?: string
+  /** Save a red translucent preview <mask>-overlay.png. Default true. */
+  overlay?: boolean
+  autoStart?: boolean
+  signal?: AbortSignal
+}
+
+export interface SegmentMaskResult {
+  path: string
+  overlay?: string
+  width: number
+  height: number
+  maskPixels: number
+}
+
+export interface SegmentResult {
+  from: string
+  promptId: string
+  modelFile: string
+  prompt?: string
+  threshold: number
+  refineIterations: number
+  individualMasks: boolean
+  masks: SegmentMaskResult[]
+  durationMs: number
+}
+
+export interface SegmentGraphOptions {
+  /** Uploaded image name inside ComfyUI's input directory. */
+  image: string
+  prompt?: string
+  bboxes?: CropBox[]
+  positivePoints?: SegmentPoint[]
+  negativePoints?: SegmentPoint[]
+  threshold?: number
+  refineIterations?: number
+  individualMasks?: boolean
+  width: number
+  height: number
+  modelFile?: string
+}
+
 export interface EditInput {
   /** Source render: PNG path (or its .png.json), relative to `sessionDir`, or "last". */
   from: string
@@ -4080,6 +4142,277 @@ export async function edit(
     for (const upload of uploads) {
       await unlink(upload.inputPath).catch(() => {})
     }
+  }
+}
+
+function pickSam3Checkpoint(cfg: ComfyConfig, explicit?: string): string {
+  const preferred =
+    explicit || process.env.COMFYUI_SAM3_CKPT || "sam3.1_multiplex_fp16.safetensors"
+  const available = listAllModelFiles(cfg, "checkpoints")
+  if (available.includes(preferred)) return preferred
+  const match = available.find((name) => /^sam3.*\.(safetensors|ckpt)$/i.test(name))
+  if (match) return match
+  if (available.length > 0) {
+    throw new Error(
+      `No SAM3 checkpoint found in models/checkpoints (expected ${preferred}). ` +
+        `Download: https://huggingface.co/Comfy-Org/sam3.1/resolve/main/checkpoints/sam3.1_multiplex_fp16.safetensors`,
+    )
+  }
+  return preferred
+}
+
+function normalizeSegmentPoints(
+  raw: unknown,
+  label: string,
+  width: number,
+  height: number,
+): SegmentPoint[] {
+  if (raw === undefined) return []
+  if (!Array.isArray(raw)) throw new Error(`${label} must be an array of {x, y} points.`)
+  return raw.map((entry, index) => {
+    let x: number
+    let y: number
+    if (Array.isArray(entry) && entry.length >= 2) {
+      x = Number(entry[0])
+      y = Number(entry[1])
+    } else if (entry && typeof entry === "object") {
+      const p = entry as Record<string, unknown>
+      x = Number(p.x)
+      y = Number(p.y)
+    } else {
+      throw new Error(`${label}[${index}] must be {x, y} or [x, y].`)
+    }
+    if (!Number.isFinite(x) || !Number.isFinite(y)) {
+      throw new Error(`${label}[${index}] must contain finite numbers.`)
+    }
+    return {
+      x: Math.min(width - 1, Math.max(0, Math.round(x))),
+      y: Math.min(height - 1, Math.max(0, Math.round(y))),
+    }
+  })
+}
+
+/**
+ * Build the native SAM3.1 segmentation graph. Text conditioning drives
+ * open-vocabulary detection; boxes/points refine or replace detection prompts.
+ */
+export function buildSegmentGraph(cfg: ComfyConfig, opts: SegmentGraphOptions): Graph {
+  const ckpt = pickSam3Checkpoint(cfg, opts.modelFile)
+  const graph: Graph = {
+    "1": { class_type: "CheckpointLoaderSimple", inputs: { ckpt_name: ckpt } },
+    "2": { class_type: "LoadImage", inputs: { image: opts.image } },
+  }
+  let nextId = 3
+  const prompt = opts.prompt?.trim() ?? ""
+  let conditioningRef: [string, number] | undefined
+  if (prompt) {
+    const id = String(nextId++)
+    graph[id] = {
+      class_type: "CLIPTextEncode",
+      inputs: { clip: ["1", 1], text: prompt },
+    }
+    conditioningRef = [id, 0]
+  }
+  let bboxRef: [string, number] | undefined
+  if (opts.bboxes?.length) {
+    const id = String(nextId++)
+    graph[id] = {
+      class_type: "CreateBoundingBoxes",
+      inputs: {
+        width: opts.width,
+        height: opts.height,
+        editor_state: {},
+        bboxes: JSON.stringify(opts.bboxes),
+      },
+    }
+    bboxRef = [id, 1]
+  }
+  const detectId = String(nextId++)
+  const detectInputs: Record<string, unknown> = {
+    model: ["1", 0],
+    image: ["2", 0],
+    threshold: Math.min(1, Math.max(0, Number(opts.threshold ?? 0.5))),
+    refine_iterations: Math.min(5, Math.max(0, Math.round(Number(opts.refineIterations ?? 2)))),
+    individual_masks: opts.individualMasks === true,
+  }
+  if (conditioningRef) detectInputs.conditioning = conditioningRef
+  if (bboxRef) detectInputs.bboxes = bboxRef
+  if (opts.positivePoints?.length) detectInputs.positive_coords = JSON.stringify(opts.positivePoints)
+  if (opts.negativePoints?.length) detectInputs.negative_coords = JSON.stringify(opts.negativePoints)
+  graph[detectId] = { class_type: "SAM3_Detect", inputs: detectInputs }
+  const maskImageId = String(nextId++)
+  graph[maskImageId] = {
+    class_type: "MaskToImage",
+    inputs: { mask: [detectId, 0] },
+  }
+  const saveId = String(nextId++)
+  graph[saveId] = {
+    class_type: "SaveImage",
+    inputs: { images: [maskImageId, 0], filename_prefix: "opencode_mask" },
+  }
+  return graph
+}
+
+const SEGMENT_MASK_SCRIPT = `
+import sys, json
+from PIL import Image
+src_path, raw_path, dst_path, overlay_path = sys.argv[1:]
+Resampling = getattr(Image, "Resampling", Image)
+src = Image.open(src_path).convert("RGB")
+mask = Image.open(raw_path).convert("L")
+if mask.size != src.size:
+    mask = mask.resize(src.size, Resampling.NEAREST)
+mask.save(dst_path)
+if overlay_path:
+    alpha = mask.point(lambda p: int(p * 0.45))
+    red = Image.new("RGBA", src.size, (255, 0, 0, 255))
+    red.putalpha(alpha)
+    Image.alpha_composite(src.convert("RGBA"), red).convert("RGB").save(overlay_path)
+hist = mask.histogram()
+print(json.dumps({"maskPixels": int(sum(hist[128:]))}))
+`
+
+/**
+ * Segment object(s) in a source image with ComfyUI's native SAM3.1. Returns
+ * white-on-black mask PNG(s) plus red overlay preview(s), ready for
+ * comfy_edit/comfy_remove or comfy_mask post-processing.
+ */
+export async function segment(
+  cfg: ComfyConfig,
+  sessionDir: string,
+  input: SegmentInput,
+  onProgress?: Progress,
+): Promise<SegmentResult> {
+  const started = Date.now()
+  const sourcePath = resolveImageSource(sessionDir, input.from, "segment")
+  const size = pngSize(readFileSync(sourcePath))
+  if (!size) throw new Error(`Not a PNG: ${sourcePath}`)
+  const prompt = input.prompt?.trim() || undefined
+  if (input.bbox && input.bboxes?.length) throw new Error("Pass either bbox or bboxes, not both.")
+  const rawBoxes = input.bbox ? [input.bbox] : (input.bboxes ?? [])
+  const bboxes = rawBoxes.map((box) => clampMaskBox(box, size.width, size.height))
+  const positivePoints = normalizeSegmentPoints(
+    input.positivePoints,
+    "positive_points",
+    size.width,
+    size.height,
+  )
+  const negativePoints = normalizeSegmentPoints(
+    input.negativePoints,
+    "negative_points",
+    size.width,
+    size.height,
+  )
+  if (!prompt && bboxes.length === 0 && positivePoints.length === 0) {
+    throw new Error(
+      "Provide a text prompt, a bbox/bboxes hint, or positive_points for SAM3 segmentation.",
+    )
+  }
+  const threshold = Math.min(1, Math.max(0, Number(input.threshold ?? 0.5)))
+  const refineIterations = Math.min(5, Math.max(0, Math.round(Number(input.refineIterations ?? 2))))
+  const individualMasks = input.individualMasks === true
+  const writeOverlay = input.overlay !== false
+
+  const outputConfig = resolveOutputConfig(sessionDir)
+  const stopWatching = watchInterrupt(cfg, input.signal)
+  await ensureServer(cfg, input.autoStart, onProgress)
+  await refreshModelCatalog(cfg)
+  const modelFile = pickSam3Checkpoint(cfg)
+  const sourceUpload = await uploadImage(cfg, sourcePath)
+  const uploadedName = sourceUpload.subfolder
+    ? `${sourceUpload.subfolder}/${sourceUpload.name}`
+    : sourceUpload.name
+  try {
+    const graph = buildSegmentGraph(cfg, {
+      image: uploadedName,
+      prompt,
+      bboxes: bboxes.length ? bboxes : undefined,
+      positivePoints: positivePoints.length ? positivePoints : undefined,
+      negativePoints: negativePoints.length ? negativePoints : undefined,
+      threshold,
+      refineIterations,
+      individualMasks,
+      width: size.width,
+      height: size.height,
+      modelFile,
+    })
+    const saveId = Object.entries(graph).find(([, node]) => node.class_type === "SaveImage")?.[0]
+    await onProgress?.(
+      `Segmenting ${size.width}x${size.height} with SAM3.1${prompt ? ` for "${prompt}"` : ""}`,
+    )
+    const { promptId, entry } = await submitAndWait(cfg, graph, started, onProgress, input.signal)
+    const rawImages: SavedImage[] =
+      saveId && Array.isArray(entry?.outputs?.[saveId]?.images)
+        ? entry.outputs[saveId].images
+        : allImages(entry)
+    if (rawImages.length === 0) {
+      throw new Error("ComfyUI returned no mask images. Try a lower threshold or a different prompt/points.")
+    }
+    const stem = basename(sourcePath).replace(/\.png$/i, "")
+    const requestedPath = input.path
+      ? isAbsolute(input.path)
+        ? input.path
+        : resolve(sessionDir, input.path)
+      : undefined
+    let basePath = requestedPath ?? join(dirname(sourcePath), `${stem}_mask.png`)
+    if (extname(basePath).toLowerCase() !== ".png") {
+      basePath = extname(basePath) ? basePath : `${basePath}.png`
+    }
+    const indexedPath = (index: number): string => {
+      if (rawImages.length <= 1) return basePath
+      const extension = extname(basePath)
+      return `${basePath.slice(0, -extension.length)}-${String(index + 1).padStart(2, "0")}${extension}`
+    }
+    const masks: SegmentMaskResult[] = []
+    for (let index = 0; index < rawImages.length; index++) {
+      const raw = rawImages[index]
+      if (resolve(indexedPath(index)) === resolve(sourcePath)) {
+        throw new Error("Mask output would overwrite the source; pass a different path.")
+      }
+      const rawBytes = await downloadImage(cfg, raw)
+      const finalPath = indexedPath(index)
+      await mkdir(dirname(finalPath), { recursive: true })
+      const rawPath = `${finalPath}.raw.png`
+      const overlayPath = writeOverlay ? finalPath.replace(/\.png$/i, "-overlay.png") : ""
+      await writeFile(rawPath, rawBytes)
+      try {
+        const stdout = execFileSync(
+          cfg.python,
+          ["-c", SEGMENT_MASK_SCRIPT, sourcePath, rawPath, finalPath, overlayPath],
+          { encoding: "utf8", timeout: 120_000 },
+        )
+        let maskPixels = 0
+        try {
+          maskPixels = Number(JSON.parse(stdout.trim()).maskPixels) || 0
+        } catch {
+          // Mask is still saved; only the pixel-count hint is unavailable.
+        }
+        masks.push({
+          path: finalPath,
+          ...(writeOverlay ? { overlay: overlayPath } : {}),
+          width: size.width,
+          height: size.height,
+          maskPixels,
+        })
+      } finally {
+        await unlink(rawPath).catch(() => {})
+      }
+      await removeComfyDuplicate(cfg, raw)
+    }
+    return {
+      from: sourcePath,
+      promptId,
+      modelFile,
+      ...(prompt ? { prompt } : {}),
+      threshold,
+      refineIterations,
+      individualMasks,
+      masks,
+      durationMs: Date.now() - started,
+    }
+  } finally {
+    stopWatching()
+    await unlink(sourceUpload.inputPath).catch(() => {})
   }
 }
 

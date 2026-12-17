@@ -6,6 +6,7 @@
  *   comfy_edit      - img2img edits (and SDXL inpaint/ControlNet guides)
  *   comfy_remove    - prompt-free masked object removal with candidate fills
  *   comfy_mask      - local mask builder (boxes/ellipses/polygons + overlay)
+ *   comfy_segment   - native SAM3.1 text/box/point object segmentation
  *   comfy_upscale   - resample an existing render with a local upscale model
  *   comfy_crop      - local crop/scale helper for poster and flyer layouts
  *   comfy_list      - browse recent renders and their settings
@@ -43,11 +44,12 @@ import {
   remove,
   resolveOutputConfig,
   sanitizeSlug,
+  segment,
   slugifyPrompt,
   stopServer,
   upscale,
 } from "./core.ts"
-import type { CropAnchor, CropBox, LoraSpec, MaskShape } from "./core.ts"
+import type { CropAnchor, CropBox, LoraSpec, MaskShape, SegmentPoint } from "./core.ts"
 
 /** Image-producing tools return text plus PNG file content for TUI/desktop thumbnails. */
 function imageResult(text: string, paths: string[]) {
@@ -713,6 +715,191 @@ export default Plugin.define({
           }
           lines.push(`Source: ${result.from}`)
           const paths = result.overlay ? [result.overlay, result.path] : [result.path]
+          return imageResult(lines.join("\n"), paths)
+        },
+      })
+
+      editor.add({
+        name: "comfy_segment",
+        description:
+          "Segment an object or region in an image automatically with ComfyUI's native SAM3.1 (text prompt, bounding-box hint, or point prompts; no custom nodes or extra Python libraries). Returns a white-on-black mask PNG plus a red overlay preview, ready for comfy_edit/comfy_remove or further refinement with comfy_mask. Uses the SAM3 checkpoint in models/checkpoints (sam3.1_multiplex_fp16.safetensors).",
+        input: {
+          type: "object",
+          properties: {
+            from: {
+              type: "string",
+              description:
+                "Source render: PNG path (or .png.json sidecar), relative to session dir or resolved output dir, or \"last\" (an actual render).",
+            },
+            prompt: {
+              type: "string",
+              description:
+                "Text description of the object/region to segment, e.g. \"beach ball\". Provide at least one of prompt, bbox/bboxes, or positive_points.",
+            },
+            bbox: {
+              type: "object",
+              properties: {
+                x: { type: "integer", minimum: 0 },
+                y: { type: "integer", minimum: 0 },
+                width: { type: "integer", minimum: 1 },
+                height: { type: "integer", minimum: 1 },
+              },
+              required: ["x", "y", "width", "height"],
+              additionalProperties: false,
+              description:
+                "Single bounding-box hint in source pixels. With a prompt it restricts detection; without a prompt it segments the object inside the box. Mutually exclusive with bboxes.",
+            },
+            bboxes: {
+              type: "array",
+              minItems: 1,
+              maxItems: 20,
+              items: {
+                type: "object",
+                properties: {
+                  x: { type: "integer", minimum: 0 },
+                  y: { type: "integer", minimum: 0 },
+                  width: { type: "integer", minimum: 1 },
+                  height: { type: "integer", minimum: 1 },
+                },
+                required: ["x", "y", "width", "height"],
+                additionalProperties: false,
+              },
+              description:
+                "Multiple bounding-box hints in source pixels; without a prompt each box is segmented (union unless individual_masks). Mutually exclusive with bbox.",
+            },
+            positive_points: {
+              type: "array",
+              maxItems: 32,
+              items: {
+                type: "object",
+                properties: {
+                  x: { type: "number" },
+                  y: { type: "number" },
+                },
+                required: ["x", "y"],
+                additionalProperties: false,
+              },
+              description: "Positive point prompts in source pixels ({x, y}) to include in the mask.",
+            },
+            negative_points: {
+              type: "array",
+              maxItems: 32,
+              items: {
+                type: "object",
+                properties: {
+                  x: { type: "number" },
+                  y: { type: "number" },
+                },
+                required: ["x", "y"],
+                additionalProperties: false,
+              },
+              description: "Negative point prompts in source pixels ({x, y}) to exclude from the mask.",
+            },
+            threshold: {
+              type: "number",
+              minimum: 0,
+              maximum: 1,
+              description: "Detection confidence threshold for text prompts (0–1). Default 0.5.",
+            },
+            refine_iterations: {
+              type: "integer",
+              minimum: 0,
+              maximum: 5,
+              description: "SAM decoder refinement passes; 0 uses raw detector masks. Default 2.",
+            },
+            individual_masks: {
+              type: "boolean",
+              description:
+                "Output one mask per detected object/box instead of a single union mask (files get -01, -02… suffixes). Default false.",
+            },
+            path: {
+              type: "string",
+              description:
+                "Output mask PNG path (absolute or session-relative); defaults to <source-dir>/<source-stem>_mask.png (overwrites existing sibling mask; pass path for alternate masks). Multiple individual masks get -01/-02 suffixes.",
+            },
+            overlay: {
+              type: "boolean",
+              description: "Also save a red translucent preview <mask>-overlay.png. Default true.",
+            },
+            auto_start: {
+              type: "boolean",
+              description: "Start the ComfyUI server if it is not running. Default true.",
+            },
+          },
+          required: ["from"],
+          additionalProperties: false,
+        },
+        options: { codemode: true },
+        execute: async (raw, context) => {
+          const input = raw as Record<string, unknown>
+          const bboxRaw = input.bbox as Record<string, unknown> | undefined
+          const result = await segment(
+            cfg,
+            sessionDir,
+            {
+              from: String(input.from ?? ""),
+              prompt: input.prompt ? String(input.prompt) : undefined,
+              bbox: bboxRaw
+                ? {
+                    x: Number(bboxRaw.x),
+                    y: Number(bboxRaw.y),
+                    width: Number(bboxRaw.width),
+                    height: Number(bboxRaw.height),
+                  }
+                : undefined,
+              bboxes: Array.isArray(input.bboxes)
+                ? (input.bboxes as Array<Record<string, unknown>>).map((box) => ({
+                    x: Number(box.x),
+                    y: Number(box.y),
+                    width: Number(box.width),
+                    height: Number(box.height),
+                  }))
+                : undefined,
+              positivePoints: Array.isArray(input.positive_points)
+                ? (input.positive_points as SegmentPoint[])
+                : undefined,
+              negativePoints: Array.isArray(input.negative_points)
+                ? (input.negative_points as SegmentPoint[])
+                : undefined,
+              threshold: typeof input.threshold === "number" ? input.threshold : undefined,
+              refineIterations:
+                typeof input.refine_iterations === "number" ? input.refine_iterations : undefined,
+              individualMasks: input.individual_masks === true,
+              path: input.path ? String(input.path) : undefined,
+              overlay: input.overlay === false ? false : true,
+              autoStart: input.auto_start === false ? false : true,
+              signal: context.signal,
+            },
+            (status) => context.progress({ status }),
+          )
+          const seconds = (result.durationMs / 1000).toFixed(1)
+          const first = result.masks[0]
+          const lines = [
+            `Segmented ${first.width}x${first.height} with SAM3.1 (${basename(result.modelFile)}) in ${seconds}s.`,
+            `${result.prompt ? `Prompt: "${result.prompt}" | ` : ""}Threshold: ${result.threshold} | Refine: ${result.refineIterations} | Masks: ${result.masks.length} | Prompt id: ${result.promptId}`,
+          ]
+          if (result.masks.length === 1) {
+            const mask = result.masks[0]
+            lines.push(
+              `Mask: ${mask.path} (${mask.maskPixels} white px)${mask.overlay ? ` | Overlay: ${mask.overlay}` : ""}`,
+            )
+          } else {
+            lines.push("Masks:")
+            for (const mask of result.masks) {
+              lines.push(
+                `  ${mask.path} (${mask.maskPixels} white px)${mask.overlay ? ` | Overlay: ${mask.overlay}` : ""}`,
+              )
+            }
+          }
+          if (result.masks.every((mask) => mask.maskPixels === 0)) {
+            lines.push(
+              "Warning: the mask is empty. Try a lower threshold, a more specific prompt, or a bbox/point hint.",
+            )
+          }
+          lines.push(`Source: ${result.from}`)
+          const paths = result.masks.flatMap((mask) =>
+            mask.overlay ? [mask.overlay, mask.path] : [mask.path],
+          )
           return imageResult(lines.join("\n"), paths)
         },
       })
