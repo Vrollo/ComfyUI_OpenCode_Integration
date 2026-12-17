@@ -437,7 +437,7 @@ positive-point-only 22,357 px (0.8 s warm).
 | `negative_prompt` | source's negative | |
 | `model` | source's model | `z-image-turbo`, `sdxl`, `sdxl-inpaint`, `flux3` or `flux2`. Defaults to the source model (not automatically `flux3`); pass `model: "flux3"` explicitly for FLUX 3. One image per call — no `count`/batch; call once per seed. |
 | `model_file` | family default | Exact discovered UNET/checkpoint file override (same as generate). |
-| `strength` | 0.35 | 0.05–0.95 denoise: polish ↔ redraw. |
+| `strength` | 0.35; 0.9 for masked new-prompt edits | 0.05–0.95 denoise: polish ↔ redraw. If a mask and a new prompt are supplied and `strength` is omitted, defaults to 0.9 so added/replaced content actually appears; pass an explicit lower value for subtle masked restyles. |
 | `steps` | model default | 1–60. |
 | `mask` | auto | White-on-black PNG, same size as the source. A `<source-stem>_mask.png` next to the source or in `art/masks/` is picked up automatically; `"none"` ignores it, `"auto"` requires it. |
 | `mask_box` | — | `{x, y, width, height}` in source pixels. Mutually exclusive with `mask`/`mask_boxes`. |
@@ -549,10 +549,11 @@ conditioned on the image, not a pixel edit.
 
 To **add a new object inside a mask** (e.g. driftwood on a beach), pass a
 verified mask, a positive prompt describing the object plus placement and
-lighting, an explicit model (`flux3` or `sdxl-inpaint`), and
-`strength: 0.9` (0.85–0.95). Default `strength: 0.35` only polishes and often
-leaves the masked area looking unchanged; the edit result prints the effective
-`strength` and warns when the default is left on an explicit prompt.
+lighting, and an explicit model (`flux3` or `sdxl-inpaint`). Pass
+`strength: 0.9` (0.85–0.95), or omit it: a masked edit with a new prompt now
+defaults to `strength: 0.9` instead of 0.35. Polish/same-prompt edits still
+default to 0.35. The result prints the effective `strength` and warns when a
+polish-level strength is used with an explicit prompt.
 
 ### Masks
 

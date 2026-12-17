@@ -3929,7 +3929,6 @@ export async function edit(
     ...(input.loras ?? []),
   ])
   const steps = Math.min(Math.max(Math.round(input.steps ?? spec.steps), 1), 60)
-  const strength = Math.min(Math.max(Number(input.strength ?? 0.35), 0.05), 0.95)
 
   let seed: number
   let seedFrom: string | undefined
@@ -3992,6 +3991,14 @@ export async function edit(
       `${model} requires a mask. Pass mask or mask_box (or provide a conventional <stem>_mask.png), or use model "sdxl" for an unmasked edit.`,
     )
   }
+
+  // Omitting strength on a masked edit with a new prompt almost always means
+  // "put this content here", not "gently polish"; default to strong denoise so
+  // weak/local callers cannot accidentally leave the masked area unchanged.
+  const explicitPrompt = input.prompt?.trim()
+  const promptChanged = Boolean(explicitPrompt && explicitPrompt !== (recorded?.prompt ?? "").trim())
+  const defaultStrength = promptChanged && maskSpec ? 0.9 : 0.35
+  const strength = Math.min(Math.max(Number(input.strength ?? defaultStrength), 0.05), 0.95)
 
   let controlSpec: { path: string; model: string; strength: number } | undefined
   if (input.controlImage) {

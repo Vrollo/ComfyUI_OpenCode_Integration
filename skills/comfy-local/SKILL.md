@@ -55,18 +55,18 @@ nothing after setup.
   `comfy_edit({ from, mask, model: "flux3", prompt: "<clean background description>", strength: 0.85–0.95, steps: 30, seed: <one seed> })`.
 - **Add/replace content in a mask:** use `comfy_edit` with a verified `mask`
   (or `mask_box`), a new positive `prompt` describing the object + placement +
-  lighting, `model: "flux3"` (or `"sdxl-inpaint"`), `strength: 0.9`, `steps: 30`,
-  and one seed per call. Example:
+  lighting, `model: "flux3"` (or `"sdxl-inpaint"`), `steps: 30`, and one seed
+  per call. Example:
   `comfy_edit({ from, mask, model: "flux3", prompt: "a weathered piece of driftwood lying on the wet sand at the high waterline, natural wood grain, matching lighting and shadows, photorealistic", strength: 0.9, steps: 30, seed: 10001 })`.
-  **`strength` must be 0.85–0.95 for adding/replacing/removing an object** —
-  omitting it leaves default 0.35, which only polishes and often produces a
-  masked area that still looks empty/unchanged.
+  When a mask and a new prompt are supplied without `strength`, the tool now
+  defaults to `strength: 0.9`; you can still pass 0.85–0.95 explicitly, or a
+  lower value for a subtle masked restyle.
 - **`comfy_edit` footguns:** omitted `prompt` reuses the source's recorded
-  prompt (which may describe the object you want to remove!), omitted `model`
-  reuses the source model (not automatically FLUX3), and omitted `strength`
-  defaults to 0.35 (preserves the source). `comfy_edit` has **no `count`/batch**
-  — one image per call; call once per seed. Always pass a positive replacement
-  prompt when removing/restyling, and check the returned `strength` line.
+  prompt (which may describe the object you want to remove!), and omitted `model`
+  reuses the source model (not automatically FLUX3). `comfy_edit` has **no
+  `count`/batch** — one image per call; call once per seed. Always pass a
+  positive replacement prompt when removing/restyling, and check the returned
+  `strength` line.
 - **Keyword names:** source is `from`; mask is `mask` (not `source_image` /
   `mask_path`). `comfy_remove` is always prompt-free; `comfy_edit` is not.
 
@@ -167,7 +167,9 @@ prompt for any real change; omitting `prompt` reuses the source prompt (often
 describing the object you want to remove) and default `strength: 0.35` preserves
 the source. One image per call: no `count`/batch; call once per seed.
 `strength` 0.1–0.25 is a polish pass, 0.6–0.8 repaints an object, 0.85–0.95
-for masked removal. A mask PNG (white = edit, same size as the source) or
+for masked removal. A masked edit with a new prompt defaults to 0.9 if
+`strength` is omitted (polish/same-prompt edits still default to 0.35). A mask
+PNG (white = edit, same size as the source) or
 `mask_box`/`mask_boxes` restricts the change; a `<source-stem>_mask.png` next
 to the source or in `art/masks/` is picked up automatically. Edited files are
 labelled `EDIT …` and rejected by `replay_from` — edit the source again

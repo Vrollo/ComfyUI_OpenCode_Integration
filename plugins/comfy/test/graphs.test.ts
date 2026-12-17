@@ -746,6 +746,55 @@ test("edit with sdxl-inpaint uses InpaintModelConditioning and records model/mas
   }
 })
 
+test("edit defaults masked new-prompt edits to strength 0.9", async () => {
+  const golden = readFileSync(GOLDEN_PNG)
+  const stub = await startStubComfy(golden)
+  const sessionDir = mkdtempSync(join(tmpdir(), "comfy-edit-default-strength-session-"))
+  const home = mkdtempSync(join(tmpdir(), "comfy-edit-default-strength-home-"))
+  try {
+    writeFileSync(join(sessionDir, "source.png"), golden)
+    writeFileSync(
+      join(sessionDir, "source.png.json"),
+      JSON.stringify({ seed: 5, prompt: "source prompt", model: "sdxl" }),
+    )
+    mkdirSync(join(home, "input"), { recursive: true })
+    writeFileSync(join(home, "input", "uploaded-1.png"), "")
+    const stubCfg: ComfyConfig = { ...cfg, home, baseUrl: stub.baseUrl }
+
+    const result = await edit(stubCfg, sessionDir, {
+      from: "source.png",
+      prompt: "a weathered piece of driftwood on the sand",
+      maskBox: { x: 16, y: 24, width: 100, height: 80 },
+      steps: 4,
+      seed: 12,
+      path: "out/driftwood.png",
+      autoStart: false,
+    })
+    const info = readRenderInfo(result.path)
+    assert.equal(info?.edit?.strength, 0.9)
+    assert.equal(result.strength, 0.9)
+    const sampler = Object.values(stub.graph()).find(
+      (node: any) => node.class_type === "KSampler",
+    ) as any
+    assert.equal(sampler.inputs.denoise, 0.9)
+
+    // Polish edits that inherit the source prompt still default to 0.35.
+    const polish = await edit(stubCfg, sessionDir, {
+      from: "source.png",
+      steps: 4,
+      seed: 12,
+      path: "out/polish.png",
+      autoStart: false,
+    })
+    const polishInfo = readRenderInfo(polish.path)
+    assert.equal(polishInfo?.edit?.strength, 0.35)
+  } finally {
+    await stub.close()
+    rmSync(sessionDir, { recursive: true, force: true })
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
 test("edit with ControlNet and mask uploads, cleans up and records metadata", async () => {
   const golden = readFileSync(GOLDEN_PNG)
   const stub = await startStubComfy(golden)
