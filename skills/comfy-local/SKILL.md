@@ -226,7 +226,9 @@ artifacts where text detection is unreliable.
 
 `comfy_mask({ from, shapes?, base?, invert?, grow?, feather?, overlay?, path? })`
 builds a white-on-black mask locally in PIL from supplied coordinates (no
-model/server, and **no object detection**). Shapes:
+model/server, and **no object detection**). Pass `shapes: [{...}]` (plural
+array, not just `shape:`) — e.g.
+`shapes: [{type:"ellipse", x:384, y:192, width:100, height:70}]`. Shapes:
 `{type:"box"|"rectangle"|"ellipse", x, y, width, height}` or
 `{type:"polygon", points:[[x,y],...]}`, with optional `op:"add"|"subtract"`;
 `base` combines an existing mask; `invert`/`grow`/`feather` post-process; default

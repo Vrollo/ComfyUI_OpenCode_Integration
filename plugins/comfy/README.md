@@ -389,7 +389,7 @@ and `replay_from` refuses cropped files.
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `from` | required | Source render (defines width/height); PNG/sidecar or `"last"`. |
-| `shapes` | `[]` | Array drawn in order: `{type: "box"|"rectangle"|"ellipse", x, y, width, height}` or `{type: "polygon", points: [[x,y], ...]}`, optional `op: "add"|"subtract"`. |
+| `shapes` | `[]` | Array drawn in order (plural key; `shape` is accepted as an alias): `{type: "box"|"rectangle"|"ellipse", x, y, width, height}` or `{type: "polygon", points: [[x,y], ...]}`, optional `op: "add"|"subtract"`. Example: `shapes: [{type: "ellipse", x: 384, y: 192, width: 100, height: 70}]`. |
 | `base` | — | Existing mask PNG (same size) to start from; shapes add/subtract on top. |
 | `invert` | `false` | Invert the final mask. |
 | `grow` | 0 | Dilate mask outward by N px. |

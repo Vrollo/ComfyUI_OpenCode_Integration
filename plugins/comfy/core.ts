@@ -4705,7 +4705,9 @@ export async function createMask(
   })
   const shapes = normalizeMaskShapes(input.shapes)
   if (!basePath && shapes.length === 0 && unionPaths.length === 0) {
-    throw new Error("Provide at least one shape (or a base/union mask) to create a mask.")
+    throw new Error(
+      'No mask shapes were provided. Pass shapes: [{type:"ellipse", x:384, y:192, width:100, height:70}] (plural "shapes" array) or base: "<mask.png>".',
+    )
   }
   const invert = input.invert === true
   const grow = Math.min(256, Math.max(0, Math.round(Number(input.grow ?? 0))))

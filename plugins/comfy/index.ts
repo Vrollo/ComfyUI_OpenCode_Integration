@@ -626,7 +626,44 @@ export default Plugin.define({
             shapes: {
               type: "array",
               description:
-                "Shapes drawn in order. White areas are replaced by edit/inpaint. Example: [{type:\"ellipse\", x:850, y:45, width:65, height:80}, {type:\"box\", x:1410, y:15, width:180, height:47}].",
+                "Shapes drawn in order (plural field name `shapes`; pass an array). White areas are replaced by edit/inpaint. Example: [{\"type\":\"ellipse\", \"x\":384, \"y\":192, \"width\":100, \"height\":70}].",
+              items: {
+                type: "object",
+                properties: {
+                  type: {
+                    type: "string",
+                    enum: ["box", "rectangle", "ellipse", "polygon"],
+                    description: "box/rectangle = filled rectangle, ellipse = filled ellipse (x,y,width,height bounds), polygon = filled polygon from points.",
+                  },
+                  op: {
+                    type: "string",
+                    enum: ["add", "subtract"],
+                    description: "add (default) paints white; subtract paints black to cut holes/regions out.",
+                  },
+                  x: { type: "number", description: "Left x in source pixels (box/rectangle/ellipse)." },
+                  y: { type: "number", description: "Top y in source pixels (box/rectangle/ellipse)." },
+                  width: { type: "number", description: "Width in pixels (box/rectangle/ellipse)." },
+                  height: { type: "number", description: "Height in pixels (box/rectangle/ellipse)." },
+                  points: {
+                    type: "array",
+                    minItems: 3,
+                    items: {
+                      type: "array",
+                      items: { type: "number" },
+                      minItems: 2,
+                      maxItems: 2,
+                    },
+                    description: "Polygon vertices as [x, y] pairs (at least 3).",
+                  },
+                },
+                required: ["type"],
+                additionalProperties: false,
+              },
+            },
+            shape: {
+              type: "array",
+              description:
+                "Alias for shapes: pass the same array of shape objects here if using singular `shape`; canonical field is `shapes`. Example: [{type:'ellipse', x:384, y:192, width:100, height:70}].",
               items: {
                 type: "object",
                 properties: {
@@ -692,14 +729,17 @@ export default Plugin.define({
         options: { codemode: true },
         execute: async (raw, context) => {
           const input = raw as Record<string, unknown>
+          const rawShapes = input.shapes ?? input.shape
+          const shapes =
+            rawShapes === undefined
+              ? undefined
+              : Array.isArray(rawShapes)
+                ? (rawShapes as MaskShape[])
+                : [rawShapes as MaskShape]
           const result = await createMask(cfg, sessionDir, {
             from: String(input.from ?? ""),
             base: input.base ? String(input.base) : undefined,
-            shapes: Array.isArray(input.shapes)
-              ? (input.shapes as MaskShape[])
-              : input.shapes === undefined
-                ? undefined
-                : (input.shapes as MaskShape[]),
+            shapes,
             invert: input.invert === true,
             grow: typeof input.grow === "number" ? input.grow : undefined,
             feather: typeof input.feather === "number" ? input.feather : undefined,
