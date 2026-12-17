@@ -547,6 +547,13 @@ conditioned on the image, not a pixel edit.
 | 0.60–0.80 | Repaint an object, keeping its silhouette. |
 | 0.90+ | Near redraw; the source mostly supplies layout. |
 
+To **add a new object inside a mask** (e.g. driftwood on a beach), pass a
+verified mask, a positive prompt describing the object plus placement and
+lighting, an explicit model (`flux3` or `sdxl-inpaint`), and
+`strength: 0.9` (0.85–0.95). Default `strength: 0.35` only polishes and often
+leaves the masked area looking unchanged; the edit result prints the effective
+`strength` and warns when the default is left on an explicit prompt.
+
 ### Masks
 
 - A mask PNG must be the **same size** as the source, white where the image may

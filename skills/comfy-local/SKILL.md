@@ -53,12 +53,20 @@ nothing after setup.
   or `comfy_remove({ from, mask, model: "flux3", count: 3 })` (same built-in
   removal prompt) OR explicitly call
   `comfy_edit({ from, mask, model: "flux3", prompt: "<clean background description>", strength: 0.85–0.95, steps: 30, seed: <one seed> })`.
+- **Add/replace content in a mask:** use `comfy_edit` with a verified `mask`
+  (or `mask_box`), a new positive `prompt` describing the object + placement +
+  lighting, `model: "flux3"` (or `"sdxl-inpaint"`), `strength: 0.9`, `steps: 30`,
+  and one seed per call. Example:
+  `comfy_edit({ from, mask, model: "flux3", prompt: "a weathered piece of driftwood lying on the wet sand at the high waterline, natural wood grain, matching lighting and shadows, photorealistic", strength: 0.9, steps: 30, seed: 10001 })`.
+  **`strength` must be 0.85–0.95 for adding/replacing/removing an object** —
+  omitting it leaves default 0.35, which only polishes and often produces a
+  masked area that still looks empty/unchanged.
 - **`comfy_edit` footguns:** omitted `prompt` reuses the source's recorded
   prompt (which may describe the object you want to remove!), omitted `model`
   reuses the source model (not automatically FLUX3), and omitted `strength`
   defaults to 0.35 (preserves the source). `comfy_edit` has **no `count`/batch**
   — one image per call; call once per seed. Always pass a positive replacement
-  prompt when removing/restyling.
+  prompt when removing/restyling, and check the returned `strength` line.
 - **Keyword names:** source is `from`; mask is `mask` (not `source_image` /
   `mask_path`). `comfy_remove` is always prompt-free; `comfy_edit` is not.
 

@@ -1053,7 +1053,7 @@ export default Plugin.define({
       editor.add({
         name: "comfy_edit",
         description:
-          "Edit an existing render with img2img: re-draw it at a chosen strength, optionally only inside a mask. Prompt, model, strength and seed default to the source when omitted — e.g. omitting model uses the source's model (not flux3), omitting prompt reuses the source prompt (which may describe the object you want to remove), and default strength 0.35 preserves the source. For object removal without FLUX3, prefer comfy_remove; to remove with FLUX3 you MUST pass model: 'flux3', a new positive prompt describing the clean background, strength 0.85–0.95, steps 30, and one seed per call (no count/batch). Use a mask (PNG or mask_boxes) to restrict changes. For larger masked changes, model sdxl-inpaint uses the dedicated SDXL inpainting checkpoint and requires a mask. On SDXL, control_image adds a ControlNet guide.",
+          "Edit an existing render with img2img: re-draw it at a chosen strength, optionally only inside a mask. Prompt, model, strength and seed default to the source when omitted — e.g. omitting model uses the source's model (not flux3), omitting prompt reuses the source prompt (which may describe the object you want to remove), and default strength 0.35 preserves the source. To ADD, replace or remove an object inside a mask, pass a new positive prompt describing the desired content AND strength 0.85–0.95 (model flux3 or sdxl-inpaint); default strength 0.35 only polishes and often leaves the masked area looking unchanged. For object removal without FLUX3, prefer comfy_remove; to remove with FLUX3 you MUST pass model: 'flux3', a new positive prompt describing the clean background, strength 0.85–0.95, steps 30, and one seed per call (no count/batch). Use a mask (PNG or mask_boxes) to restrict changes. For larger masked changes, model sdxl-inpaint uses the dedicated SDXL inpainting checkpoint and requires a mask. On SDXL, control_image adds a ControlNet guide.",
         input: {
           type: "object",
           properties: {
@@ -1065,7 +1065,7 @@ export default Plugin.define({
             prompt: {
               type: "string",
               description:
-                "What the result should look like. IMPORTANT: if omitted, the source's recorded prompt is reused, which may still describe the object you want to remove. Always pass a new positive prompt for removal/restyle (e.g. 'clean empty white sand beach, matching lighting and grain, no objects').",
+                "What the result should look like. IMPORTANT: if omitted, the source's recorded prompt is reused, which may still describe the object you want to remove. Always pass a new positive prompt for removal/restyle or for adding an object (e.g. 'a weathered piece of driftwood lying on the wet sand at the high waterline, natural wood grain, matching lighting and shadows, photorealistic').",
             },
             slug: {
               type: "string",
@@ -1092,7 +1092,7 @@ export default Plugin.define({
               minimum: 0.05,
               maximum: 0.95,
               description:
-                "Denoise strength. 0.15–0.3 = colour/light polish, 0.4–0.6 = meaningful restyle, 0.7+ = near redraw. Default 0.35; for masked object removal use 0.85–0.95 so the object is actually redrawn.",
+                "Denoise strength. 0.15–0.3 = colour/light polish, 0.4–0.6 = meaningful restyle, 0.7+ = near redraw. Default 0.35; for adding, replacing or removing an object inside a mask use 0.85–0.95 so the masked area actually changes (0.35 often leaves it looking empty/unchanged).",
             },
             steps: {
               type: "integer",
@@ -1302,6 +1302,11 @@ export default Plugin.define({
                   : "none"
           lines.push(`Mask: ${maskNote} | From: ${result.from}`)
           lines.push(`Saved to: ${result.path}`)
+          if (input.prompt && typeof input.strength !== "number" && result.strength <= 0.35) {
+            lines.push(
+              "Warning: strength defaulted to 0.35 (polish only). To add or replace content inside a mask, call comfy_edit again with strength: 0.9 (0.85–0.95).",
+            )
+          }
           return imageResult(lines.join("\n"), [result.path])
         },
       })
