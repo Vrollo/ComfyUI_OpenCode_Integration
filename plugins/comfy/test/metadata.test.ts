@@ -886,6 +886,16 @@ test("edit rejects missing, unknown and non-SDXL ControlNet requests", async () 
         }),
       /requires a mask/,
     )
+    await assert.rejects(
+      () =>
+        remove(localCfg, session, {
+          from: "source.png",
+          model: "not-a-model",
+          maskBox: { x: 0, y: 0, width: 4, height: 4 },
+          autoStart: false,
+        }),
+      /Unknown model/,
+    )
   } finally {
     rmSync(home, { recursive: true, force: true })
     rmSync(session, { recursive: true, force: true })

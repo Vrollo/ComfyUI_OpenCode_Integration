@@ -300,7 +300,9 @@ export interface MaskInput {
   from: string
   /** Optional existing mask PNG to start from (same size as source). */
   base?: string
-  /** Shapes drawn in order; default empty allowed when `base` is given. */
+  /** Additional mask PNGs OR'd into the result (same size as source). */
+  union?: string[]
+  /** Shapes drawn in order; default empty allowed when `base`/`union` is given. */
   shapes?: MaskShape[]
   invert?: boolean
   grow?: number
@@ -317,6 +319,7 @@ export interface MaskResult {
   overlay?: string
   width: number
   height: number
+  maskPixels: number
   shapes: number
   invert: boolean
   grow: number
@@ -436,6 +439,8 @@ export interface EditInput {
 
 export interface RemoveInput {
   from: string
+  /** Model family id; default sdxl-inpaint, pass flux3 for FLUX 3 masked removal. */
+  model?: string
   /** Optional override for the built-in background-continuation fill prompt. */
   prompt?: string
   /** Optional override for the built-in removal negatives. */
@@ -465,6 +470,8 @@ export interface EditResult {
   path: string
   from: string
   model: string
+  /** Effective prompt used (explicit or inherited from the source). */
+  prompt: string
   promptId: string
   seed: number
   width: number
@@ -4137,6 +4144,7 @@ export async function edit(
       path: finalPath,
       from: sourcePath,
       model: spec.label,
+      prompt,
       promptId,
       seed,
       width: size.width,
@@ -4475,8 +4483,21 @@ export async function remove(
   onProgress?: Progress,
 ): Promise<EditResult[]> {
   const count = Math.min(Math.max(Math.round(Number(input.count ?? 3) || 3), 1), 4)
+  const model = input.model ?? "sdxl-inpaint"
+  if (!MODELS[model]) {
+    throw new Error(`Unknown model "${model}". Available: ${Object.keys(MODELS).join(", ")}`)
+  }
   const sourcePath = resolveImageSource(sessionDir, input.from, "edit")
   const recorded = readRenderInfo(sourcePath)
+  const hasMaskArg =
+    (Boolean(input.mask) && input.mask !== "none" && input.mask !== "auto") ||
+    Boolean(input.maskBox) ||
+    Boolean(input.maskBoxes?.length)
+  if (!hasMaskArg && !(input.mask !== "none" && findConventionalMask(sessionDir, sourcePath))) {
+    throw new Error(
+      "comfy_remove requires a mask (mask, mask_box, mask_boxes, or a conventional <stem>_mask.png). Pass target: \"object description\" to auto-segment with SAM3.1, or use comfy_segment first (comfy_mask only draws exact known coordinates).",
+    )
+  }
   const stamp = Date.now()
   let baseSeed: number
   if (Number.isFinite(input.seed)) {
@@ -4502,7 +4523,7 @@ export async function remove(
         prompt,
         negativePrompt,
         slug: input.slug,
-        model: "sdxl-inpaint",
+        model,
         modelFile: input.modelFile,
         strength: input.strength ?? 0.95,
         steps: input.steps,
@@ -4598,11 +4619,13 @@ export function normalizeMaskShapes(raw: unknown): NormalizedMaskShape[] {
 
 const MASK_CREATE_SCRIPT = `
 import sys, json
-from PIL import Image, ImageDraw, ImageFilter
-src_path, base_path, dst_path, overlay_path, shapes_json, invert, grow, feather = sys.argv[1:]
+from PIL import Image, ImageChops, ImageDraw, ImageFilter
+src_path, base_path, dst_path, overlay_path, shapes_json, invert, grow, feather = sys.argv[1:9]
+union_json = sys.argv[9] if len(sys.argv) > 9 else "[]"
 invert = invert == "1"
 grow, feather = int(grow), int(feather)
 shapes = json.loads(shapes_json)
+union_paths = json.loads(union_json)
 src = Image.open(src_path).convert("RGB")
 W, H = src.size
 if base_path:
@@ -4625,6 +4648,11 @@ for shape in shapes:
     elif t == "polygon":
         pts = [(int(round(float(p[0]))), int(round(float(p[1])))) for p in shape["points"]]
         draw.polygon(pts, fill=fill)
+for extra_path in union_paths:
+    extra = Image.open(extra_path).convert("L")
+    if extra.size != (W, H):
+        raise SystemExit(f"union mask size {extra.size} does not match source {(W, H)}")
+    mask = ImageChops.lighter(mask, extra)
 if invert:
     mask = Image.eval(mask, lambda p: 255 - p)
 if grow > 0:
@@ -4638,7 +4666,8 @@ if overlay_path:
     red = Image.new("RGBA", (W, H), (255, 0, 0, 255))
     red.putalpha(alpha)
     Image.alpha_composite(src.convert("RGBA"), red).convert("RGB").save(overlay_path)
-print(json.dumps({"width": W, "height": H}))
+hist = mask.histogram()
+print(json.dumps({"width": W, "height": H, "maskPixels": int(sum(hist[128:]))}))
 `
 
 /**
@@ -4664,9 +4693,19 @@ export async function createMask(
       )
     }
   }
+  const unionPaths = (input.union ?? []).map((path) => {
+    const resolved = resolveImageSource(sessionDir, path, "mask")
+    const size = pngSize(readFileSync(resolved))
+    if (size?.width !== sourceSize.width || size?.height !== sourceSize.height) {
+      throw new Error(
+        `Union mask is ${size?.width ?? "?"}x${size?.height ?? "?"} but the source is ${sourceSize.width}x${sourceSize.height}.`,
+      )
+    }
+    return resolved
+  })
   const shapes = normalizeMaskShapes(input.shapes)
-  if (!basePath && shapes.length === 0) {
-    throw new Error("Provide at least one shape (or a base mask) to create a mask.")
+  if (!basePath && shapes.length === 0 && unionPaths.length === 0) {
+    throw new Error("Provide at least one shape (or a base/union mask) to create a mask.")
   }
   const invert = input.invert === true
   const grow = Math.min(256, Math.max(0, Math.round(Number(input.grow ?? 0))))
@@ -4684,8 +4723,9 @@ export async function createMask(
   const writeOverlay = input.overlay !== false
   const overlayPath = writeOverlay ? finalPath.replace(/\.png$/i, "-overlay.png") : ""
   await mkdir(dirname(finalPath), { recursive: true })
+  let maskPixels = 0
   try {
-    execFileSync(
+    const stdout = execFileSync(
       cfg.python,
       [
         "-c",
@@ -4698,9 +4738,15 @@ export async function createMask(
         invert ? "1" : "0",
         String(grow),
         String(feather),
+        JSON.stringify(unionPaths),
       ],
       { encoding: "utf8", timeout: 120_000 },
     )
+    try {
+      maskPixels = Number(JSON.parse(stdout.trim()).maskPixels) || 0
+    } catch {
+      // Mask is saved; only the pixel-count hint is unavailable.
+    }
   } catch (error) {
     throw new Error(`Mask creation failed (${cfg.python} + PIL): ${(error as Error).message}`)
   }
@@ -4711,6 +4757,7 @@ export async function createMask(
     ...(writeOverlay ? { overlay: overlayPath } : {}),
     width: outSize.width,
     height: outSize.height,
+    maskPixels,
     shapes: shapes.length,
     invert,
     grow,

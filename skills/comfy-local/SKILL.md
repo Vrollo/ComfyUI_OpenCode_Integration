@@ -21,18 +21,46 @@ nothing after setup.
 | --- | --- |
 | `comfy_generate` | Text-to-image with styles, LoRAs, ControlNet and batches; returns the saved PNG path(s). |
 | `comfy_edit` | img2img edit of an existing render, optionally masked, with optional SDXL ControlNet guide or dedicated `sdxl-inpaint` checkpoint; keeps size/prompt/seed. |
-| `comfy_remove` | Prompt-free masked object removal with `sdxl-inpaint`; 3 candidate fills by default, optional prompt override. |
+| `comfy_remove` | Prompt-free object removal: pass `target: "beach ball"` to auto-segment with SAM3.1 and remove in one call, or pass a verified mask; 3 candidate fills by default. Optional `model: "flux3"`. |
 | `comfy_reference` | Generate on FLUX3/FLUX2 from 1–4 references; optional multi-view sheet. |
 | `comfy_upscale` | Resample an existing render (2x/4x ESRGAN); same image, more pixels. |
 | `comfy_pixelate` | True pixel art: logical grid + palette + nearest-neighbour; no model load. |
 | `comfy_posterize` | Full-resolution colour bands: levels/palette + optional dither/edges; no model load. |
 | `comfy_crop` | Local crop/scale for poster/flyer framing: box or aspect+anchor, optional output size. |
-| `comfy_mask` | Local PIL mask builder: boxes/rectangles/ellipses/polygons, add/subtract, base, invert/grow/feather, overlay preview; defaults to `<source>_mask.png`. |
-| `comfy_segment` | Auto-segment objects with native SAM3.1 from text/bbox/point prompts → mask PNG + red overlay preview. |
+| `comfy_mask` | Local PIL **coordinate** mask drawer (does NOT detect objects): boxes/ellipses/polygons, add/subtract, base, invert/grow/feather; only for exact known pixel coords or refining a segment mask. |
+| `comfy_segment` | **Preferred for text-described objects**: native SAM3.1 auto-segments from text/bbox/point prompts → mask PNG + red overlay preview. |
 | `comfy_list` | Recent renders with prompt, seed, model and size. |
 | `comfy_metadata` | Read a render's metadata (prompt/seed/model/size/kind/sidecar) from a PNG, `.png.json`, bare filename, or `"last"`. |
 | `comfy_status` | Server state, queue depth, idle timer, models + `modelDiscovery` loader files from `/object_info`, resolved output dir. |
 | `comfy_stop_server` | Stop ComfyUI to free VRAM; the next render restarts it. Idle auto-stop defaults to 15 min. |
+
+## Tool selection (important for local/small models)
+
+- **Remove an object (one call):** `comfy_remove({ from, target: "beach ball" })`
+  auto-runs SAM3.1 segmentation, best-effort unions a `<target> shadow` pass so
+  cast shadows/contact edges don't ghost, writes/overwrites the sibling
+  `<source>_mask.png` + red overlay, then removes the object with `sdxl-inpaint`
+  and returns 3 candidates. If you need to review or refine the mask first, call
+  `comfy_segment({ from, prompt: "beach ball" })`, inspect the red overlay, then
+  `comfy_remove({ from, mask: "<generated-mask.png>" })`.
+- **`comfy_mask` does NOT detect objects.** It only draws shapes at coordinates
+  you supply. Never use it to "find" an object from vision or guess coordinates
+  for a text-described subject; when a mask is bad or missing, use
+  `comfy_segment` instead (or `target` on `comfy_remove`). Use `comfy_mask`
+  only for exact known pixel shapes, manual thin artifacts, or refining an
+  existing segment mask via `base`.
+- **FLUX3 removal:** use `comfy_remove({ from, target: "beach ball", model: "flux3", count: 3 })`
+  or `comfy_remove({ from, mask, model: "flux3", count: 3 })` (same built-in
+  removal prompt) OR explicitly call
+  `comfy_edit({ from, mask, model: "flux3", prompt: "<clean background description>", strength: 0.85–0.95, steps: 30, seed: <one seed> })`.
+- **`comfy_edit` footguns:** omitted `prompt` reuses the source's recorded
+  prompt (which may describe the object you want to remove!), omitted `model`
+  reuses the source model (not automatically FLUX3), and omitted `strength`
+  defaults to 0.35 (preserves the source). `comfy_edit` has **no `count`/batch**
+  — one image per call; call once per seed. Always pass a positive replacement
+  prompt when removing/restyling.
+- **Keyword names:** source is `from`; mask is `mask` (not `source_image` /
+  `mask_path`). `comfy_remove` is always prompt-free; `comfy_edit` is not.
 
 Typical call:
 
@@ -124,27 +152,38 @@ mark `upscale.tiled` when tiled. It never
 runs the prompt, so the composition survives. Upscaled files are labelled
 `UPSCALE <n>x` in `comfy_list` and rejected by `replay_from`.
 
-`comfy_edit({ from, prompt?, strength?, mask?, mask_box?, ... })` re-renders an
-existing image. Size, prompt, model and seed default to the source. `strength`
-0.1–0.25 is a polish pass, 0.6–0.8 repaints an object. A mask PNG (white = edit,
-same size as the source) or `mask_box: {x,y,width,height}` restricts the change;
-a `<source-stem>_mask.png` next to the source or in `art/masks/` is picked up
-automatically. `mask_feather` defaults to 12 px for boxes. Edited files are
-labelled `EDIT …` and rejected by `replay_from` — edit the source again instead.
-For larger masked edits pass `model: "sdxl-inpaint"` (dedicated 9-channel SDXL
-inpainting checkpoint, `InpaintModelConditioning` with soft mask); it requires a mask — pass `mask`
-or `mask_box` (or a conventional sibling mask), or it errors. It is edit-only,
-not a `comfy_generate` model, and does not accept ControlNet yet.
+`comfy_edit({ from, prompt?, strength?, model?, mask?, mask_box?, mask_boxes?, ... })`
+re-renders an existing image. Size, prompt, model, strength and seed default to
+the source when omitted — pass `model: "flux3"` explicitly for FLUX3 and a new
+prompt for any real change; omitting `prompt` reuses the source prompt (often
+describing the object you want to remove) and default `strength: 0.35` preserves
+the source. One image per call: no `count`/batch; call once per seed.
+`strength` 0.1–0.25 is a polish pass, 0.6–0.8 repaints an object, 0.85–0.95
+for masked removal. A mask PNG (white = edit, same size as the source) or
+`mask_box`/`mask_boxes` restricts the change; a `<source-stem>_mask.png` next
+to the source or in `art/masks/` is picked up automatically. Edited files are
+labelled `EDIT …` and rejected by `replay_from` — edit the source again
+instead. `model: "sdxl-inpaint"` is the dedicated 9-channel SDXL inpainting
+checkpoint and requires a mask; it is edit-only and does not accept ControlNet
+yet.
 
-`comfy_remove({ from, mask?, mask_box?, mask_boxes?, count?, prompt?, ... })` removes an object
-without a prompt: mask the object and `sdxl-inpaint` fills matching background.
-Defaults: `count: 3` candidate fills (seeds offset from source seed), `strength:
-0.95`, `mask_grow: 12`, `mask_feather: 4`, built-in background-continuation
-prompt and removal negatives. The grow/feather defaults keep the soft blend on
-surrounding background for tight object/SAM3 masks (pass explicit values to
-override; avoid high feather on exact outlines — it can leave ghost edges). Optional `prompt`/`negative_prompt` override for difficult scenes.
-Outputs are `<timestamp>-<slug>-remove-01.png` etc., metadata `kind: "remove"`,
-`comfy_list` label `REMOVE`, refused by `replay_from`.
+`comfy_remove({ from, target?, mask?, mask_box?, mask_boxes?, model?, count?, prompt?, ... })`
+removes an object without a prompt. Easiest is `target: "beach ball"`: it runs
+SAM3.1 segmentation internally (also best-effort unions a `<target> shadow`
+pass to catch cast shadows/contact edges, then writes/overwrites
+`<stem>_mask.png` + red overlay) and removes the object, so no `comfy_mask` or
+coordinates are needed. Alternatively pass a verified `mask`/`mask_box`/`mask_boxes` or rely on
+an auto-detected sibling `<stem>_mask.png`; `target` is mutually exclusive with
+explicit masks. Default model is `sdxl-inpaint`; pass `model: "flux3"` to use
+the FLUX 3 masked edit graph with the same built-in removal
+prompt/negatives. Defaults: `count: 3` candidate fills (seeds offset from
+source seed), `strength: 0.95`, `mask_grow: 12`, `mask_feather: 4`,
+built-in background-continuation prompt and removal negatives. The grow/feather
+defaults keep the soft blend on surrounding background for tight object/SAM3
+masks (pass explicit values to override; avoid high feather on exact outlines —
+it can leave ghost edges). Optional `prompt`/`negative_prompt` override for
+difficult scenes. Outputs are `<timestamp>-<slug>-remove-01.png` etc., metadata
+`kind: "remove"`, `comfy_list` label `REMOVE`, refused by `replay_from`.
 
 `comfy_reference({ reference: ["a.png", "b.png"], prompt, ... })` generates a
 new scene on FLUX3 (quality) or FLUX2 (fast drafts) while keeping a
@@ -177,22 +216,24 @@ exactly). No model/server; `kind: "crop"` is refused by `replay_from`.
 `comfy_segment({ from, prompt?, bbox?, bboxes?, positive_points?, negative_points?, threshold?, refine_iterations?, individual_masks?, path?, overlay? })`
 auto-segments objects with ComfyUI's native SAM3.1 (`SAM3_Detect` +
 `sam3.1_multiplex_fp16.safetensors` in `models/checkpoints`, no extra Python
-libraries). Give at least one of a text prompt (`"beach ball"`), a bbox/bboxes
-hint, or positive points (negative points optional). Writes a white-on-black
-mask (default `<source>_mask.png` sibling, auto-detected by edit/remove) + red
-overlay preview, reports white-pixel count, and warns if empty (lower threshold
-or add bbox/point). Use `comfy_mask` with `base` to add missing areas like a
-shadow, grow/feather, or for arbitrary thin artifacts where text detection is
-unreliable.
+libraries). This is the preferred automatic mask tool: give a text prompt
+(`"beach ball"`), a bbox/bboxes hint, or positive points (negative points
+optional). Writes a white-on-black mask (default `<source>_mask.png` sibling,
+auto-detected by edit/remove) + red overlay preview, reports white-pixel count,
+and warns if empty (lower threshold or add bbox/point). Use `comfy_mask` with
+`base` to add missing areas like a shadow, grow/feather, or for arbitrary thin
+artifacts where text detection is unreliable.
 
 `comfy_mask({ from, shapes?, base?, invert?, grow?, feather?, overlay?, path? })`
-builds a white-on-black mask locally in PIL (no model/server). Shapes:
+builds a white-on-black mask locally in PIL from supplied coordinates (no
+model/server, and **no object detection**). Shapes:
 `{type:"box"|"rectangle"|"ellipse", x, y, width, height}` or
 `{type:"polygon", points:[[x,y],...]}`, with optional `op:"add"|"subtract"`;
 `base` combines an existing mask; `invert`/`grow`/`feather` post-process; default
 saves `<source>_mask.png` next to the source (auto-detected by edit/remove) and a
-red `<mask>-overlay.png` preview. Use it to turn visual regions into
-pixel-accurate masks instead of guessing coordinates or hand-writing PNGs.
+red `<mask>-overlay.png` preview. Use it only for exact known coordinates,
+manual refinement of a segment mask via `base`, or thin artifacts — for a
+text-described object use `comfy_segment` instead.
 `mask_boxes: [{x,y,width,height}, ...]` is also accepted directly by
 `comfy_edit`/`comfy_remove` as a union of rectangular regions (mutually
 exclusive with `mask`/`mask_box`).
@@ -393,11 +434,12 @@ pass (small-subject faces lose their eyes at the 2048 cap; the SDXL inpaint
 checkpoint #1 is now available), a reference-based face/head swap tool
 (`comfy_faceswap`, planned #36, not built yet; face-only default with a
 face+hair option), reference-image-guided masked replacement/insertion
-(planned #38), native SAM3.1 automatic segmentation (`comfy_segment`, planned
-#40 — implemented: native SAM3.1 `comfy_segment`, no extra Python libraries),
-and GroundingDINO/Florence-2 + SAM2 fallback (planned #41,
-only if #40 is insufficient; custom-node venv dependencies). Manual
-`comfy_mask` remains the permanent fallback/refinement path. A separate
+(planned #38), native SAM3.1 automatic segmentation (`comfy_segment` implemented
+with no extra Python libraries; `comfy_remove` accepts `target` to auto-segment
+and remove in one call), and GroundingDINO/Florence-2 + SAM2 fallback (planned
+#41, only if #40 is insufficient; custom-node venv dependencies). Manual
+`comfy_mask` draws coordinates only and remains the refinement/thin-artifact
+fallback; never guess object coordinates with it — use `comfy_segment` instead. A separate
 vector/SVG generation
 tool is under investigation for editable, text-accurate layouts. Text generation
 and in-image lettering is also a future investigation (#35): compare a

@@ -20,7 +20,7 @@
  *   COMFYUI_LOG, COMFYUI_START_TIMEOUT_MS, COMFYUI_GENERATION_TIMEOUT_MS
  */
 import { Plugin } from "@opencode/plugin"
-import { readFileSync } from "node:fs"
+import { readFileSync, unlinkSync } from "node:fs"
 import { basename, extname, resolve } from "node:path"
 import {
   ASPECTS,
@@ -609,7 +609,7 @@ export default Plugin.define({
       editor.add({
         name: "comfy_mask",
         description:
-          "Create or update a white-on-black mask PNG locally with PIL (no model or server) from boxes, ellipses and polygons, with optional base mask, subtract shapes, invert, grow and feather. Writes the mask and a red translucent overlay preview; defaults to <source-stem>_mask.png next to the source so comfy_edit/comfy_remove pick it up automatically. Use this instead of hand-writing PNG masks; shape coordinates are in source pixels.",
+          "Create or update a white-on-black mask PNG locally with PIL (no model or server) from boxes, ellipses and polygons, with optional base mask, subtract shapes, invert, grow and feather. This tool does NOT detect or look at objects in the image; it only draws coordinates you supply. Use ONLY for exact known pixel coordinates or refining an existing mask (via base). If you want to mask an object by description (e.g. 'beach ball'), do NOT guess coordinates — use comfy_segment instead (or pass target to comfy_remove). Writes the mask and a red translucent overlay preview; defaults to <source-stem>_mask.png.",
         input: {
           type: "object",
           properties: {
@@ -722,7 +722,7 @@ export default Plugin.define({
       editor.add({
         name: "comfy_segment",
         description:
-          "Segment an object or region in an image automatically with ComfyUI's native SAM3.1 (text prompt, bounding-box hint, or point prompts; no custom nodes or extra Python libraries). Returns a white-on-black mask PNG plus a red overlay preview, ready for comfy_edit/comfy_remove or further refinement with comfy_mask. Uses the SAM3 checkpoint in models/checkpoints (sam3.1_multiplex_fp16.safetensors).",
+          "PREFERRED way to create a mask for an object described in text or a rough region: segment automatically with ComfyUI's native SAM3.1 using a text prompt (e.g. 'beach ball'), bbox hint, or point prompts. Returns a white-on-black mask PNG + red overlay preview for review, ready for comfy_remove/comfy_edit; refine missing bits with comfy_mask base. No custom nodes or extra Python libraries; uses sam3.1_multiplex_fp16.safetensors in models/checkpoints.",
         input: {
           type: "object",
           properties: {
@@ -1013,7 +1013,7 @@ export default Plugin.define({
       editor.add({
         name: "comfy_edit",
         description:
-          "Edit an existing render with img2img: re-draw it at a chosen strength, optionally only inside a mask. Keeps the source's size, prompt, model and seed unless overridden. Use a mask (PNG or mask_box) to recolour one object without touching the rest; use a low strength for a polish pass and a higher one for a restyle. For larger masked changes, model sdxl-inpaint uses the dedicated SDXL inpainting checkpoint and requires a mask. On SDXL, control_image adds a ControlNet guide (sketch/line art) to lock structure while recolouring or restyling.",
+          "Edit an existing render with img2img: re-draw it at a chosen strength, optionally only inside a mask. Prompt, model, strength and seed default to the source when omitted — e.g. omitting model uses the source's model (not flux3), omitting prompt reuses the source prompt (which may describe the object you want to remove), and default strength 0.35 preserves the source. For object removal without FLUX3, prefer comfy_remove; to remove with FLUX3 you MUST pass model: 'flux3', a new positive prompt describing the clean background, strength 0.85–0.95, steps 30, and one seed per call (no count/batch). Use a mask (PNG or mask_boxes) to restrict changes. For larger masked changes, model sdxl-inpaint uses the dedicated SDXL inpainting checkpoint and requires a mask. On SDXL, control_image adds a ControlNet guide.",
         input: {
           type: "object",
           properties: {
@@ -1025,7 +1025,7 @@ export default Plugin.define({
             prompt: {
               type: "string",
               description:
-                "What the result should look like. Defaults to the prompt recorded with the source.",
+                "What the result should look like. IMPORTANT: if omitted, the source's recorded prompt is reused, which may still describe the object you want to remove. Always pass a new positive prompt for removal/restyle (e.g. 'clean empty white sand beach, matching lighting and grain, no objects').",
             },
             slug: {
               type: "string",
@@ -1040,7 +1040,7 @@ export default Plugin.define({
               type: "string",
               enum: ["z-image-turbo", "sdxl", "sdxl-inpaint", "flux3", "flux2"],
               description:
-                "Defaults to the source's model. sdxl-inpaint is the dedicated SDXL inpainting checkpoint and requires a mask (mask or mask_box, or an auto-detected <stem>_mask.png).",
+                "Defaults to the source's model (NOT automatically flux3). Pass model: 'flux3' explicitly to edit with FLUX 3; sdxl-inpaint is the dedicated inpainting checkpoint and requires a mask.",
             },
             model_file: {
               type: "string",
@@ -1052,7 +1052,7 @@ export default Plugin.define({
               minimum: 0.05,
               maximum: 0.95,
               description:
-                "Denoise strength. 0.15–0.3 = colour/light polish, 0.4–0.6 = meaningful restyle, 0.7+ = near redraw. Default 0.35.",
+                "Denoise strength. 0.15–0.3 = colour/light polish, 0.4–0.6 = meaningful restyle, 0.7+ = near redraw. Default 0.35; for masked object removal use 0.85–0.95 so the object is actually redrawn.",
             },
             steps: {
               type: "integer",
@@ -1162,7 +1162,7 @@ export default Plugin.define({
             seed: {
               type: "integer",
               description:
-                "Defaults to the source's seed, so the same edit is reproducible.",
+                "Defaults to the source's seed, so the same edit is reproducible. comfy_edit produces ONE image per call (no count/batch); call once per seed for variations.",
             },
             seed_from: {
               type: "string",
@@ -1238,6 +1238,10 @@ export default Plugin.define({
             `Edited ${result.width}x${result.height} with ${result.model} at strength ${result.strength} in ${seconds}s.`,
             `Seed: ${result.seed}${seedNote} | Steps: ${result.steps} | Prompt id: ${result.promptId}`,
           ]
+          if (result.prompt) {
+            const shown = result.prompt.length > 180 ? `${result.prompt.slice(0, 177)}...` : result.prompt
+            lines.push(`Prompt: "${shown}"`)
+          }
           if (result.style) lines.push(`Style: ${result.style}`)
           if (result.negativePreset) {
             lines.push(`Negative preset: ${result.negativePreset}`)
@@ -1265,7 +1269,7 @@ export default Plugin.define({
       editor.add({
         name: "comfy_remove",
         description:
-          "Remove an object from an existing image without writing a prompt: mask the object (PNG or mask_box) and the local SDXL inpainting model fills the region with matching background. Generates 3 candidate variations by default so you can pick the cleanest fill; defaults grow tight masks by 12 px and feather by 4 px so object-shaped/SAM3 masks do not leave ghost fringes. Optional prompt override for unusual cases. Uses sdxl-inpaint and requires a mask; outputs are labelled REMOVE.",
+          "Remove an object from an existing image without writing a prompt. Easiest: pass target: 'beach ball' — the tool auto-segments it with SAM3.1, also auto-unions a nearby cast-shadow pass ('<target> shadow'), writes/overwrites the sibling mask + overlay, and then removes it; no comfy_mask or manual coordinates needed. Alternatively pass a verified mask/mask_box/mask_boxes or rely on an existing sibling <stem>_mask.png. Defaults: count 3 candidate fills, model sdxl-inpaint, strength 0.95, mask_grow 12, mask_feather 4, built-in removal prompt/negatives. Pass model: 'flux3' for FLUX 3 masked removal with the same built-in prompt. Always required: a mask or target. Outputs labelled REMOVE.",
         input: {
           type: "object",
           properties: {
@@ -1273,6 +1277,17 @@ export default Plugin.define({
               type: "string",
               description:
                 "Source render: PNG path (or its .png.json), relative to the session directory, or \"last\".",
+            },
+            target: {
+              type: "string",
+              description:
+                "Text description of the object to remove (e.g. 'beach ball'). When set, comfy_remove automatically runs SAM3.1 segmentation to create the mask + overlay (also best-effort unions a nearby '<target> shadow' pass so cast shadows/contact edges don't ghost), then removes it. Mutually exclusive with explicit mask/mask_box/mask_boxes.",
+            },
+            model: {
+              type: "string",
+              enum: ["sdxl-inpaint", "flux3", "flux2", "sdxl", "z-image-turbo"],
+              description:
+                "Removal engine. Default sdxl-inpaint (prompt-free SDXL inpainting checkpoint). Use 'flux3' for FLUX 3 removal with the same built-in prompt/negatives; no extra prompt needed.",
             },
             mask: {
               type: "string",
@@ -1387,12 +1402,101 @@ export default Plugin.define({
           const input = raw as Record<string, unknown>
           const box = input.mask_box as Record<string, unknown> | undefined
           const maskBoxes = parseMaskBoxes(input.mask_boxes)
+          const target = input.target ? String(input.target).trim() : undefined
+          if (target && (input.mask || box || maskBoxes?.length)) {
+            throw new Error("Pass either target or mask/mask_box/mask_boxes, not both.")
+          }
+          let autoSegment:
+            | {
+                prompt: string
+                mask: string
+                overlay?: string
+                maskPixels: number
+                shadowIncluded: boolean
+              }
+            | undefined
+          if (target) {
+            const seg = await segment(
+              cfg,
+              sessionDir,
+              {
+                from: String(input.from ?? ""),
+                prompt: target,
+                overlay: true,
+                autoStart: input.auto_start === false ? false : true,
+                signal: context.signal,
+              },
+              (status) => context.progress({ status }),
+            )
+            const chosen = seg.masks[0]
+            if (!chosen || chosen.maskPixels === 0) {
+              throw new Error(
+                `SAM3.1 segmentation produced an empty mask for target "${target}". Try a different target prompt or use comfy_segment with a bbox/point hint.`,
+              )
+            }
+            let maskPath = chosen.path
+            let overlayPath = chosen.overlay
+            let maskPixels = chosen.maskPixels
+            let shadowIncluded = false
+            // Text prompts often return only the object, not its cast shadow/contact
+            // edge; leftover shadows can make the inpaint invent dark artifacts.
+            // Best-effort: segment "<target> shadow" and union it when it is small
+            // and plausibly part of the same removal, then rewrite the same mask+overlay.
+            if (!/\bshadow\b/i.test(target)) {
+              const shadowPath = chosen.path.replace(/\.png$/i, "-shadow.tmp.png")
+              try {
+                const shadowSeg = await segment(cfg, sessionDir, {
+                  from: seg.from,
+                  prompt: `${target} shadow`,
+                  overlay: false,
+                  path: shadowPath,
+                  autoStart: input.auto_start === false ? false : true,
+                  signal: context.signal,
+                })
+                const shadowMask = shadowSeg.masks[0]
+                if (
+                  shadowMask &&
+                  shadowMask.maskPixels >= 16 &&
+                  shadowMask.maskPixels <= Math.max(64, chosen.maskPixels * 0.9)
+                ) {
+                  const merged = await createMask(cfg, sessionDir, {
+                    from: seg.from,
+                    base: chosen.path,
+                    union: [shadowPath],
+                    overlay: true,
+                    path: chosen.path,
+                  })
+                  maskPath = merged.path
+                  overlayPath = merged.overlay
+                  maskPixels = merged.maskPixels
+                  shadowIncluded = true
+                }
+              } catch (error) {
+                if (context.signal?.aborted) throw error
+                // Shadow refinement is best-effort; keep the primary object mask.
+              } finally {
+                try {
+                  unlinkSync(shadowPath)
+                } catch {
+                  // Temp mask already removed.
+                }
+              }
+            }
+            autoSegment = {
+              prompt: target,
+              mask: maskPath,
+              ...(overlayPath ? { overlay: overlayPath } : {}),
+              maskPixels,
+              shadowIncluded,
+            }
+          }
           const results = await remove(
             cfg,
             sessionDir,
             {
               from: String(input.from ?? ""),
-              mask: input.mask ? String(input.mask) : undefined,
+              model: input.model ? String(input.model) : undefined,
+              mask: autoSegment ? autoSegment.mask : input.mask ? String(input.mask) : undefined,
               maskBox: box
                 ? {
                     x: Number(box.x),
@@ -1434,6 +1538,11 @@ export default Plugin.define({
           } else {
             lines.push(`Steps: ${first.steps} | Seeds: ${results.map((r) => r.seed).join(", ")}`)
           }
+          if (autoSegment) {
+            lines.push(
+              `Auto-segment: "${autoSegment.prompt}"${autoSegment.shadowIncluded ? " (+ shadow)" : ""} -> ${autoSegment.mask} (${autoSegment.maskPixels} white px)${autoSegment.overlay ? ` | Overlay: ${autoSegment.overlay}` : ""}`,
+            )
+          }
           const maskNote =
             first.mask?.kind === "file"
               ? `${first.mask.auto ? "auto " : ""}${first.mask.path}`
@@ -1451,7 +1560,9 @@ export default Plugin.define({
               lines.push(`  ${result.path} (seed ${result.seed})`)
             }
           }
-          return imageResult(lines.join("\n"), results.map((result) => result.path))
+          const paths = results.map((result) => result.path)
+          if (autoSegment?.overlay) paths.push(autoSegment.overlay)
+          return imageResult(lines.join("\n"), paths)
         },
       })
 
