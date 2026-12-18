@@ -501,7 +501,9 @@ pass (small-subject faces lose their eyes at the 2048 cap; the SDXL inpaint
 checkpoint #1 is now available), a reference-based face/head swap tool
 (`comfy_faceswap`, planned #36, not built yet; face-only default with a
 face+hair option), reference-image-guided masked replacement/insertion
-(planned #38), native SAM3.1 automatic segmentation (`comfy_segment` implemented
+(planned #38), two-image composite (`comfy_composite`, planned #42, not built
+yet; local top/bottom or left/right merge of independently generated styled
+images), native SAM3.1 automatic segmentation (`comfy_segment` implemented
 with no extra Python libraries; `comfy_remove` accepts `target` to auto-segment
 and remove in one call), and the GroundingDINO + SAM2 fallback engine
 (`comfy_segment({ engine: "grounding-sam2" })`, implemented #41 with native
