@@ -477,8 +477,9 @@ face+hair option), reference-image-guided masked replacement/insertion
 with no extra Python libraries; `comfy_remove` accepts `target` to auto-segment
 and remove in one call), and the GroundingDINO + SAM2 fallback engine
 (`comfy_segment({ engine: "grounding-sam2" })`, implemented #41 with native
-transformers in the ComfyUI venv; live verification pending optional weight
-download). Manual `comfy_mask` draws coordinates only and remains the
+transformers in the ComfyUI venv; live-verified with local weights — clear
+object prompts work; small/low-contrast phrases like `shadow` can mis-ground, so
+inspect the overlay and refine with `comfy_mask` when needed). Manual `comfy_mask` draws coordinates only and remains the
 refinement/thin-artifact fallback; never guess object coordinates with it — use
 `comfy_segment` instead. A separate
 vector/SVG generation
