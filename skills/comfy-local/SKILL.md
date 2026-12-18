@@ -52,6 +52,11 @@ nothing after setup.
 - Keep image sessions short: start a fresh session or compact history after big
   tool outputs/screenshots; weak local models can forget tool names in very long
   chats. Use explicit phrasing: "Use `comfy_generate`; do not use curl/Python."
+- If available, run image sessions under the dedicated primary agent
+  `image-designer` (global template: `~/.config/opencode/agents/image-designer.md`,
+  documented in the plugin README). It denies shell/edit/web tools and restricts
+  the model to `comfy_*` image work. The plugin install does not create agents
+  automatically; copy the README template if it is not present.
 
 ## Tool selection (important for local/small models)
 
