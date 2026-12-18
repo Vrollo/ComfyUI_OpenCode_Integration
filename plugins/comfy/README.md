@@ -26,7 +26,7 @@ opencode service restart
 | `comfy_pixelate` | Turn a render into true pixel art: logical grid + palette + nearest-neighbour. |
 | `comfy_posterize` | Full-resolution colour quantization: levels or palette, dither/edges; poster and print looks. |
 | `comfy_crop` | Local crop/scale helper: exact box or aspect/anchor crop, optional output width/height; poster and flyer framing. |
-| `comfy_mask` | Local **coordinate** mask drawer (PIL, no object detection): boxes/ellipses/polygons, add/subtract, base, invert/grow/feather, overlay; for exact known pixel coords or refining a segment mask. |
+| `comfy_mask` | Local **coordinate** mask drawer (PIL, no object detection): boxes/ellipses/polygons, add/subtract, base, union, invert/grow/feather, overlay, and labeled coordinate-grid preview (`grid: true`); for exact known pixel coords or refining a segment mask. |
 | `comfy_segment` | Preferred automatic mask tool: native SAM3.1 (text/bbox/point prompts) → mask PNG + red overlay preview; optional `engine: "grounding-sam2"` fallback (GroundingDINO + SAM2 via Hugging Face transformers in the ComfyUI venv). |
 | `comfy_list` | Recent renders, newest first, with prompt/seed/model/size. |
 | `comfy_metadata` | Read a render's metadata (prompt, seed, model, size, kind, sidecar) from a PNG or `.png.json`; bare filenames resolve in output dir/`art/comfy`, or `"last"`. |
@@ -274,6 +274,13 @@ await tools.comfy_mask({
   path: "art/comfy/combined_mask.png",
 })
 
+// Coordinate grid preview: labeled x/y lines for choosing box/ellipse coordinates
+await tools.comfy_mask({
+  from: "art/comfy/beach-scene.png",
+  grid: true,
+  grid_spacing: 100,
+})
+
 // True pixel art: 128x128 logical grid, 64 colours, 8x nearest-neighbour
 await tools.comfy_pixelate({
   from: "art/comfy/lora-test/pixel-lora.png",
@@ -391,6 +398,12 @@ RealESRGAN_x4plus) in **51.0 s**, 25 MB PNG. Result/metadata carry
 Local PIL only, no model/server. `kind: "crop"`; `comfy_list` labels it `CROP`,
 and `replay_from` refuses cropped files.
 
+`comfy_mask({ from, shapes?, shape?, base?, union?, invert?, grow?, feather?, overlay?, grid?, grid_spacing?, path? })`
+builds masks locally in PIL (no model/server). Set `grid: true` to also save a
+labeled coordinate-grid preview `<source-stem>_grid.png` for choosing
+box/ellipse coordinates; calling with `grid: true` and no shapes/base/union
+creates only the grid preview.
+
 `comfy_mask` options:
 
 | Option | Default | Meaning |
@@ -403,6 +416,8 @@ and `replay_from` refuses cropped files.
 | `grow` | 0 | Dilate mask outward by N px. |
 | `feather` | 0 | Gaussian-blur mask edge by N px. |
 | `overlay` | `true` | Also write a red translucent preview `<mask>-overlay.png`. |
+| `grid` | `false` | Also write a labeled coordinate-grid preview `<source-stem>_grid.png` (yellow major lines every `grid_spacing`, faint half-spacing lines, `x=` labels top, `y=` labels left). With no shapes/base/union, creates only the grid preview. |
+| `grid_spacing` | `100` | Grid spacing in source pixels when `grid` is true (10–1000). |
 | `path` | `<source-dir>/<source-stem>_mask.png` | Output mask PNG. Default is the sibling mask `comfy_edit`/`comfy_remove` auto-detect (overwrites existing default mask; pass `path` for alternates). |
 
 Local PIL only, no model/server. Returns the mask and overlay paths plus PNG

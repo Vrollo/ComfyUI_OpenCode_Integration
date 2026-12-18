@@ -27,7 +27,7 @@ nothing after setup.
 | `comfy_pixelate` | True pixel art: logical grid + palette + nearest-neighbour; no model load. |
 | `comfy_posterize` | Full-resolution colour bands: levels/palette + optional dither/edges; no model load. |
 | `comfy_crop` | Local crop/scale for poster/flyer framing: box or aspect+anchor, optional output size. |
-| `comfy_mask` | Local PIL **coordinate** mask drawer (does NOT detect objects): boxes/ellipses/polygons, add/subtract, base, invert/grow/feather; only for exact known pixel coords or refining a segment mask. |
+| `comfy_mask` | Local PIL **coordinate** mask drawer (does NOT detect objects): boxes/ellipses/polygons, add/subtract, base, union, invert/grow/feather, plus labeled coordinate-grid preview (`grid: true`); only for exact known pixel coords/refinement. |
 | `comfy_segment` | **Preferred for text-described objects**: native SAM3.1 auto-segments from text/bbox/point prompts → mask PNG + overlay; optional `engine: "grounding-sam2"` fallback (GroundingDINO text→boxes + SAM2 masks via transformers in ComfyUI venv). |
 | `comfy_list` | Recent renders with prompt, seed, model and size. |
 | `comfy_metadata` | Read a render's metadata (prompt/seed/model/size/kind/sidecar) from a PNG, `.png.json`, bare filename, or `"last"`. |
@@ -49,6 +49,12 @@ nothing after setup.
   `comfy_segment` instead (or `target` on `comfy_remove`). Use `comfy_mask`
   only for exact known pixel shapes, manual thin artifacts, or refining an
   existing segment mask via `base`.
+- **Unsure of pixel positions?** Call `comfy_mask({ from, grid: true, grid_spacing: 100 })`
+  first to get `<source-stem>_grid.png` with `x=` labels across the top and `y=`
+  labels down the left (yellow lines every 100 px, faint 50 px lines), then read
+  coordinates off the grid and pass `shapes` (box/ellipse) to `comfy_mask`. No
+  model/server needed. You can also pass `grid: true` alongside shapes to get
+  both the mask overlay and a fresh grid preview.
 - **Combine masks with `comfy_mask({ from, union: [...] })`**, not a Python/PIL
   script: pass existing same-size mask PNGs (e.g. separate ball and shadow
   masks) and an output `path`; the union is OR'd and normalized to pure white
@@ -258,9 +264,12 @@ and `ComfyUI/models/segmentation/sam2.1-hiera-base-plus/`, or override with
 `COMFYUI_GROUNDING_MODEL`, `COMFYUI_SAM2_MODEL`, `COMFYUI_GROUNDING_DEVICE`.
 Outputs detections + mask + overlay; still verify/refine with `comfy_mask`.
 
-`comfy_mask({ from, shapes?, shape?, base?, union?, invert?, grow?, feather?, overlay?, path? })`
+`comfy_mask({ from, shapes?, shape?, base?, union?, invert?, grow?, feather?, overlay?, grid?, grid_spacing?, path? })`
 builds a white-on-black mask locally in PIL from supplied coordinates (no
-model/server, and **no object detection**). Pass `shapes: [{...}]` (plural
+model/server, and **no object detection**). `grid: true` also writes a labeled
+coordinate-grid preview `<source-stem>_grid.png` (yellow lines every 100 px by
+default, faint 50 px lines, `x=` labels top, `y=` labels left); with no
+shapes/base/union it writes only the grid preview. Pass `shapes: [{...}]` (plural
 array, not just `shape:`) — e.g.
 `shapes: [{type:"ellipse", x:384, y:192, width:100, height:70}]`. Shapes:
 `{type:"box"|"rectangle"|"ellipse", x, y, width, height}` or

@@ -27,6 +27,7 @@ import {
   NEGATIVE_PRESETS,
   STYLES,
   clearModelCatalog,
+  createGrid,
   createMask,
   crop,
   describeConfig,
@@ -609,7 +610,7 @@ export default Plugin.define({
       editor.add({
         name: "comfy_mask",
         description:
-          "Create or update a white-on-black mask PNG locally with PIL (no model or server) from boxes, ellipses and polygons, with optional base mask, union mask files, subtract shapes, invert, grow and feather. This tool does NOT detect or look at objects in the image; it only draws coordinates you supply. Use ONLY for exact known pixel coordinates or refining an existing mask (via base). If you want to mask an object by description (e.g. 'beach ball'), do NOT guess coordinates — use comfy_segment instead (or pass target to comfy_remove). Use `union` to combine existing mask PNGs (e.g. separate object and shadow masks) into one pure-white union — no Python script needed. Writes the mask and a red translucent overlay preview; defaults to <source-stem>_mask.png.",
+          "Create or update a white-on-black mask PNG locally with PIL (no model or server) from boxes, ellipses and polygons, with optional base mask, union mask files, subtract shapes, invert, grow and feather. This tool does NOT detect or look at objects in the image; it only draws coordinates you supply. Use ONLY for exact known pixel coordinates or refining an existing mask (via base). If you want to mask an object by description (e.g. 'beach ball'), do NOT guess coordinates — use comfy_segment instead (or pass target to comfy_remove). If you are unsure of pixel positions, pass grid: true (and optional grid_spacing, default 100) to write a coordinate grid preview <source-stem>_grid.png with labeled x/y lines — or call with grid: true and no shapes/base/union to create only the grid preview. Use `union` to combine existing mask PNGs (e.g. separate object and shadow masks) into one pure-white union — no Python script needed. Writes the mask and a red translucent overlay preview; defaults to <source-stem>_mask.png.",
         input: {
           type: "object",
           properties: {
@@ -725,6 +726,17 @@ export default Plugin.define({
               type: "boolean",
               description: "Also save a red translucent preview <mask>-overlay.png. Default true.",
             },
+            grid: {
+              type: "boolean",
+              description:
+                "Also write a coordinate-grid preview <source-stem>_grid.png with labeled x/y pixel lines (great for choosing box/ellipse coordinates when refining). If grid is true and no shapes/base/union are supplied, only the grid preview is created. Default false.",
+            },
+            grid_spacing: {
+              type: "integer",
+              minimum: 10,
+              maximum: 1000,
+              description: "Grid spacing in source pixels when grid is true. Default 100 (minor lines at half spacing when possible).",
+            },
             path: {
               type: "string",
               description:
@@ -751,6 +763,24 @@ export default Plugin.define({
               : Array.isArray(rawUnion)
                 ? rawUnion.map((path) => String(path))
                 : [String(rawUnion)]
+          const wantsGrid = input.grid === true
+          const gridSpacing = typeof input.grid_spacing === "number" ? input.grid_spacing : undefined
+          const hasMaskInput = Boolean(shapes?.length || input.base || union?.length)
+          if (wantsGrid && !hasMaskInput) {
+            const grid = await createGrid(cfg, sessionDir, {
+              from: String(input.from ?? ""),
+              spacing: gridSpacing,
+            })
+            const seconds = (grid.durationMs / 1000).toFixed(2)
+            return imageResult(
+              [
+                `Created coordinate grid preview ${grid.width}x${grid.height} at ${grid.path} (spacing ${grid.spacing}px, yellow lines = every ${grid.spacing}px, faint = half-spacing) in ${seconds}s.`,
+                "Read x labels across the top and y labels down the left, then call comfy_mask with shapes (e.g. shapes: [{type:'box', x:.., y:.., width:.., height:..}] or ellipse).",
+                `Source: ${grid.from}`,
+              ].join("\n"),
+              [grid.path],
+            )
+          }
           const result = await createMask(cfg, sessionDir, {
             from: String(input.from ?? ""),
             base: input.base ? String(input.base) : undefined,
@@ -762,6 +792,12 @@ export default Plugin.define({
             overlay: input.overlay === false ? false : true,
             path: input.path ? String(input.path) : undefined,
           })
+          const grid = wantsGrid
+            ? await createGrid(cfg, sessionDir, {
+                from: String(input.from ?? ""),
+                spacing: gridSpacing,
+              })
+            : undefined
           const seconds = (result.durationMs / 1000).toFixed(2)
           const lines = [
             `Created mask ${result.width}x${result.height} at ${result.path} (${result.maskPixels} white px, ${result.shapes} shape(s), invert ${result.invert}, grow ${result.grow}, feather ${result.feather}) in ${seconds}s.`,
@@ -769,8 +805,15 @@ export default Plugin.define({
           if (result.overlay) {
             lines.push(`Overlay preview: ${result.overlay} (red = masked/replaced area).`)
           }
+          if (grid) {
+            lines.push(`Coordinate grid preview: ${grid.path} (spacing ${grid.spacing}px; x labels top, y labels left).`)
+          }
           lines.push(`Source: ${result.from}`)
-          const paths = result.overlay ? [result.overlay, result.path] : [result.path]
+          const paths = [
+            ...(result.overlay ? [result.overlay] : []),
+            result.path,
+            ...(grid ? [grid.path] : []),
+          ]
           return imageResult(lines.join("\n"), paths)
         },
       })

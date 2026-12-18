@@ -5089,6 +5089,141 @@ export async function createMask(
   }
 }
 
+const GRID_SCRIPT = `
+import sys, os
+from PIL import Image, ImageDraw, ImageFont
+src_path, dst_path, spacing = sys.argv[1:]
+spacing = max(10, min(1000, int(spacing)))
+base = Image.open(src_path).convert("RGB")
+W, H = base.size
+layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+draw = ImageDraw.Draw(layer)
+
+minor = spacing // 2 if spacing >= 40 and spacing % 2 == 0 else 0
+if minor:
+    for x in range(minor, W, minor):
+        if x % spacing != 0:
+            draw.line([(x, 0), (x, H)], fill=(255, 255, 255, 60), width=1)
+    for y in range(minor, H, minor):
+        if y % spacing != 0:
+            draw.line([(0, y), (W, y)], fill=(255, 255, 255, 60), width=1)
+for x in range(spacing, W, spacing):
+    draw.line([(x, 0), (x, H)], fill=(255, 235, 80, 165), width=2)
+for y in range(spacing, H, spacing):
+    draw.line([(0, y), (W, y)], fill=(255, 235, 80, 165), width=2)
+
+font_size = max(11, min(18, spacing // 6))
+font = None
+for candidate in (
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+):
+    if os.path.exists(candidate):
+        try:
+            font = ImageFont.truetype(candidate, font_size)
+            break
+        except Exception:
+            pass
+if font is None:
+    try:
+        font = ImageFont.load_default(size=font_size)
+    except Exception:
+        font = ImageFont.load_default()
+
+def label(x, y, text):
+    box = draw.textbbox((x, y), text, font=font)
+    tw, th = box[2] - box[0], box[3] - box[1]
+    lx = min(max(2, x), max(2, W - tw - 6))
+    ly = min(max(2, y), max(2, H - th - 6))
+    draw.rectangle([lx - 2, ly - 1, lx + tw + 3, ly + th + 3], fill=(0, 0, 0, 190))
+    draw.text((lx, ly), text, fill=(255, 240, 110, 255), font=font)
+    return lx, ly
+
+prev_right = -10
+row = 0
+for x in range(spacing, W, spacing):
+    text = f"x={x}"
+    tw = draw.textlength(text, font=font)
+    tx = x + 3
+    if tx + tw > W - 4:
+        tx = max(2, W - tw - 6)
+    if tx < prev_right + 4:
+        row = 1 - row
+    else:
+        row = 0
+    lx, _ = label(tx, 4 + row * (font_size + 8), text)
+    prev_right = lx + tw
+for y in range(spacing, H, spacing):
+    label(4, y + 2, f"y={y}")
+
+out = Image.alpha_composite(base.convert("RGBA"), layer).convert("RGB")
+os.makedirs(os.path.dirname(os.path.abspath(dst_path)), exist_ok=True)
+if os.path.abspath(dst_path) == os.path.abspath(src_path):
+    raise SystemExit("Grid output would overwrite the source; pass a different path.")
+out.save(dst_path)
+print(f"{W} {H} {spacing}")
+`
+
+export interface GridInput {
+  /** Source render; defines grid size. */
+  from: string
+  /** Grid line spacing in source pixels (10–1000; default 100). */
+  spacing?: number
+  /** Output path; defaults to <source-dir>/<source-stem>_grid.png. */
+  path?: string
+}
+
+export interface GridResult {
+  path: string
+  from: string
+  width: number
+  height: number
+  spacing: number
+  durationMs: number
+}
+
+/** Write a coordinate-labeled grid preview over a source image (local PIL only). */
+export async function createGrid(
+  cfg: ComfyConfig,
+  sessionDir: string,
+  input: GridInput,
+): Promise<GridResult> {
+  const started = Date.now()
+  const sourcePath = resolveImageSource(sessionDir, input.from, "source")
+  const size = pngSize(readFileSync(sourcePath))
+  if (!size) throw new Error(`Not a PNG: ${sourcePath}`)
+  const spacing = Math.min(1000, Math.max(10, Math.round(Number(input.spacing ?? 100) || 100)))
+  const stem = basename(sourcePath).replace(/\.png$/i, "")
+  const target = input.path
+    ? isAbsolute(input.path)
+      ? input.path
+      : resolve(sessionDir, input.path)
+    : join(dirname(sourcePath), `${stem}_grid.png`)
+  const finalPath = extname(target) ? target : `${target}.png`
+  if (resolve(finalPath) === resolve(sourcePath)) {
+    throw new Error("Grid output would overwrite the source; pass a different path.")
+  }
+  await mkdir(dirname(finalPath), { recursive: true })
+  try {
+    execFileSync(
+      cfg.python,
+      ["-c", GRID_SCRIPT, sourcePath, finalPath, String(spacing)],
+      { encoding: "utf8", timeout: 120_000 },
+    )
+  } catch (error) {
+    throw new Error(`Grid preview failed (${cfg.python} + PIL): ${(error as Error).message}`)
+  }
+  const outSize = pngSize(readFileSync(finalPath)) ?? size
+  return {
+    path: finalPath,
+    from: sourcePath,
+    width: outSize.width,
+    height: outSize.height,
+    spacing,
+    durationMs: Date.now() - started,
+  }
+}
+
 const PIXELATE_SCRIPT = `
 import sys, json
 from PIL import Image
