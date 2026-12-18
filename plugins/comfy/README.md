@@ -463,6 +463,11 @@ await tools.comfy_segment({
   the Hugging Face cache; prefetch manually with
   `"$VENV/bin/hf" download IDEA-Research/grounding-dino-tiny` and
   `"$VENV/bin/hf" download facebook/sam2.1-hiera-base-plus`.
+- Local folders are auto-detected when they contain `config.json`:
+  `ComfyUI/models/detection/grounding-dino-tiny/` for GroundingDINO and
+  `ComfyUI/models/segmentation/sam2.1-hiera-base-plus/` (or
+  `ComfyUI/models/detection/sam2.1-hiera-base-plus/`) for SAM2. Otherwise it
+  falls back to the HF repo ids above.
 - Overrides: `COMFYUI_GROUNDING_MODEL`, `COMFYUI_SAM2_MODEL` (HF repo id or local
   model directory), `COMFYUI_GROUNDING_DEVICE` (`cuda`/`cpu`; auto uses CUDA/ROCm
   when available), `COMFYUI_GROUNDED_SAM2_TIMEOUT_MS` (default 30 min including

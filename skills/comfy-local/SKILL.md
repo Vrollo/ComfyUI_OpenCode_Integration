@@ -252,7 +252,9 @@ artifacts where text detection is unreliable.
 existing `transformers`/`torch` stack — no custom nodes, no ComfyUI server, no
 extra pip packages. Requires a text prompt; separate phrases with periods
 (`"beach ball. cast shadow."`); default threshold 0.3. First call may download
-weights to the HF cache (prefetch with `hf download <repo>`); env overrides:
+weights to the HF cache (prefetch with `hf download <repo>`); local model
+folders are auto-detected at `ComfyUI/models/detection/grounding-dino-tiny/`
+and `ComfyUI/models/segmentation/sam2.1-hiera-base-plus/`, or override with
 `COMFYUI_GROUNDING_MODEL`, `COMFYUI_SAM2_MODEL`, `COMFYUI_GROUNDING_DEVICE`.
 Outputs detections + mask + overlay; still verify/refine with `comfy_mask`.
 

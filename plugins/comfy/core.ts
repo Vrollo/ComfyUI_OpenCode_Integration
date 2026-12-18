@@ -4570,10 +4570,31 @@ export async function segment(
     if (resolve(basePath) === resolve(sourcePath)) {
       throw new Error("Mask output would overwrite the source; pass a different path.")
     }
-    const groundingModel =
-      process.env.COMFYUI_GROUNDING_MODEL || "IDEA-Research/grounding-dino-tiny"
-    const sam2Model =
-      process.env.COMFYUI_SAM2_MODEL || "facebook/sam2.1-hiera-base-plus"
+    const resolveLocalModel = (envName: string, dirs: string[], fallbackId: string) => {
+      const explicit = process.env[envName]?.trim()
+      if (explicit) return explicit
+      for (const dir of dirs) {
+        if (existsSync(join(dir, "config.json"))) return dir
+      }
+      return fallbackId
+    }
+    const groundingModel = resolveLocalModel(
+      "COMFYUI_GROUNDING_MODEL",
+      [
+        join(cfg.home, "models", "detection", "grounding-dino-tiny"),
+        join(cfg.home, "models", "grounding-dino-tiny"),
+      ],
+      "IDEA-Research/grounding-dino-tiny",
+    )
+    const sam2Model = resolveLocalModel(
+      "COMFYUI_SAM2_MODEL",
+      [
+        join(cfg.home, "models", "segmentation", "sam2.1-hiera-base-plus"),
+        join(cfg.home, "models", "detection", "sam2.1-hiera-base-plus"),
+        join(cfg.home, "models", "sam2.1-hiera-base-plus"),
+      ],
+      "facebook/sam2.1-hiera-base-plus",
+    )
     const timeout = Number(process.env.COMFYUI_GROUNDED_SAM2_TIMEOUT_MS || 30 * 60_000)
     const scriptArgs = {
       source: sourcePath,
