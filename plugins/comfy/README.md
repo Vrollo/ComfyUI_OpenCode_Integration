@@ -184,6 +184,26 @@ seed for variations, and use `comfy_edit` when the image itself is the thing
 that matters (see [Editing an image](#editing-an-image)).
 
 
+## Tool-only guardrails for local models
+
+The plugin registers OpenCode hooks that keep weak/local models on the
+`comfy_*` tools instead of letting them hand-roll ComfyUI calls:
+
+- **Shell hook (`shell.create.before`) and Code Mode hook
+  (`tool.execute.before`)** detect `curl`/`wget`/Python `requests`/`fetch` calls
+  targeting the configured ComfyUI URL (default `127.0.0.1:8188`) and reject
+  them with a corrective message: use `tools.comfy_generate(...)` /
+  `search({ query: "comfy_generate" })` instead of raw `/prompt` workflow JSON,
+  manual model paths or Python.
+- **Session context hook** appends a short always-on rule to each model request:
+  use only `comfy_*` tools, never ComfyUI's raw HTTP API or hand-built graphs;
+  on a tool error call `comfy_status`/`search` and retry the documented tool.
+- If a local model still forgets tools in a very long chat, start a fresh
+  session or compact history and give an explicit tool instruction.
+
+These are defense-in-depth; OpenCode permissions can also restrict `shell`
+commands if you want a project-level deny rule.
+
 ## Usage
 
 ```js

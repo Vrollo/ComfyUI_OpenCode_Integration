@@ -30,6 +30,7 @@ import {
   createGrid,
   createMask,
   crop,
+  detectRawComfyApiAttempt,
   describeConfig,
   edit,
   formatTimestamp,
@@ -261,6 +262,53 @@ export default Plugin.define({
   async setup(ctx) {
     const cfg = loadConfig()
     const sessionDir = ctx.location.directory
+    const guardrailText =
+      "ComfyUI plugin rule: use only the comfy_* plugin tools (comfy_generate, comfy_edit, comfy_remove, comfy_reference, comfy_upscale, comfy_pixelate, comfy_posterize, comfy_crop, comfy_mask, comfy_segment, comfy_list, comfy_metadata, comfy_status, comfy_stop_server). Never call ComfyUI's HTTP API directly: no curl/Python/requests/fetch to its local port, no hand-built workflow JSON, no manual model-path searches, and no launching ComfyUI yourself. The plugin starts ComfyUI and builds valid graphs. In Code Mode call e.g. await tools.comfy_generate({ prompt, model, width, height }); if a comfy_* call errors, call comfy_status or search({ query: 'comfy_*' }) and use the documented tool again instead of pivoting to raw HTTP or Python."
+    const ctxHooks = ctx as unknown as {
+      shell?: { hook?: (name: string, callback: (event: { command?: string }) => Promise<void> | void) => Promise<unknown> }
+      tool?: {
+        hook?: (
+          name: string,
+          callback: (event: { tool?: string; input?: unknown }) => Promise<void> | void,
+        ) => Promise<unknown>
+      }
+      session?: {
+        hook?: (
+          name: string,
+          callback: (event: { system?: Array<{ type?: string; text?: string }> }) => Promise<void> | void,
+        ) => Promise<unknown>
+      }
+    }
+    const checkRawApi = (text: string) => detectRawComfyApiAttempt(text, cfg.baseUrl)
+    if (ctxHooks.shell?.hook) {
+      await ctxHooks.shell.hook("create.before", (event) => {
+        const blocked = checkRawApi(String(event.command ?? ""))
+        if (blocked) throw new Error(blocked)
+      })
+    }
+    if (ctxHooks.tool?.hook) {
+      await ctxHooks.tool.hook("execute.before", (event) => {
+        if (event.tool !== "shell" && event.tool !== "execute") return
+        const input = event.input as { command?: unknown; code?: unknown } | undefined
+        const text =
+          typeof input?.command === "string"
+            ? input.command
+            : typeof input?.code === "string"
+              ? input.code
+              : ""
+        const blocked = checkRawApi(text)
+        if (blocked) throw new Error(blocked)
+      })
+    }
+    if (ctxHooks.session?.hook) {
+      await ctxHooks.session.hook("context", (event) => {
+        if (!Array.isArray(event.system)) return
+        if (event.system.some((part) => typeof part?.text === "string" && part.text.includes("ComfyUI plugin rule:"))) {
+          return
+        }
+        event.system.push({ type: "text", text: guardrailText })
+      })
+    }
     const models = describeConfig(cfg, sessionDir)
       .models.filter((model) => !model.inpaint)
       .map((model) => model.id)

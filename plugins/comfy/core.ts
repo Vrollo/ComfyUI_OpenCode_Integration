@@ -838,6 +838,51 @@ export function loadConfig(): ComfyConfig {
   }
 }
 
+/**
+ * Detect attempts to call ComfyUI's raw HTTP API directly from shell commands or
+ * Code Mode snippets. Used by plugin hooks to redirect local models back to the
+ * comfy_* tools instead of hand-built workflow JSON / curl / Python requests.
+ */
+export function detectRawComfyApiAttempt(
+  text: string,
+  baseUrl = "http://127.0.0.1:8188",
+): string | undefined {
+  if (!text) return undefined
+  let port = "8188"
+  let hostname = "127.0.0.1"
+  try {
+    const url = new URL(baseUrl)
+    if (url.port) port = url.port
+    if (url.hostname) hostname = url.hostname.toLowerCase()
+  } catch {
+    // keep defaults
+  }
+  const escapedHost = hostname.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+  const targetHosts = [escapedHost, "localhost", "0\\.0\\.0\\.0", "\\[::1\\]"]
+    .filter((value, index, list) => value && list.indexOf(value) === index)
+    .join("|")
+  const targetRe = new RegExp(`(?:${targetHosts}):${port}(?![0-9])`, "i")
+  const hasTarget = targetRe.test(text) || new RegExp(`:${port}/`, "i").test(text)
+  if (!hasTarget) return undefined
+  const shellClient = /(?:^|[\s;&|(])(?:curl|wget|httpie|http)\s/i.test(text)
+  const codeClient =
+    /\b(?:requests|httpx|urllib\.request|urllib3|http\.client|aiohttp|axios|got|node-fetch)\b[\s\S]{0,240}(?:\b(?:get|post|put|patch|delete|request|urlopen|ClientSession|Session)\b)/i.test(
+      text,
+    ) ||
+    /\bfetch\s*\(/i.test(text) ||
+    /\bInvoke-(?:WebRequest|RestMethod)\b/i.test(text)
+  const apiPath =
+    /\/(?:prompt|history|queue|interrupt|object_info|system_stats|view|upload\/image|image|embeddings|extensions|userdata)\b/i.test(
+      text,
+    )
+  if (!shellClient && !codeClient && !apiPath) return undefined
+  return (
+    "Blocked raw ComfyUI API usage. Do not use curl, Python requests, fetch, raw /prompt workflow JSON, manual model paths, or launch ComfyUI yourself. " +
+    "Use the comfy_* plugin tools in Code Mode instead, e.g. await tools.comfy_generate({ prompt, model, width, height }); " +
+    "call search({ query: 'comfy_generate' }) or comfy_status if unsure, and retry the documented tool after an error rather than pivoting to raw HTTP/Python."
+  )
+}
+
 /** Where the default output directory came from. */
 export type OutputSource = "project-local" | "project" | "env" | "default"
 

@@ -25,6 +25,7 @@ import {
   clampMaskBox,
   cropGeometry,
   describeStylePacks,
+  detectRawComfyApiAttempt,
   findConventionalMask,
   fitSize,
   formatTimestamp,
@@ -637,6 +638,30 @@ test("buildEditGraph chains multiple mask boxes as a union", () => {
   assert.equal(types.filter((type) => type === "SolidMask").length, 3)
   const noiseMask = nodes.find(([, node]) => node.class_type === "SetLatentNoiseMask")!
   assert.deepEqual(noiseMask[1].inputs.mask, [composites[1][0], 0])
+})
+
+test("detectRawComfyApiAttempt blocks raw ComfyUI HTTP attempts but not normal commands", () => {
+  assert.match(
+    detectRawComfyApiAttempt('curl -X POST http://127.0.0.1:8188/prompt -d "{}"') ?? "",
+    /Blocked raw ComfyUI API usage/,
+  )
+  assert.match(
+    detectRawComfyApiAttempt(
+      "python3 - <<'PY'\nimport requests\nrequests.post('http://127.0.0.1:8188/prompt', json={})\nPY",
+    ) ?? "",
+    /Blocked raw ComfyUI API usage/,
+  )
+  assert.match(
+    detectRawComfyApiAttempt('await fetch("http://localhost:8188/system_stats")') ?? "",
+    /Blocked raw ComfyUI API usage/,
+  )
+  assert.equal(detectRawComfyApiAttempt("git status"), undefined)
+  assert.equal(detectRawComfyApiAttempt("npm test"), undefined)
+  assert.equal(detectRawComfyApiAttempt("echo http://127.0.0.1:8188"), undefined)
+  assert.match(
+    detectRawComfyApiAttempt("curl http://127.0.0.1:9000/prompt", "http://127.0.0.1:9000") ?? "",
+    /Blocked raw ComfyUI API usage/,
+  )
 })
 
 test("segment rejects missing hints and conflicting boxes before starting a server", async () => {

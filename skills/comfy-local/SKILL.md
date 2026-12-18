@@ -34,6 +34,25 @@ nothing after setup.
 | `comfy_status` | Server state, queue depth, idle timer, models + `modelDiscovery` loader files from `/object_info`, resolved output dir. |
 | `comfy_stop_server` | Stop ComfyUI to free VRAM; the next render restarts it. Idle auto-stop defaults to 15 min. |
 
+## Hard rule — use the plugin tools only (local-model guardrail)
+
+- **Never call ComfyUI's raw HTTP API yourself.** Do not use `curl`, Python
+  `requests`/`urllib`, or `fetch` against the local ComfyUI port, do not write
+  ComfyUI workflow JSON, do not search for model files manually, and do not
+  launch ComfyUI. The `comfy_*` plugin tools start/stop the server, build valid
+  graphs, manage uploads/model routing and save metadata.
+- In Code Mode call tools as JavaScript, e.g.
+  `await tools.comfy_generate({ prompt: "...", model: "flux3", width: 1920, height: 384 })`.
+  If you need a tool shape, use `search({ query: "comfy_generate" })` (or
+  `comfy_status`), then call the documented tool.
+- **If a `comfy_*` call errors, don't pivot to curl/Python/raw workflows.**
+  Re-read the tool signature with `search`, call `comfy_status`, or report the
+  exact tool error. The plugin registers hooks that block shell/Code Mode
+  commands targeting the ComfyUI API and injects this rule into each request.
+- Keep image sessions short: start a fresh session or compact history after big
+  tool outputs/screenshots; weak local models can forget tool names in very long
+  chats. Use explicit phrasing: "Use `comfy_generate`; do not use curl/Python."
+
 ## Tool selection (important for local/small models)
 
 - **Remove an object (one call):** `comfy_remove({ from, target: "beach ball" })`
