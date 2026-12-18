@@ -335,7 +335,9 @@ export interface SegmentPoint {
 export interface SegmentInput {
   /** Source render to segment. */
   from: string
-  /** Text description of the object/region (e.g. "beach ball"). */
+  /** Segmentation backend: "sam3" (default native SAM3.1) or "grounding-sam2" (fallback GroundingDINO text→boxes + SAM2). */
+  engine?: string
+  /** Text description of the object/region (e.g. "beach ball"). Required for grounding-sam2. */
   prompt?: string
   /** Optional single bounding-box hint in source pixels. */
   bbox?: CropBox
@@ -362,15 +364,25 @@ export interface SegmentMaskResult {
   maskPixels: number
 }
 
+export interface SegmentDetection {
+  label: string
+  score: number
+  box: CropBox
+}
+
 export interface SegmentResult {
   from: string
   promptId: string
   modelFile: string
+  /** Backend used: "sam3" (default) or "grounding-sam2" fallback. */
+  engine?: "sam3" | "grounding-sam2"
   prompt?: string
   threshold: number
   refineIterations: number
   individualMasks: boolean
   masks: SegmentMaskResult[]
+  /** GroundingDINO detections used by the grounding-sam2 fallback. */
+  detections?: SegmentDetection[]
   durationMs: number
 }
 
@@ -4326,6 +4338,188 @@ hist = mask.histogram()
 print(json.dumps({"maskPixels": int(sum(hist[128:]))}))
 `
 
+const GROUNDED_SAM2_SCRIPT = `
+import sys, json, os
+import numpy as np
+import torch
+from PIL import Image
+from transformers import AutoModelForZeroShotObjectDetection, AutoProcessor, Sam2Model, Sam2Processor
+
+args = json.loads(sys.argv[1])
+source = args["source"]
+prompt = args["prompt"].strip()
+threshold = float(args.get("threshold", 0.3))
+text_threshold = float(args.get("textThreshold", min(0.25, threshold)))
+individual = bool(args.get("individualMasks", False))
+output_base = args["outputBase"]
+write_overlay = bool(args.get("overlay", True))
+grounding_id = args["groundingModel"]
+sam2_id = args["sam2Model"]
+device_arg = str(args.get("device") or "").strip()
+if device_arg:
+    device = torch.device(device_arg)
+else:
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+torch.set_grad_enabled(False)
+image = Image.open(source).convert("RGB")
+W, H = image.size
+
+# Grounding DINO: text phrases -> boxes (phrases may be separated with periods).
+phrases = [p.strip() for p in prompt.replace("\\n", " ").split(".") if p.strip()]
+if not phrases:
+    phrases = [prompt]
+grounding_processor = AutoProcessor.from_pretrained(grounding_id)
+grounding_model = AutoModelForZeroShotObjectDetection.from_pretrained(grounding_id)
+grounding_model.to(device).eval()
+inputs = grounding_processor(images=image, text=[phrases], return_tensors="pt").to(device)
+outputs = grounding_model(**inputs)
+results = grounding_processor.post_process_grounded_object_detection(
+    outputs,
+    inputs.input_ids,
+    threshold=threshold,
+    text_threshold=text_threshold,
+    target_sizes=[(H, W)],
+)[0]
+boxes_obj = results.get("boxes", [])
+scores_obj = results.get("scores", [])
+labels_obj = results.get("text_labels") or results.get("labels") or []
+boxes_np = boxes_obj.detach().cpu().numpy() if hasattr(boxes_obj, "detach") else np.asarray(boxes_obj)
+scores_np = scores_obj.detach().cpu().numpy() if hasattr(scores_obj, "detach") else np.asarray(scores_obj)
+if len(boxes_np) == 0:
+    raise SystemExit(
+        f"GroundingDINO found no boxes for prompt \\"{prompt}\\" at threshold {threshold}. "
+        "Try a lower threshold or a simpler phrase (separate phrases with periods)."
+    )
+
+def box_iou(a, b):
+    ax0, ay0, ax1, ay1 = a
+    bx0, by0, bx1, by1 = b
+    ix0, iy0 = max(ax0, bx0), max(ay0, by0)
+    ix1, iy1 = min(ax1, bx1), min(ay1, by1)
+    iw, ih = max(0.0, ix1 - ix0), max(0.0, iy1 - iy0)
+    inter = iw * ih
+    if inter <= 0:
+        return 0.0
+    area_a = max(0.0, ax1 - ax0) * max(0.0, ay1 - ay0)
+    area_b = max(0.0, bx1 - bx0) * max(0.0, by1 - by0)
+    return inter / max(1e-6, area_a + area_b - inter)
+
+raw_dets = []
+for i in range(len(boxes_np)):
+    x0, y0, x1, y1 = [float(v) for v in boxes_np[i][:4]]
+    x0 = max(0.0, min(float(W), x0))
+    y0 = max(0.0, min(float(H), y0))
+    x1 = max(0.0, min(float(W), x1))
+    y1 = max(0.0, min(float(H), y1))
+    if x1 - x0 < 1.0 or y1 - y0 < 1.0:
+        continue
+    label = labels_obj[i] if i < len(labels_obj) else phrases[0]
+    if isinstance(label, (list, tuple)):
+        label = " ".join(str(v) for v in label)
+    raw_dets.append({
+        "label": str(label).strip() or phrases[0],
+        "score": float(scores_np[i]) if i < len(scores_np) else 0.0,
+        "xyxy": [x0, y0, x1, y1],
+    })
+if not raw_dets:
+    raise SystemExit(f"GroundingDINO returned only degenerate boxes for \\"{prompt}\\".")
+raw_dets.sort(key=lambda d: d["score"], reverse=True)
+kept = []
+for det in raw_dets:
+    if any(box_iou(det["xyxy"], prev["xyxy"]) > 0.65 for prev in kept):
+        continue
+    kept.append(det)
+    if len(kept) >= 12:
+        break
+
+del grounding_model
+if device.type == "cuda":
+    torch.cuda.empty_cache()
+
+# SAM2: one box at a time -> mask. Union all boxes unless individual_masks is set.
+sam_processor = Sam2Processor.from_pretrained(sam2_id)
+sam_model = Sam2Model.from_pretrained(sam2_id)
+sam_model.to(device).eval()
+union_mask = np.zeros((H, W), dtype=bool)
+mask_items = []
+for det in kept:
+    box = [[list(det["xyxy"])]]
+    sam_inputs = sam_processor(images=image, input_boxes=box, return_tensors="pt").to(device)
+    sam_outputs = sam_model(**sam_inputs, multimask_output=False)
+    processed = sam_processor.post_process_masks(
+        sam_outputs.pred_masks.cpu(), sam_inputs["original_sizes"]
+    )[0]
+    arr = processed
+    if hasattr(arr, "detach"):
+        arr = arr.detach().cpu().numpy()
+    arr = np.asarray(arr)
+    while arr.ndim > 2:
+        arr = arr[0]
+    mask_bool = arr > 0
+    if mask_bool.shape != (H, W):
+        resized = Image.fromarray((mask_bool.astype(np.uint8) * 255)).resize((W, H), Image.Resampling.NEAREST)
+        mask_bool = np.asarray(resized) > 0
+    union_mask |= mask_bool
+    if individual:
+        mask_items.append((mask_bool, det))
+
+if not individual:
+    mask_items = [(union_mask, None)]
+
+ext = os.path.splitext(output_base)[1] or ".png"
+if len(mask_items) > 1:
+    paths = [f"{output_base[:-len(ext)]}-{i + 1:02d}{ext}" for i in range(len(mask_items))]
+else:
+    paths = [output_base]
+masks_out = []
+for (mask_bool, det), final_path in zip(mask_items, paths):
+    abs_final = os.path.abspath(final_path)
+    if abs_final == os.path.abspath(source):
+        raise SystemExit("Mask output would overwrite the source; pass a different path.")
+    os.makedirs(os.path.dirname(abs_final), exist_ok=True)
+    mask_img = Image.fromarray((mask_bool.astype(np.uint8) * 255))
+    mask_img.save(final_path)
+    overlay_path = ""
+    if write_overlay:
+        overlay_path = os.path.splitext(final_path)[0] + "-overlay.png"
+        alpha = mask_img.point(lambda p: int(p * 0.45))
+        red = Image.new("RGBA", (W, H), (255, 0, 0, 255))
+        red.putalpha(alpha)
+        Image.alpha_composite(image.convert("RGBA"), red).convert("RGB").save(overlay_path)
+    entry = {
+        "path": final_path,
+        "width": W,
+        "height": H,
+        "maskPixels": int(mask_bool.sum()),
+    }
+    if overlay_path:
+        entry["overlay"] = overlay_path
+    masks_out.append(entry)
+
+printed_dets = []
+for det in kept:
+    x0, y0, x1, y1 = det["xyxy"]
+    printed_dets.append({
+        "label": det["label"],
+        "score": det["score"],
+        "box": {
+            "x": int(round(x0)),
+            "y": int(round(y0)),
+            "width": max(1, int(round(x1 - x0))),
+            "height": max(1, int(round(y1 - y0))),
+        },
+    })
+print("__GROUNDED_SAM2_RESULT__" + json.dumps({
+    "engine": "grounding-sam2",
+    "device": str(device),
+    "groundingModel": grounding_id,
+    "sam2Model": sam2_id,
+    "detections": printed_dets,
+    "masks": masks_out,
+}))
+`
+
 /**
  * Segment object(s) in a source image with ComfyUI's native SAM3.1. Returns
  * white-on-black mask PNG(s) plus red overlay preview(s), ready for
@@ -4338,12 +4532,110 @@ export async function segment(
   onProgress?: Progress,
 ): Promise<SegmentResult> {
   const started = Date.now()
+  const engine = String(input.engine ?? "sam3").trim().toLowerCase()
+  if (engine !== "sam3" && engine !== "grounding-sam2") {
+    throw new Error(`Unknown segmentation engine "${engine}". Available: sam3, grounding-sam2`)
+  }
   const sourcePath = resolveImageSource(sessionDir, input.from, "segment")
   const size = pngSize(readFileSync(sourcePath))
   if (!size) throw new Error(`Not a PNG: ${sourcePath}`)
   const prompt = input.prompt?.trim() || undefined
   if (input.bbox && input.bboxes?.length) throw new Error("Pass either bbox or bboxes, not both.")
   const rawBoxes = input.bbox ? [input.bbox] : (input.bboxes ?? [])
+  const writeOverlay = input.overlay !== false
+  if (engine === "grounding-sam2") {
+    if (!prompt) {
+      throw new Error(
+        "grounding-sam2 segmentation requires a text prompt (GroundingDINO grounds text to boxes, then SAM2 makes masks). Use engine sam3 for bbox/point-only prompts.",
+      )
+    }
+    const hasPointHints =
+      (input.positivePoints?.length ?? 0) + (input.negativePoints?.length ?? 0) > 0
+    if (rawBoxes.length > 0 || hasPointHints) {
+      throw new Error(
+        "grounding-sam2 segmentation supports a text prompt only (no bbox/bboxes/points); remove those hints or use engine sam3.",
+      )
+    }
+    const threshold = Math.min(1, Math.max(0, Number(input.threshold ?? 0.3)))
+    const stem = basename(sourcePath).replace(/\.png$/i, "")
+    const requestedPath = input.path
+      ? isAbsolute(input.path)
+        ? input.path
+        : resolve(sessionDir, input.path)
+      : undefined
+    let basePath = requestedPath ?? join(dirname(sourcePath), `${stem}_mask.png`)
+    if (extname(basePath).toLowerCase() !== ".png") {
+      basePath = extname(basePath) ? basePath : `${basePath}.png`
+    }
+    if (resolve(basePath) === resolve(sourcePath)) {
+      throw new Error("Mask output would overwrite the source; pass a different path.")
+    }
+    const groundingModel =
+      process.env.COMFYUI_GROUNDING_MODEL || "IDEA-Research/grounding-dino-tiny"
+    const sam2Model =
+      process.env.COMFYUI_SAM2_MODEL || "facebook/sam2.1-hiera-base-plus"
+    const timeout = Number(process.env.COMFYUI_GROUNDED_SAM2_TIMEOUT_MS || 30 * 60_000)
+    const scriptArgs = {
+      source: sourcePath,
+      prompt,
+      threshold,
+      textThreshold: Math.min(0.25, threshold),
+      individualMasks: input.individualMasks === true,
+      overlay: writeOverlay,
+      outputBase: basePath,
+      groundingModel,
+      sam2Model,
+      device: process.env.COMFYUI_GROUNDING_DEVICE || "",
+    }
+    await onProgress?.(
+      `Segmenting ${size.width}x${size.height} with GroundingDINO + SAM2${prompt ? ` for "${prompt}"` : ""} (first run may download weights)`,
+    )
+    let stdout = ""
+    try {
+      stdout = execFileSync(
+        cfg.python,
+        ["-c", GROUNDED_SAM2_SCRIPT, JSON.stringify(scriptArgs)],
+        {
+          encoding: "utf8",
+          timeout: Number.isFinite(timeout) && timeout > 0 ? timeout : 30 * 60_000,
+          maxBuffer: 64 * 1024 * 1024,
+        },
+      )
+    } catch (error) {
+      const err = error as { stderr?: string; stdout?: string; message?: string; signal?: string }
+      const detail = (err.stderr || err.stdout || err.message || "").trim().split(/\r?\n/).slice(-8).join("\n")
+      throw new Error(`GroundingDINO + SAM2 segmentation failed: ${detail || err.signal || "unknown error"}`)
+    }
+    const marker = "__GROUNDED_SAM2_RESULT__"
+    const line = stdout
+      .split(/\r?\n/)
+      .reverse()
+      .find((entry) => entry.startsWith(marker))
+    if (!line) {
+      throw new Error("GroundingDINO + SAM2 helper returned no result; check the ComfyUI venv Python output.")
+    }
+    const parsed = JSON.parse(line.slice(marker.length)) as {
+      engine?: string
+      detections?: SegmentDetection[]
+      masks?: SegmentMaskResult[]
+    }
+    if (!parsed.masks?.length) {
+      throw new Error("GroundingDINO + SAM2 produced no masks. Try a lower threshold or a different prompt.")
+    }
+    return {
+      from: sourcePath,
+      promptId: "",
+      modelFile: `${groundingModel} + ${sam2Model}`,
+      engine: "grounding-sam2",
+      prompt,
+      threshold,
+      refineIterations: 0,
+      individualMasks: input.individualMasks === true,
+      masks: parsed.masks,
+      detections: parsed.detections ?? [],
+      durationMs: Date.now() - started,
+    }
+  }
   const bboxes = rawBoxes.map((box) => clampMaskBox(box, size.width, size.height))
   const positivePoints = normalizeSegmentPoints(
     input.positivePoints,
@@ -4365,7 +4657,6 @@ export async function segment(
   const threshold = Math.min(1, Math.max(0, Number(input.threshold ?? 0.5)))
   const refineIterations = Math.min(5, Math.max(0, Math.round(Number(input.refineIterations ?? 2))))
   const individualMasks = input.individualMasks === true
-  const writeOverlay = input.overlay !== false
 
   const outputConfig = resolveOutputConfig(sessionDir)
   const stopWatching = watchInterrupt(cfg, input.signal)
@@ -4457,6 +4748,7 @@ export async function segment(
       from: sourcePath,
       promptId,
       modelFile,
+      engine: "sam3",
       ...(prompt ? { prompt } : {}),
       threshold,
       refineIterations,

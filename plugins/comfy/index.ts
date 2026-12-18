@@ -778,7 +778,7 @@ export default Plugin.define({
       editor.add({
         name: "comfy_segment",
         description:
-          "PREFERRED way to create a mask for an object described in text or a rough region: segment automatically with ComfyUI's native SAM3.1 using a text prompt (e.g. 'beach ball'), bbox hint, or point prompts. Returns a white-on-black mask PNG + red overlay preview for review, ready for comfy_remove/comfy_edit; refine missing bits with comfy_mask base. No custom nodes or extra Python libraries; uses sam3.1_multiplex_fp16.safetensors in models/checkpoints.",
+          "PREFERRED way to create a mask for an object described in text or a rough region: segment automatically with ComfyUI's native SAM3.1 using a text prompt (e.g. 'beach ball'), bbox hint, or point prompts. Returns a white-on-black mask PNG + red overlay preview for review, ready for comfy_remove/comfy_edit; refine missing bits with comfy_mask base. Pass engine: 'grounding-sam2' as a fallback when SAM3 struggles (e.g. cast shadows or multi-part prompts): GroundingDINO grounds text to boxes and SAM2 turns boxes into masks using Hugging Face transformers in the ComfyUI venv (requires a text prompt; no ComfyUI server needed; first run may download weights). No custom nodes or extra Python libraries; default SAM3 uses sam3.1_multiplex_fp16.safetensors in models/checkpoints.",
         input: {
           type: "object",
           properties: {
@@ -787,10 +787,16 @@ export default Plugin.define({
               description:
                 "Source render: PNG path (or .png.json sidecar), relative to session dir or resolved output dir, or \"last\" (an actual render).",
             },
+            engine: {
+              type: "string",
+              enum: ["sam3", "grounding-sam2"],
+              description:
+                "Segmentation backend. Default 'sam3' = native SAM3.1 (supports text/bbox/point prompts). 'grounding-sam2' = fallback using GroundingDINO (text phrases -> boxes) + SAM2 (boxes -> masks); requires a text prompt, supports periods to separate phrases like 'beach ball. cast shadow.'",
+            },
             prompt: {
               type: "string",
               description:
-                "Text description of the object/region to segment, e.g. \"beach ball\". Provide at least one of prompt, bbox/bboxes, or positive_points.",
+                "Text description of the object/region to segment, e.g. \"beach ball\". Required for engine 'grounding-sam2'; for SAM3 provide at least one of prompt, bbox/bboxes, or positive_points.",
             },
             bbox: {
               type: "object",
@@ -855,13 +861,15 @@ export default Plugin.define({
               type: "number",
               minimum: 0,
               maximum: 1,
-              description: "Detection confidence threshold for text prompts (0–1). Default 0.5.",
+              description:
+                "Detection confidence threshold for text prompts (0–1). Default 0.5 for SAM3, 0.3 for grounding-sam2.",
             },
             refine_iterations: {
               type: "integer",
               minimum: 0,
               maximum: 5,
-              description: "SAM decoder refinement passes; 0 uses raw detector masks. Default 2.",
+              description:
+                "SAM3 decoder refinement passes; 0 uses raw detector masks. Default 2. Ignored by grounding-sam2.",
             },
             individual_masks: {
               type: "boolean",
@@ -879,7 +887,8 @@ export default Plugin.define({
             },
             auto_start: {
               type: "boolean",
-              description: "Start the ComfyUI server if it is not running. Default true.",
+              description:
+                "Start the ComfyUI server if it is not running. Default true. Ignored by grounding-sam2 (runs locally via ComfyUI venv Python).",
             },
           },
           required: ["from"],
@@ -894,6 +903,7 @@ export default Plugin.define({
             sessionDir,
             {
               from: String(input.from ?? ""),
+              engine: input.engine ? String(input.engine) : undefined,
               prompt: input.prompt ? String(input.prompt) : undefined,
               bbox: bboxRaw
                 ? {
@@ -930,10 +940,26 @@ export default Plugin.define({
           )
           const seconds = (result.durationMs / 1000).toFixed(1)
           const first = result.masks[0]
-          const lines = [
-            `Segmented ${first.width}x${first.height} with SAM3.1 (${basename(result.modelFile)}) in ${seconds}s.`,
-            `${result.prompt ? `Prompt: "${result.prompt}" | ` : ""}Threshold: ${result.threshold} | Refine: ${result.refineIterations} | Masks: ${result.masks.length} | Prompt id: ${result.promptId}`,
-          ]
+          const grounding = result.engine === "grounding-sam2"
+          const lines = grounding
+            ? [
+                `Segmented ${first.width}x${first.height} with GroundingDINO + SAM2 (${result.modelFile}) in ${seconds}s.`,
+                `${result.prompt ? `Prompt: "${result.prompt}" | ` : ""}Threshold: ${result.threshold} | Boxes: ${result.detections?.length ?? 0} | Masks: ${result.masks.length}`,
+              ]
+            : [
+                `Segmented ${first.width}x${first.height} with SAM3.1 (${basename(result.modelFile)}) in ${seconds}s.`,
+                `${result.prompt ? `Prompt: "${result.prompt}" | ` : ""}Threshold: ${result.threshold} | Refine: ${result.refineIterations} | Masks: ${result.masks.length} | Prompt id: ${result.promptId}`,
+              ]
+          if (grounding && result.detections?.length) {
+            const dets = result.detections
+              .slice(0, 8)
+              .map(
+                (d) =>
+                  `"${d.label}" ${d.score.toFixed(2)} @ ${d.box.width}x${d.box.height}+${d.box.x},${d.box.y}`,
+              )
+              .join("; ")
+            lines.push(`Detections: ${dets}${result.detections.length > 8 ? "; ..." : ""}`)
+          }
           if (result.masks.length === 1) {
             const mask = result.masks[0]
             lines.push(

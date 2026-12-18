@@ -5,7 +5,7 @@
  */
 import test from "node:test"
 import assert from "node:assert/strict"
-import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
 import { tmpdir } from "node:os"
 import { join, win32 } from "node:path"
@@ -658,8 +658,89 @@ test("segment rejects missing hints and conflicting boxes before starting a serv
         }),
       /either bbox or bboxes/,
     )
+    await assert.rejects(
+      () =>
+        segment(localCfg, session, {
+          from: "source.png",
+          engine: "not-an-engine",
+          prompt: "beach ball",
+        }),
+      /Unknown segmentation engine/,
+    )
+    await assert.rejects(
+      () =>
+        segment(localCfg, session, {
+          from: "source.png",
+          engine: "grounding-sam2",
+          autoStart: false,
+        }),
+      /requires a text prompt/,
+    )
+    await assert.rejects(
+      () =>
+        segment(localCfg, session, {
+          from: "source.png",
+          engine: "grounding-sam2",
+          prompt: "beach ball",
+          bbox: { x: 0, y: 0, width: 1, height: 1 },
+          autoStart: false,
+        }),
+      /supports a text prompt only/,
+    )
   } finally {
     rmSync(session, { recursive: true, force: true })
+  }
+})
+
+test("segment grounding-sam2 fallback runs in venv Python without a ComfyUI server", async () => {
+  const session = mkdtempSync(join(tmpdir(), "comfy-grounded-sam2-session-"))
+  const home = mkdtempSync(join(tmpdir(), "comfy-grounded-sam2-home-"))
+  try {
+    writeFileSync(join(session, "source.png"), minimalPng())
+    const fakePython = join(home, "fake-python")
+    writeFileSync(
+      fakePython,
+      [
+        "#!/usr/bin/env node",
+        "const fs = require('fs');",
+        "const path = require('path');",
+        "const args = JSON.parse(process.argv[process.argv.length - 1]);",
+        "const overlay = args.overlay ? args.outputBase.replace(/\.png$/i, '-overlay.png') : undefined;",
+        "fs.mkdirSync(path.dirname(args.outputBase), { recursive: true });",
+        "fs.writeFileSync(args.outputBase, '');",
+        "if (overlay) fs.writeFileSync(overlay, '');",
+        "const result = {",
+        "  engine: 'grounding-sam2', device: 'cpu', groundingModel: args.groundingModel, sam2Model: args.sam2Model,",
+        "  detections: [{ label: 'beach ball', score: 0.87, box: { x: 10, y: 20, width: 30, height: 40 } }],",
+        "  masks: [{ path: args.outputBase, width: 64, height: 64, maskPixels: 1234, ...(overlay ? { overlay } : {}) }],",
+        "};",
+        "console.log('__GROUNDED_SAM2_RESULT__' + JSON.stringify(result));",
+      ].join("\n"),
+    )
+    chmodSync(fakePython, 0o755)
+    const localCfg = {
+      home,
+      python: fakePython,
+      baseUrl: "http://127.0.0.1:1",
+    } as ComfyConfig
+    const result = await segment(localCfg, session, {
+      from: "source.png",
+      engine: "grounding-sam2",
+      prompt: "beach ball. cast shadow.",
+      autoStart: false,
+    })
+    assert.equal(result.engine, "grounding-sam2")
+    assert.equal(result.threshold, 0.3)
+    assert.equal(result.detections?.length, 1)
+    assert.equal(result.detections?.[0].label, "beach ball")
+    assert.match(result.modelFile, /grounding-dino-tiny/)
+    assert.match(result.modelFile, /sam2\.1-hiera-base-plus/)
+    assert.equal(result.masks.length, 1)
+    assert.equal(result.masks[0].maskPixels, 1234)
+    assert.ok(result.masks[0].overlay)
+  } finally {
+    rmSync(session, { recursive: true, force: true })
+    rmSync(home, { recursive: true, force: true })
   }
 })
 

@@ -28,7 +28,7 @@ nothing after setup.
 | `comfy_posterize` | Full-resolution colour bands: levels/palette + optional dither/edges; no model load. |
 | `comfy_crop` | Local crop/scale for poster/flyer framing: box or aspect+anchor, optional output size. |
 | `comfy_mask` | Local PIL **coordinate** mask drawer (does NOT detect objects): boxes/ellipses/polygons, add/subtract, base, invert/grow/feather; only for exact known pixel coords or refining a segment mask. |
-| `comfy_segment` | **Preferred for text-described objects**: native SAM3.1 auto-segments from text/bbox/point prompts → mask PNG + red overlay preview. |
+| `comfy_segment` | **Preferred for text-described objects**: native SAM3.1 auto-segments from text/bbox/point prompts → mask PNG + overlay; optional `engine: "grounding-sam2"` fallback (GroundingDINO text→boxes + SAM2 masks via transformers in ComfyUI venv). |
 | `comfy_list` | Recent renders with prompt, seed, model and size. |
 | `comfy_metadata` | Read a render's metadata (prompt/seed/model/size/kind/sidecar) from a PNG, `.png.json`, bare filename, or `"last"`. |
 | `comfy_status` | Server state, queue depth, idle timer, models + `modelDiscovery` loader files from `/object_info`, resolved output dir. |
@@ -55,6 +55,12 @@ nothing after setup.
   so grey pixels still remove fully. Example:
   `comfy_mask({ from, union: ["ball_mask.png", "shadow_mask.png"], path: "combined_mask.png" })`.
   Do not write models/scripts to merge mask images — use this tool.
+- **If SAM3 struggles (cast shadow / multi-part prompt):** retry
+  `comfy_segment({ from, engine: "grounding-sam2", prompt: "beach ball. cast shadow.", threshold: 0.3 })`.
+  This fallback runs GroundingDINO text→boxes + SAM2 box→masks locally through
+  the ComfyUI venv's `transformers` (no ComfyUI server, no custom nodes); it
+  requires a text prompt, and periods separate phrases. Inspect the overlay and
+  union/refine with `comfy_mask` if needed.
 - **FLUX3 removal:** use `comfy_remove({ from, target: "beach ball", model: "flux3", count: 3 })`
   or `comfy_remove({ from, mask, model: "flux3", count: 3 })` (same built-in
   removal prompt) OR explicitly call
@@ -229,7 +235,7 @@ local crop/scale helper for posters and flyers: exact `box` or aspect ratio (`4:
 then optional output width/height (one side preserves crop ratio; both resize
 exactly). No model/server; `kind: "crop"` is refused by `replay_from`.
 
-`comfy_segment({ from, prompt?, bbox?, bboxes?, positive_points?, negative_points?, threshold?, refine_iterations?, individual_masks?, path?, overlay? })`
+`comfy_segment({ from, engine?, prompt?, bbox?, bboxes?, positive_points?, negative_points?, threshold?, refine_iterations?, individual_masks?, path?, overlay? })`
 auto-segments objects with ComfyUI's native SAM3.1 (`SAM3_Detect` +
 `sam3.1_multiplex_fp16.safetensors` in `models/checkpoints`, no extra Python
 libraries). This is the preferred automatic mask tool: give a text prompt
@@ -239,6 +245,16 @@ auto-detected by edit/remove) + red overlay preview, reports white-pixel count,
 and warns if empty (lower threshold or add bbox/point). Use `comfy_mask` with
 `base` to add missing areas like a shadow, grow/feather, or for arbitrary thin
 artifacts where text detection is unreliable.
+
+**Fallback engine:** `engine: "grounding-sam2"` uses GroundingDINO
+(`IDEA-Research/grounding-dino-tiny`) for text→boxes and SAM2.1
+(`facebook/sam2.1-hiera-base-plus`) for box→masks through the ComfyUI venv's
+existing `transformers`/`torch` stack — no custom nodes, no ComfyUI server, no
+extra pip packages. Requires a text prompt; separate phrases with periods
+(`"beach ball. cast shadow."`); default threshold 0.3. First call may download
+weights to the HF cache (prefetch with `hf download <repo>`); env overrides:
+`COMFYUI_GROUNDING_MODEL`, `COMFYUI_SAM2_MODEL`, `COMFYUI_GROUNDING_DEVICE`.
+Outputs detections + mask + overlay; still verify/refine with `comfy_mask`.
 
 `comfy_mask({ from, shapes?, shape?, base?, union?, invert?, grow?, feather?, overlay?, path? })`
 builds a white-on-black mask locally in PIL from supplied coordinates (no
@@ -457,10 +473,12 @@ checkpoint #1 is now available), a reference-based face/head swap tool
 face+hair option), reference-image-guided masked replacement/insertion
 (planned #38), native SAM3.1 automatic segmentation (`comfy_segment` implemented
 with no extra Python libraries; `comfy_remove` accepts `target` to auto-segment
-and remove in one call), and GroundingDINO/Florence-2 + SAM2 fallback (planned
-#41, only if #40 is insufficient; custom-node venv dependencies). Manual
-`comfy_mask` draws coordinates only and remains the refinement/thin-artifact
-fallback; never guess object coordinates with it — use `comfy_segment` instead. A separate
+and remove in one call), and the GroundingDINO + SAM2 fallback engine
+(`comfy_segment({ engine: "grounding-sam2" })`, implemented #41 with native
+transformers in the ComfyUI venv; live verification pending optional weight
+download). Manual `comfy_mask` draws coordinates only and remains the
+refinement/thin-artifact fallback; never guess object coordinates with it — use
+`comfy_segment` instead. A separate
 vector/SVG generation
 tool is under investigation for editable, text-accurate layouts. Text generation
 and in-image lettering is also a future investigation (#35): compare a
@@ -472,7 +490,8 @@ is needed for exact typography. Implemented:
 project output directories, reference conditioning with multi-view sheets, style
 packs, ControlNet generate/edit, the `sdxl-inpaint` checkpoint, prompt-free
 `comfy_remove`, local `comfy_mask` + `mask_boxes` masks, native SAM3.1
-`comfy_segment`, sampler/CFG overrides, cancellation, prompt enhancement, the FLUX.2 Klein 4B
+`comfy_segment` plus the GroundingDINO + SAM2 fallback engine, sampler/CFG
+overrides, cancellation, prompt enhancement, the FLUX.2 Klein 4B
 fast-draft tier (Apache-2.0, 4 steps, ~3–5 s) with FLUX3 kept for finals.
 
 ## Source

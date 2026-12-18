@@ -27,7 +27,7 @@ opencode service restart
 | `comfy_posterize` | Full-resolution colour quantization: levels or palette, dither/edges; poster and print looks. |
 | `comfy_crop` | Local crop/scale helper: exact box or aspect/anchor crop, optional output width/height; poster and flyer framing. |
 | `comfy_mask` | Local **coordinate** mask drawer (PIL, no object detection): boxes/ellipses/polygons, add/subtract, base, invert/grow/feather, overlay; for exact known pixel coords or refining a segment mask. |
-| `comfy_segment` | Preferred automatic mask tool: ComfyUI native SAM3.1 segments a text-described object (or bbox/point hint) → mask PNG + red overlay preview. |
+| `comfy_segment` | Preferred automatic mask tool: native SAM3.1 (text/bbox/point prompts) → mask PNG + red overlay preview; optional `engine: "grounding-sam2"` fallback (GroundingDINO + SAM2 via Hugging Face transformers in the ComfyUI venv). |
 | `comfy_list` | Recent renders, newest first, with prompt/seed/model/size. |
 | `comfy_metadata` | Read a render's metadata (prompt, seed, model, size, kind, sidecar) from a PNG or `.png.json`; bare filenames resolve in output dir/`art/comfy`, or `"last"`. |
 | `comfy_status` | Server state, live queue depth, idle-shutdown timer, installed models and upscalers, config, output directory. |
@@ -413,16 +413,17 @@ content. Shape coordinates are source pixels; boxes/ellipses are filled shapes.
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `from` | required | Source render (defines mask size); PNG/sidecar or `"last"`. |
-| `prompt` | — | Text object description, e.g. `"beach ball"`. At least one of `prompt`, `bbox`/`bboxes`, or `positive_points` is required. |
+| `engine` | `sam3` | `sam3` = native SAM3.1 (default); `grounding-sam2` = fallback GroundingDINO text→boxes + SAM2 box→masks via transformers in the ComfyUI venv. |
+| `prompt` | — | Text object description, e.g. `"beach ball"`. At least one of `prompt`, `bbox`/`bboxes`, or `positive_points` is required for SAM3; `prompt` is required for `grounding-sam2` (use periods for multiple phrases, e.g. `"beach ball. cast shadow."`). |
 | `bbox` | — | Single `{x, y, width, height}` hint in source pixels; with a prompt it restricts detection, without a prompt it segments the object inside the box. Mutually exclusive with `bboxes`. |
 | `bboxes` | — | Array of 1–20 boxes; without a prompt each box is segmented. |
 | `positive_points` / `negative_points` | — | Arrays of `{x, y}` pixel points to include/exclude. |
-| `threshold` | 0.5 | Detection confidence threshold for text prompts (0–1). |
-| `refine_iterations` | 2 | SAM decoder refinement passes (0–5). |
+| `threshold` | 0.5 (0.3 grounding-sam2) | Detection confidence threshold for text prompts (0–1). |
+| `refine_iterations` | 2 | SAM3 decoder refinement passes (0–5); ignored by grounding-sam2. |
 | `individual_masks` | `false` | Output one mask per object/box instead of the union; files get `-01`, `-02` suffixes. |
 | `path` | `<source-dir>/<source-stem>_mask.png` | Output mask PNG (overwrites existing sibling mask; pass `path` for alternates). |
 | `overlay` | `true` | Save red translucent preview `<mask>-overlay.png`. |
-| `auto_start` | `true` | Start ComfyUI if unreachable. |
+| `auto_start` | `true` | Start ComfyUI if unreachable; ignored by grounding-sam2 (no server needed). |
 
 Uses ComfyUI 0.46 native **`SAM3_Detect`** and `sam3.1_multiplex_fp16.safetensors`
 in `models/checkpoints/` (1.75 GB, `Comfy-Org/sam3.1` from `facebook/sam3.1`,
@@ -434,6 +435,40 @@ bbox/point hint). Default sibling mask is auto-detected by
 feather), e.g. to include a shadow. Live-tested on the beachball demo: prompt
 `"beach ball"` 22,402 white px (16.7 s cold), bbox-only 22,584 px (0.8 s warm),
 positive-point-only 22,357 px (0.8 s warm).
+
+#### Fallback segmentation engine: GroundingDINO + SAM2 (#41)
+
+For prompts SAM3 struggles with (cast shadows, multi-part descriptions), pass
+`engine: "grounding-sam2"`. GroundingDINO grounds text phrases to boxes, then
+SAM2.1 segments each box into a pixel mask; boxes are NMS-deduped, masks are
+unioned by default (`individual_masks: true` writes one mask per box), and the
+result reports detections + white-pixel count + red overlay.
+
+```js
+await tools.comfy_segment({
+  from: "art/comfy/beach-scene.png",
+  engine: "grounding-sam2",
+  prompt: "beach ball. cast shadow.",
+  threshold: 0.3,
+})
+```
+
+- Runs through `transformers` + `torch` in the **ComfyUI venv** using the
+  native `GroundingDinoForObjectDetection` and `Sam2Model` classes — **no custom
+  nodes, no ComfyUI server, and no extra pip packages** beyond the installed
+  `transformers`/`torch`/`torchvision`/`safetensors`/`accelerate`/`Pillow`/`numpy`
+  stack.
+- Default weights (Apache-2.0): `IDEA-Research/grounding-dino-tiny` (~689 MB)
+  and `facebook/sam2.1-hiera-base-plus` (~323 MB). First call downloads them to
+  the Hugging Face cache; prefetch manually with
+  `"$VENV/bin/hf" download IDEA-Research/grounding-dino-tiny` and
+  `"$VENV/bin/hf" download facebook/sam2.1-hiera-base-plus`.
+- Overrides: `COMFYUI_GROUNDING_MODEL`, `COMFYUI_SAM2_MODEL` (HF repo id or local
+  model directory), `COMFYUI_GROUNDING_DEVICE` (`cuda`/`cpu`; auto uses CUDA/ROCm
+  when available), `COMFYUI_GROUNDED_SAM2_TIMEOUT_MS` (default 30 min including
+  first download).
+- Requires a text prompt; bbox/point-only hints stay on SAM3. Separate phrases
+  with periods so each phrase gets its own grounding pass/label.
 
 `comfy_edit` options:
 
@@ -1682,8 +1717,8 @@ not necessarily lower value — they are newer asks.
 | 37 | **Prompt-free remove mode** (`comfy_remove`) | *Done.* `comfy_remove({ from, target/mask/mask_box, count?, model? })` removes an object without a prompt using `sdxl-inpaint` + `InpaintModelConditioning` by default (or `model: "flux3"` for FLUX 3 masked removal) at default `strength: 0.95`, `mask_grow: 12`, `mask_feather: 4`, built-in background-continuation prompt/removal negatives, and 3 candidates by default (seeds source seed + 1, +2, …). `target: "<object>"` now auto-runs SAM3.1 segmentation internally (writing the sibling mask + overlay) so the local model needs no `comfy_mask`/coordinates; explicit masks remain supported. Optional prompt/negative overrides. Records `kind: "remove"` + mask metadata, `REMOVE` label in `comfy_list`, refused by `replay_from`. Stub tests + live 768² beachball prompt-free run verified (3 clean candidates); note default seed offset avoids source-seed object artifacts; grow/feather defaults were tuned after an exact SAM3 ball mask with 24 px feather left a ghost outline. | S–M |
 | 38 | **Reference-guided masked replacement** | *Planned investigation — not implemented.* Provide a second image as source material for what goes inside a mask on the target (e.g. a pothole, bench, vase or material reference), with the fill matching target perspective and lighting. Current `sdxl-inpaint` only accepts a text prompt; evaluate FLUX2/FLUX3 `ReferenceLatent` + masked edit composition versus a caption/description-assisted inpaint fallback (and later adapters). Record the reference image and mask in metadata. | M–L |
 | 39 | **Local mask builder + multi-region masks** | *Done.* New `comfy_mask` local PIL tool draws/combines boxes/rectangles/ellipses/polygons (`op: add/subtract`), starts from a base mask, supports `invert`/`grow`/`feather`, saves `<source>_mask.png` + red overlay preview for auto-detection. `comfy_edit`/`comfy_remove` accept `mask_boxes` arrays (union of up to 20 rectangles) alongside `mask_box`. Validated shape/graph/stub tests and live mask-tool verification; `comfy_mask` only draws known coordinates (text-described objects use `comfy_segment` or `comfy_remove` `target`) and remains the manual refinement/thin-artifact path. | S |
-| 40 | **Automatic text-grounded segmentation** (`comfy_segment`) | *Done (Option A).* Added `comfy_segment({ from, prompt?, bbox?, bboxes?, positive_points?, negative_points?, threshold?, refine_iterations?, individual_masks?, path?, overlay? })` using ComfyUI 0.46 native `SAM3_Detect` + `sam3.1_multiplex_fp16.safetensors` (1.75 GB; SAM License; SHA-256 verified). Prompt/bbox/point prompts work live on the beachball demo; writes white-on-black mask + red overlay, reports white-pixel count and empty-mask warning; default sibling mask auto-detected by edit/remove; `comfy_remove({ target })` composes it in one call; graph snapshot + validation tests; no custom nodes or extra Python libraries. | M |
-| 41 | **Fallback grounding + SAM2 segmentation** | *Planned fallback — not implemented; only if #40 is insufficient.* Evaluate GroundingDINO (or Florence-2) for text→box phrase grounding plus SAM2 for box/point→pixel mask through ComfyUI custom node packs. Requires extra weights and Python dependencies installed into the ComfyUI venv (not globally); check ROCm/Python 3.14 compatibility, VRAM offload options and per-model licences. | M–L |
+| 40 | **Automatic text-grounded segmentation** (`comfy_segment`) | *Done (Option A).* Added `comfy_segment({ from, engine?, prompt?, bbox?, bboxes?, positive_points?, negative_points?, threshold?, refine_iterations?, individual_masks?, path?, overlay? })` using ComfyUI 0.46 native `SAM3_Detect` + `sam3.1_multiplex_fp16.safetensors` (1.75 GB; SAM License; SHA-256 verified). Prompt/bbox/point prompts work live on the beachball demo; writes white-on-black mask + red overlay, reports white-pixel count and empty-mask warning; default sibling mask auto-detected by edit/remove; `comfy_remove({ target })` composes it in one call; graph snapshot + validation tests; no custom nodes or extra Python libraries. | M |
+| 41 | **Fallback grounding + SAM2 segmentation** | *Implemented fallback engine (unit/stub tests; live model verification pending optional weight download).* `comfy_segment({ engine: "grounding-sam2", prompt: "beach ball. cast shadow." })` uses Hugging Face `transformers` native `GroundingDinoForObjectDetection` (`IDEA-Research/grounding-dino-tiny`, Apache-2.0) for text→boxes plus `Sam2Model` (`facebook/sam2.1-hiera-base-plus`, Apache-2.0) for box→pixel masks inside the ComfyUI venv — no custom nodes, no ComfyUI server, and no extra pip packages beyond the existing transformers/torch/torchvision stack. Boxes are NMS-deduped; masks union by default or `individual_masks: true`; outputs report detections, white-pixel count and red overlay. Env overrides: `COMFYUI_GROUNDING_MODEL`, `COMFYUI_SAM2_MODEL`, `COMFYUI_GROUNDING_DEVICE`, `COMFYUI_GROUNDED_SAM2_TIMEOUT_MS`. Optional weights prefetch into the HF cache with `hf download`; no global pip installs. | M |
 
 No quick wins remain in the current list.
 
