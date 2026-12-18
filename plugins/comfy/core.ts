@@ -300,7 +300,7 @@ export interface MaskInput {
   from: string
   /** Optional existing mask PNG to start from (same size as source). */
   base?: string
-  /** Additional mask PNGs OR'd into the result (same size as source). */
+  /** Additional mask PNGs OR'd into the result (same size as source; thresholded to pure white). */
   union?: string[]
   /** Shapes drawn in order; default empty allowed when `base`/`union` is given. */
   shapes?: MaskShape[]
@@ -4659,6 +4659,7 @@ for extra_path in union_paths:
     extra = Image.open(extra_path).convert("L")
     if extra.size != (W, H):
         raise SystemExit(f"union mask size {extra.size} does not match source {(W, H)}")
+    extra = extra.point(lambda p: 255 if p > 127 else 0)
     mask = ImageChops.lighter(mask, extra)
 if invert:
     mask = Image.eval(mask, lambda p: 255 - p)

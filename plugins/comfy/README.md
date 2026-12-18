@@ -267,6 +267,13 @@ await tools.comfy_mask({
   feather: 6,
 })
 
+// Combine separate masks (e.g. object + shadow) into one pure-white union mask
+await tools.comfy_mask({
+  from: "art/comfy/beach-scene.png",
+  union: ["art/comfy/ball_mask.png", "art/comfy/shadow_mask.png"],
+  path: "art/comfy/combined_mask.png",
+})
+
 // True pixel art: 128x128 logical grid, 64 colours, 8x nearest-neighbour
 await tools.comfy_pixelate({
   from: "art/comfy/lora-test/pixel-lora.png",
@@ -391,6 +398,7 @@ and `replay_from` refuses cropped files.
 | `from` | required | Source render (defines width/height); PNG/sidecar or `"last"`. |
 | `shapes` | `[]` | Array drawn in order (plural key; `shape` is accepted as an alias): `{type: "box"|"rectangle"|"ellipse", x, y, width, height}` or `{type: "polygon", points: [[x,y], ...]}`, optional `op: "add"|"subtract"`. Example: `shapes: [{type: "ellipse", x: 384, y: 192, width: 100, height: 70}]`. |
 | `base` | — | Existing mask PNG (same size) to start from; shapes add/subtract on top. |
+| `union` | — | Array of existing mask PNG paths (same size) to OR/union into the result, e.g. `["ball_mask.png", "shadow_mask.png"]`; each is thresholded to pure white/black before union so grey pixels still fully remove. Use this instead of a Python script to combine masks. |
 | `invert` | `false` | Invert the final mask. |
 | `grow` | 0 | Dilate mask outward by N px. |
 | `feather` | 0 | Gaussian-blur mask edge by N px. |

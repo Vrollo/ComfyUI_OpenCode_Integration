@@ -49,6 +49,12 @@ nothing after setup.
   `comfy_segment` instead (or `target` on `comfy_remove`). Use `comfy_mask`
   only for exact known pixel shapes, manual thin artifacts, or refining an
   existing segment mask via `base`.
+- **Combine masks with `comfy_mask({ from, union: [...] })`**, not a Python/PIL
+  script: pass existing same-size mask PNGs (e.g. separate ball and shadow
+  masks) and an output `path`; the union is OR'd and normalized to pure white
+  so grey pixels still remove fully. Example:
+  `comfy_mask({ from, union: ["ball_mask.png", "shadow_mask.png"], path: "combined_mask.png" })`.
+  Do not write models/scripts to merge mask images — use this tool.
 - **FLUX3 removal:** use `comfy_remove({ from, target: "beach ball", model: "flux3", count: 3 })`
   or `comfy_remove({ from, mask, model: "flux3", count: 3 })` (same built-in
   removal prompt) OR explicitly call
@@ -234,18 +240,21 @@ and warns if empty (lower threshold or add bbox/point). Use `comfy_mask` with
 `base` to add missing areas like a shadow, grow/feather, or for arbitrary thin
 artifacts where text detection is unreliable.
 
-`comfy_mask({ from, shapes?, base?, invert?, grow?, feather?, overlay?, path? })`
+`comfy_mask({ from, shapes?, shape?, base?, union?, invert?, grow?, feather?, overlay?, path? })`
 builds a white-on-black mask locally in PIL from supplied coordinates (no
 model/server, and **no object detection**). Pass `shapes: [{...}]` (plural
 array, not just `shape:`) — e.g.
 `shapes: [{type:"ellipse", x:384, y:192, width:100, height:70}]`. Shapes:
 `{type:"box"|"rectangle"|"ellipse", x, y, width, height}` or
 `{type:"polygon", points:[[x,y],...]}`, with optional `op:"add"|"subtract"`;
-`base` combines an existing mask; `invert`/`grow`/`feather` post-process; default
-saves `<source>_mask.png` next to the source (auto-detected by edit/remove) and a
-red `<mask>-overlay.png` preview. Use it only for exact known coordinates,
-manual refinement of a segment mask via `base`, or thin artifacts — for a
-text-described object use `comfy_segment` instead.
+`base` combines an existing mask; `union: ["a_mask.png", "b_mask.png"]` ORs
+existing same-size masks into one pure-white union (no Python script needed;
+grey pixels are thresholded to white); `invert`/`grow`/`feather` post-process;
+reports white-pixel count, saves `<source>_mask.png` next to the source
+(auto-detected by edit/remove) and a red `<mask>-overlay.png` preview. Use it
+only for exact known coordinates, manual refinement of a segment mask via `base`,
+combining masks via `union`, or thin artifacts — for a text-described object use
+`comfy_segment` instead.
 `mask_boxes: [{x,y,width,height}, ...]` is also accepted directly by
 `comfy_edit`/`comfy_remove` as a union of rectangular regions (mutually
 exclusive with `mask`/`mask_box`).

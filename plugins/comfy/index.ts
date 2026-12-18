@@ -609,7 +609,7 @@ export default Plugin.define({
       editor.add({
         name: "comfy_mask",
         description:
-          "Create or update a white-on-black mask PNG locally with PIL (no model or server) from boxes, ellipses and polygons, with optional base mask, subtract shapes, invert, grow and feather. This tool does NOT detect or look at objects in the image; it only draws coordinates you supply. Use ONLY for exact known pixel coordinates or refining an existing mask (via base). If you want to mask an object by description (e.g. 'beach ball'), do NOT guess coordinates — use comfy_segment instead (or pass target to comfy_remove). Writes the mask and a red translucent overlay preview; defaults to <source-stem>_mask.png.",
+          "Create or update a white-on-black mask PNG locally with PIL (no model or server) from boxes, ellipses and polygons, with optional base mask, union mask files, subtract shapes, invert, grow and feather. This tool does NOT detect or look at objects in the image; it only draws coordinates you supply. Use ONLY for exact known pixel coordinates or refining an existing mask (via base). If you want to mask an object by description (e.g. 'beach ball'), do NOT guess coordinates — use comfy_segment instead (or pass target to comfy_remove). Use `union` to combine existing mask PNGs (e.g. separate object and shadow masks) into one pure-white union — no Python script needed. Writes the mask and a red translucent overlay preview; defaults to <source-stem>_mask.png.",
         input: {
           type: "object",
           properties: {
@@ -622,6 +622,14 @@ export default Plugin.define({
               type: "string",
               description:
                 "Optional existing mask PNG (same size as source) to start from; shapes then add/subtract on top.",
+            },
+            union: {
+              type: "array",
+              minItems: 1,
+              maxItems: 20,
+              items: { type: "string" },
+              description:
+                "Optional array of existing mask PNG paths (same size as source) to OR/union into the result, e.g. [\"ball_mask.png\", \"shadow_mask.png\"]. Each mask is thresholded to pure white/black before union so grey pixels still fully remove; combine with base/shapes if needed. Use this to combine masks instead of writing Python/PIL scripts.",
             },
             shapes: {
               type: "array",
@@ -736,9 +744,17 @@ export default Plugin.define({
               : Array.isArray(rawShapes)
                 ? (rawShapes as MaskShape[])
                 : [rawShapes as MaskShape]
+          const rawUnion = input.union ?? input.unions
+          const union =
+            rawUnion === undefined
+              ? undefined
+              : Array.isArray(rawUnion)
+                ? rawUnion.map((path) => String(path))
+                : [String(rawUnion)]
           const result = await createMask(cfg, sessionDir, {
             from: String(input.from ?? ""),
             base: input.base ? String(input.base) : undefined,
+            union,
             shapes,
             invert: input.invert === true,
             grow: typeof input.grow === "number" ? input.grow : undefined,
@@ -748,7 +764,7 @@ export default Plugin.define({
           })
           const seconds = (result.durationMs / 1000).toFixed(2)
           const lines = [
-            `Created mask ${result.width}x${result.height} at ${result.path} (${result.shapes} shape(s), invert ${result.invert}, grow ${result.grow}, feather ${result.feather}) in ${seconds}s.`,
+            `Created mask ${result.width}x${result.height} at ${result.path} (${result.maskPixels} white px, ${result.shapes} shape(s), invert ${result.invert}, grow ${result.grow}, feather ${result.feather}) in ${seconds}s.`,
           ]
           if (result.overlay) {
             lines.push(`Overlay preview: ${result.overlay} (red = masked/replaced area).`)
