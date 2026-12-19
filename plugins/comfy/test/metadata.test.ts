@@ -66,6 +66,7 @@ import {
   resolveImageSource,
   resolveOutputConfig,
   resolveReplaySource,
+  resolveSlugConfig,
   resolveSize,
   resolveUpscaleSource,
   upscaleIsTiled,
@@ -506,6 +507,41 @@ test("resolveSize uses aspect presets, scales one side, and prefers explicit siz
     height: 600,
   })
   assert.throws(() => resolveSize({ aspect: "nope" }, 8, 2048), /Unknown aspect/)
+})
+
+test("slugMaxLength caps prompt-derived slugs via project config or env", () => {
+  const session = mkdtempSync(join(tmpdir(), "comfy-slug-config-"))
+  try {
+    const configDir = join(session, ".opencode")
+    mkdirSync(configDir, { recursive: true })
+    const shared = join(configDir, "comfy.json")
+    const local = join(configDir, "comfy.local.json")
+
+    assert.equal(resolveSlugConfig(session, {}).maxLength, 40)
+    assert.equal(resolveSlugConfig(session, { COMFYUI_SLUG_MAX_LENGTH: "28" }).maxLength, 28)
+    assert.equal(resolveSlugConfig(session, { COMFYUI_SLUG_MAX_LENGTH: "28" }).source, "env")
+
+    writeFileSync(shared, JSON.stringify({ slugMaxLength: 32 }))
+    assert.equal(resolveSlugConfig(session, { COMFYUI_SLUG_MAX_LENGTH: "28" }).maxLength, 32)
+    assert.equal(resolveSlugConfig(session, {}).source, "project")
+
+    writeFileSync(local, JSON.stringify({ slugMaxLength: 24 }))
+    const localConfig = resolveSlugConfig(session, { COMFYUI_SLUG_MAX_LENGTH: "28" })
+    assert.equal(localConfig.maxLength, 24)
+    assert.equal(localConfig.source, "project-local")
+
+    writeFileSync(local, JSON.stringify({ slugMaxLength: 2 }))
+    const fallback = resolveSlugConfig(session, {})
+    assert.equal(fallback.maxLength, 32)
+    assert.match(fallback.error ?? "", /slugMaxLength must be a number between 16 and 120/)
+
+    const longPrompt = "wide-panoramic-split-photorealism-top-half-illustrated-sunset"
+    assert.equal(slugifyPrompt(longPrompt), "wide-panoramic-split-photorealism-top")
+    assert.equal(slugifyPrompt(longPrompt, 24), "wide-panoramic-split")
+    assert.ok(sanitizeSlug(longPrompt, 24).length <= 24)
+  } finally {
+    rmSync(session, { recursive: true, force: true })
+  }
 })
 
 test("outputPathFor uses timestamp-slug defaults and batch suffixes", () => {

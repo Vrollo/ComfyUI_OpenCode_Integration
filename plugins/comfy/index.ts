@@ -45,6 +45,7 @@ import {
   refreshModelCatalog,
   remove,
   resolveOutputConfig,
+  resolveSlugMaxLength,
   sanitizeSlug,
   segment,
   slugifyPrompt,
@@ -86,7 +87,7 @@ const IMAGE_SCHEMA = {
     slug: {
       type: "string",
       description:
-        "Optional short filename slug (e.g. \"red-fox-forest\"); defaults to a slug derived from the prompt. Default files are <YYYYMMDD-HHMMSS-mmm>-<slug>.png. Ignored for naming when path is set.",
+        "Optional short filename slug (e.g. \"red-fox-forest\"); defaults to a prompt-derived slug capped at 40 chars by default (config `slugMaxLength` / COMFYUI_SLUG_MAX_LENGTH changes the cap). Default files are <YYYYMMDD-HHMMSS-mmm>-<slug>.png. Ignored for naming when path is set.",
     },
     negative_prompt: {
       type: "string",
@@ -442,7 +443,7 @@ export default Plugin.define({
             slug: {
               type: "string",
               description:
-                "Optional filename slug; defaults to one derived from the prompt. Ignored for naming when path is set.",
+                "Optional short filename slug; defaults to a prompt-derived slug capped at 40 chars by default (config slugMaxLength / COMFYUI_SLUG_MAX_LENGTH). Ignored for naming when path is set.",
             },
             negative_prompt: {
               type: "string",
@@ -564,12 +565,13 @@ export default Plugin.define({
                   : Math.floor(Math.random() * 2 ** 32)
             const stamp = Date.now()
             const dir = resolveOutputConfig(sessionDir).dir
+            const slugMaxLength = resolveSlugMaxLength(sessionDir)
             const baseSlug = input.slug
-              ? sanitizeSlug(String(input.slug))
-              : slugifyPrompt(basePrompt)
+              ? sanitizeSlug(String(input.slug), slugMaxLength)
+              : slugifyPrompt(basePrompt, slugMaxLength)
             results = []
             for (const view of views) {
-              const viewSlug = sanitizeSlug(view)
+              const viewSlug = sanitizeSlug(view, slugMaxLength)
               const path = input.path
                 ? (() => {
                     const requested = String(input.path)
@@ -1233,7 +1235,7 @@ export default Plugin.define({
             slug: {
               type: "string",
               description:
-                "Optional filename slug; defaults to the source's slug. Default files use <timestamp>-<slug>-edit.png.",
+                "Optional short filename slug; defaults to the source's slug (capped at slugMaxLength, default 40). Default files use <timestamp>-<slug>-edit.png.",
             },
             negative_prompt: {
               type: "string",
@@ -1569,7 +1571,7 @@ export default Plugin.define({
             slug: {
               type: "string",
               description:
-                "Optional filename slug; defaults to the source's slug. Default files use <timestamp>-<slug>-remove.png (candidates get -01, -02, ...).",
+                "Optional short filename slug; defaults to the source's slug (capped at slugMaxLength, default 40). Default files use <timestamp>-<slug>-remove.png (candidates get -01, -02, ...).",
             },
             strength: {
               type: "number",

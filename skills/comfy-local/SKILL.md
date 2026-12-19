@@ -61,6 +61,9 @@ nothing after setup.
   found, quote the actual tool error and try the query/bare filename before
   claiming the image moved/changed; plugins never move source files (edits
   create new timestamped files).
+- Use short explicit `slug` names (e.g. `slug: "volcano-top"`) for key files;
+  prompt-derived slugs cap at 40 chars by default (`slugMaxLength` /
+  `COMFYUI_SLUG_MAX_LENGTH`).
 - Keep image sessions short: start a fresh session or compact history after big
   tool outputs/screenshots; weak local models can forget tool names in very long
   chats. Use explicit phrasing: "Use `comfy_generate`; do not use curl/Python."
@@ -134,8 +137,11 @@ await tools.comfy_generate({
 })
 ```
 
-Options: `slug` (short filename slug; defaults to a prompt-derived slug, e.g.
-`red-fox-forest`; ignored for naming when `path` is set), `negative_prompt`
+Options: `slug` (short filename slug; defaults to a prompt-derived slug capped
+at 40 chars at a word boundary by default — set project `slugMaxLength` in
+`.opencode/comfy.json` or `COMFYUI_SLUG_MAX_LENGTH` (16–120), or pass an explicit
+short `slug`; e.g. `red-fox-forest`; ignored for naming when `path` is set),
+`negative_prompt`
 (SDXL/FLUX; ignored by Z-Image), `model`
 (`sdxl`, `flux3`, `flux2`, or `z-image-turbo`; defaults to the style's model
 when `style` is set, else `z-image-turbo`; `sdxl-inpaint` is edit-only),
@@ -335,7 +341,10 @@ calls are serialized across sessions.
 
 - Default: the **resolved output directory**, then
   `<YYYYMMDD-HHMMSS-mmm>-<slug>.png` (prompt-derived or explicit `slug`; batch
-  `-01`, edit `-edit`, seed not in filename). Precedence:
+  `-01`, edit `-edit`, seed not in filename). Slugs are capped at 40 chars by
+  default at a word boundary; precedence for `slugMaxLength`:
+  `.opencode/comfy.local.json` > `.opencode/comfy.json` >
+  `COMFYUI_SLUG_MAX_LENGTH` > 40 (range 16–120). Output-dir precedence:
   `.opencode/comfy.local.json` > `.opencode/comfy.json`
   (`{ "outputDir": "assets/hero" }`) > `COMFYUI_OUTPUT_DIR` >
   `<session>/art/comfy/`. Read per call, relative to the project root; the

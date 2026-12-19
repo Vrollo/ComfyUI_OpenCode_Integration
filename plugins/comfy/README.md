@@ -144,7 +144,12 @@ Suggested routing:
 The seed is printed by `comfy_generate` and embedded in PNG metadata/sidecar,
 not the filename. Default files are `art/comfy/<YYYYMMDD-HHMMSS-mmm>-<slug>.png`
 (e.g. `20261215-193012-347-red-fox-forest.png`); `slug` is explicit or derived
-from the prompt. Old `<epoch-ms>-<seed>.png` files keep filename seed fallback.
+from the prompt. Prompt-derived slugs are capped at **40 characters** by default
+at a word boundary so long prompts do not create huge filenames; pass an explicit
+`slug` (e.g. `slug: "volcano-top"`) or set `slugMaxLength` in
+`.opencode/comfy.json`/`.opencode/comfy.local.json` (or
+`COMFYUI_SLUG_MAX_LENGTH`, 16–120) to change the cap. Old
+`<epoch-ms>-<seed>.png` files keep filename seed fallback.
 
 **Same seed + identical prompt/model/size/steps = the same image.** Confirmed
 byte-for-byte here (matching SHA-256 on a repeat render); driver or ComfyUI
@@ -263,6 +268,9 @@ For edits/removal:
 - `comfy_edit` requires a new positive prompt and a mask for adding/replacing
   content; a masked new-prompt edit defaults to strength 0.9. One image per
   call/seed; no `count`.
+- Use short explicit `slug` names (e.g. `slug: "volcano-top"`) for important
+  files; prompt-derived slugs cap at 40 chars by default (`slugMaxLength` /
+  `COMFYUI_SLUG_MAX_LENGTH`).
 - **Localized changes:** when the user asks to add, remove, move, recolor or
   replace only part of an existing image — or says "keep the top/rest as is" —
   NEVER call `comfy_generate` from scratch. Use `comfy_edit` on the original
@@ -427,7 +435,7 @@ await tools.comfy_stop_server()
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `prompt` | required | What to draw. |
-| `slug` | prompt-derived | Short filename slug (`red-fox-forest`); default files are `<YYYYMMDD-HHMMSS-mmm>-<slug>.png`. Ignored for naming when `path` is set. |
+| `slug` | prompt-derived | Short filename slug (`red-fox-forest`); prompt-derived slugs cap at 40 chars by default (`slugMaxLength` / `COMFYUI_SLUG_MAX_LENGTH`, 16–120). Default files are `<YYYYMMDD-HHMMSS-mmm>-<slug>.png`. Ignored for naming when `path` is set. |
 | `negative_prompt` | `""` | SDXL only; ignored by Z-Image. |
 | `model` | style default, else `z-image-turbo` | `z-image-turbo`, `sdxl`, `flux3` or `flux2` (fast drafts). Pass explicitly to override the style default. |
 | `model_file` | family default | Exact UNET/checkpoint file from `comfy_status.modelDiscovery.loaders`; overrides the family default and is validated against discovered files. |
@@ -1637,6 +1645,7 @@ environment (`opencode service set env NAME value`). They override the file:
 | `COMFYUI_IDLE_TIMEOUT_MINUTES` | `15` | Auto-stop ComfyUI after this many idle minutes; `0` disables. |
 | `COMFYUI_KEEP_OUTPUT` | unset (delete) | Keep ComfyUI's own `output/opencode_*` duplicate. |
 | `COMFYUI_OUTPUT_DIR` | `<project>/art/comfy` | Default output dir when the project has no config. |
+| `COMFYUI_SLUG_MAX_LENGTH` | `40` | Max prompt-derived/explicit slug length in characters (16–120), capped at a word boundary. Project `slugMaxLength` config takes precedence. |
 
 ### Project output directory
 
@@ -1650,8 +1659,13 @@ the first of:
 
 ```json
 // .opencode/comfy.json (committable)
-{ "outputDir": "assets/hero" }
+{ "outputDir": "assets/hero", "slugMaxLength": 32 }
 ```
+
+`slugMaxLength` (16–120, default 40) caps generated and inherited filename slugs
+at a word boundary; project-local `.opencode/comfy.local.json` overrides the
+shared project file, and `COMFYUI_SLUG_MAX_LENGTH` overrides the default when no
+project value is set. Explicit `slug` still names an individual render/mask.
 
 Relative paths resolve against the **project root**, `~` expands to the home
 directory, and the files are read **per call**, so edits apply without a reload.
@@ -1666,7 +1680,7 @@ always wins. The same project file can also hold `styles` (project style
 overrides/new presets) and `stylePacks` (see [Style packs](#style-packs-lora)).
 
 `comfy_status` reports the resolved `home`, `python`, `configSource`
-(`env`/`config`/`auto`), `configFile`, plus `outputDir`, `outputSource`
+(`env`/`config`/`auto`), `configFile`, plus `outputDir`, `outputSource`, `slugMaxLength`/`slugMaxLengthSource`
 (`project-local`/`project`/`env`/`default`), `outputConfigFile`,
 `outputDirExists` and any `outputError`. When the server is running it also
 reports `queue: {running, pending}`, an `idle` block (`timeoutMinutes`, `busy`,

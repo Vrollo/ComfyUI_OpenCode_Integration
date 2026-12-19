@@ -925,6 +925,7 @@ export interface ResolvedLora {
 
 interface ProjectConfig {
   outputDir?: string
+  slugMaxLength?: number
   stylePacks?: Record<string, StylePackConfig>
   styles?: Record<string, unknown>
 }
@@ -993,6 +994,86 @@ export function resolveOutputConfig(
     source: "default",
     ...(errors.length ? { error: errors.join("; ") } : {}),
   }
+}
+
+export const DEFAULT_SLUG_MAX_LENGTH = 40
+export const MIN_SLUG_MAX_LENGTH = 16
+export const MAX_SLUG_MAX_LENGTH = 120
+export type SlugLengthSource = "project-local" | "project" | "env" | "default"
+
+export interface SlugConfig {
+  maxLength: number
+  source: SlugLengthSource
+  file?: string
+  error?: string
+}
+
+function slugLengthFrom(
+  file: string,
+  parsed: ProjectConfig | undefined,
+): { maxLength?: number; error?: string } {
+  if (!parsed || parsed.slugMaxLength === undefined) return {}
+  const value = Number(parsed.slugMaxLength)
+  if (!Number.isFinite(value) || value < MIN_SLUG_MAX_LENGTH || value > MAX_SLUG_MAX_LENGTH) {
+    return {
+      error: `${file}: slugMaxLength must be a number between ${MIN_SLUG_MAX_LENGTH} and ${MAX_SLUG_MAX_LENGTH}`,
+    }
+  }
+  return { maxLength: Math.round(value) }
+}
+
+/**
+ * Resolve prompt-derived filename slug length. Precedence: project-local >
+ * project > COMFYUI_SLUG_MAX_LENGTH > default (40). Reads config per call so
+ * edits apply without reloading the plugin. Never throws.
+ */
+export function resolveSlugConfig(
+  sessionDir: string,
+  env: NodeJS.ProcessEnv = process.env,
+): SlugConfig {
+  const sharedPath = join(sessionDir, ".opencode", "comfy.json")
+  const localPath = join(sessionDir, ".opencode", "comfy.local.json")
+  const shared = readProjectConfig(sharedPath)
+  const local = readProjectConfig(localPath)
+  const sharedLen = slugLengthFrom(sharedPath, shared.config)
+  const localLen = slugLengthFrom(localPath, local.config)
+  const errors = [localLen.error, sharedLen.error].filter((entry): entry is string => Boolean(entry))
+
+  if (localLen.maxLength !== undefined) {
+    return {
+      maxLength: localLen.maxLength,
+      source: "project-local",
+      file: localPath,
+      ...(errors.length ? { error: errors.join("; ") } : {}),
+    }
+  }
+  if (sharedLen.maxLength !== undefined) {
+    return {
+      maxLength: sharedLen.maxLength,
+      source: "project",
+      file: sharedPath,
+      ...(errors.length ? { error: errors.join("; ") } : {}),
+    }
+  }
+  const envRaw = env.COMFYUI_SLUG_MAX_LENGTH?.trim()
+  if (envRaw) {
+    const value = Number(envRaw)
+    if (Number.isFinite(value) && value >= MIN_SLUG_MAX_LENGTH && value <= MAX_SLUG_MAX_LENGTH) {
+      return { maxLength: Math.round(value), source: "env" }
+    }
+    errors.push(
+      `COMFYUI_SLUG_MAX_LENGTH must be a number between ${MIN_SLUG_MAX_LENGTH} and ${MAX_SLUG_MAX_LENGTH}`,
+    )
+  }
+  return {
+    maxLength: DEFAULT_SLUG_MAX_LENGTH,
+    source: "default",
+    ...(errors.length ? { error: errors.join("; ") } : {}),
+  }
+}
+
+export function resolveSlugMaxLength(sessionDir: string, env: NodeJS.ProcessEnv = process.env): number {
+  return resolveSlugConfig(sessionDir, env).maxLength
 }
 
 export function listControlnets(cfg: ComfyConfig): string[] {
@@ -1753,27 +1834,27 @@ function slugHash(value: string): string {
   return (hash >>> 0).toString(16).padStart(8, "0").slice(0, 6)
 }
 
-function truncateSlug(slug: string, max = 64): string {
+function truncateSlug(slug: string, max = DEFAULT_SLUG_MAX_LENGTH): string {
   if (slug.length <= max) return slug
   const cut = slug.slice(0, max)
   const lastHyphen = cut.lastIndexOf("-")
   return (lastHyphen > 0 ? cut.slice(0, lastHyphen) : cut).replace(/-+$/g, "")
 }
 
-/** Prompt-derived filename slug: lowercase, ASCII, up to 8 meaningful words / 64 chars. */
-export function slugifyPrompt(prompt: string): string {
+/** Prompt-derived filename slug: lowercase, ASCII, up to 8 meaningful words / maxLength chars (default 40). */
+export function slugifyPrompt(prompt: string, maxLength = DEFAULT_SLUG_MAX_LENGTH): string {
   const words = baseSlug(prompt).split("-").filter(Boolean)
   const meaningful = words.filter(
     (word) => !SLUG_STOP_WORDS.has(word) && !SLUG_FILLER_WORDS.has(word),
   )
   const picked = (meaningful.length ? meaningful : words).slice(0, 8)
-  const slug = truncateSlug(picked.join("-"))
+  const slug = truncateSlug(picked.join("-"), maxLength)
   return slug || `image-${slugHash(prompt || "image")}`
 }
 
 /** Sanitize an explicit slug or view label without removing meaningful words. */
-export function sanitizeSlug(value: string): string {
-  const slug = truncateSlug(baseSlug(value))
+export function sanitizeSlug(value: string, maxLength = DEFAULT_SLUG_MAX_LENGTH): string {
+  const slug = truncateSlug(baseSlug(value), maxLength)
   return slug || `image-${slugHash(value || "image")}`
 }
 
@@ -1785,10 +1866,10 @@ export function formatTimestamp(stamp = Date.now()): string {
 }
 
 /** Recover a slug from the new timestamp-prefixed filename scheme. */
-export function slugFromFilenameStem(stem: string): string | undefined {
+export function slugFromFilenameStem(stem: string, maxLength = DEFAULT_SLUG_MAX_LENGTH): string | undefined {
   const match = stem.match(/^\d{8}-\d{6}-\d{3}-(.+)$/)
   if (!match) return undefined
-  return sanitizeSlug(match[1].replace(/-edit$/i, ""))
+  return sanitizeSlug(match[1].replace(/-edit$/i, ""), maxLength)
 }
 
 function uniqueDefaultPath(path: string): string {
@@ -4144,12 +4225,13 @@ export async function edit(
 
     const ext = extname(image.filename) || ".png"
     const sourceStem = basename(sourcePath).replace(/\.png$/i, "")
+    const slugMaxLength = resolveSlugMaxLength(sessionDir)
     const baseSlug = input.slug?.trim()
-      ? sanitizeSlug(input.slug)
+      ? sanitizeSlug(input.slug, slugMaxLength)
       : recorded?.slug
-        ? sanitizeSlug(recorded.slug)
-        : slugFromFilenameStem(sourceStem) ??
-          slugifyPrompt(recorded?.prompt ?? basePrompt)
+        ? sanitizeSlug(recorded.slug, slugMaxLength)
+        : slugFromFilenameStem(sourceStem, slugMaxLength) ??
+          slugifyPrompt(recorded?.prompt ?? basePrompt, slugMaxLength)
     const requestedPath = input.path
       ? isAbsolute(input.path)
         ? input.path
@@ -5983,11 +6065,12 @@ export async function generate(
     seed = Math.floor(Math.random() * 2 ** 32)
   }
 
+  const slugMaxLength = resolveSlugMaxLength(sessionDir)
   const baseSlug = input.slug?.trim()
-    ? sanitizeSlug(input.slug)
+    ? sanitizeSlug(input.slug, slugMaxLength)
     : replay?.slug && !input.prompt?.trim()
-      ? sanitizeSlug(replay.slug)
-      : slugifyPrompt(requested.prompt ?? prompt)
+      ? sanitizeSlug(replay.slug, slugMaxLength)
+      : slugifyPrompt(requested.prompt ?? prompt, slugMaxLength)
 
   const outputConfig = resolveOutputConfig(sessionDir)
   const requestedPath = input.path
@@ -6158,6 +6241,7 @@ async function removeComfyDuplicate(cfg: ComfyConfig, image: SavedImage): Promis
 
 export function describeConfig(cfg: ComfyConfig, sessionDir?: string) {
   const output = resolveOutputConfig(sessionDir ?? process.cwd())
+  const slugConfig = resolveSlugConfig(sessionDir ?? process.cwd())
   const outputDir = output.dir
   let renderCount = 0
   try {
@@ -6177,6 +6261,10 @@ export function describeConfig(cfg: ComfyConfig, sessionDir?: string) {
     ...(cfg.configError ? { configError: cfg.configError } : {}),
     baseUrl: cfg.baseUrl,
     outputDir,
+    slugMaxLength: slugConfig.maxLength,
+    slugMaxLengthSource: slugConfig.source,
+    ...(slugConfig.file ? { slugConfigFile: slugConfig.file } : {}),
+    ...(slugConfig.error ? { slugConfigError: slugConfig.error } : {}),
     outputSource: output.source,
     outputConfigured: output.source !== "default",
     outputDirExists: existsSync(outputDir),

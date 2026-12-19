@@ -52,6 +52,7 @@ for (const key of [
   "COMFYUI_FLUX2_VAE",
   "COMFYUI_PROMPT_UPSAMPLER",
   "COMFYUI_PROMPT_UPSAMPLER_TYPE",
+  "COMFYUI_SLUG_MAX_LENGTH",
 ]) {
   delete process.env[key]
 }
