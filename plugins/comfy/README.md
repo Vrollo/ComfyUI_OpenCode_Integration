@@ -268,9 +268,11 @@ images, open a browser tab, or only print the path.
 When the user asks to start or boot the server, call `comfy_start_server` — do
 NOT call `comfy_generate` with a test prompt as a connectivity check.
 
-If adding a subject via masked `comfy_edit` fails once (the masked area stays
-plain water/paper/background with no clear subject), stop retrying the same
-edit with different strength/model/seed. Use the subject-tile fallback:
+If a masked `comfy_edit` for adding a subject leaves the masked area without a
+clear recognizable subject (plain water/paper/background, empty texture, only a
+thin line, or a blob/artifact) — or the user says the subject is missing/wrong —
+STOP immediately: do NOT retry `comfy_edit` with another prompt, strength,
+model or seed. Switch directly to the subject-tile fallback:
 compute the target box from verified mask bounds, generate the subject
 standalone at a model-safe size matching the mask aspect (min side 256,
 multiples of 16), create a subject-only white-on-black mask same size as the

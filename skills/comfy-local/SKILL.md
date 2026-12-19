@@ -71,9 +71,12 @@ nothing after setup.
   `comfy_remove` for prompt-free removal; describe only the masked replacement
   content and refine the mask if the result drifts. Do not silently generate a
   new whole image or invent a new seed/prompt for the entire scene.
-- **Subject-tile fallback after one failed masked edit:** if a masked `comfy_edit`
-  for adding a subject leaves plain water/paper/background, empty texture or no
-  recognizable subject, STOP retrying strength/model/seed variations. Compute
+- **Subject-tile fallback (no repeated masked edits):** if a masked `comfy_edit`
+  for adding a subject shows no clear recognizable subject — plain
+  water/paper/background, empty texture, only a thin line, or a blob/artifact —
+  or the user says the subject is missing/wrong, STOP immediately: do NOT retry
+  `comfy_edit` with another prompt/strength/model/seed. Switch directly to the
+  subject-tile fallback. Compute
   the target box from verified mask bounds, generate the subject standalone at
   a model-safe tile size matching the mask aspect (multiples of 16, min side
   256), inspect it, create a subject-only white-on-black mask same size as the
