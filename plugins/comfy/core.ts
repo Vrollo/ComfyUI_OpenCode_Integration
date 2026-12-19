@@ -317,6 +317,7 @@ export interface CompositeResult {
   width: number
   height: number
   layers: CompositeLayerPlan[]
+  warnings?: string[]
   durationMs: number
 }
 
@@ -6129,12 +6130,24 @@ def transform_pair(im, mask, flip, rotate):
                 mask = mask.rotate(-deg, expand=True, resample=Resampling.BICUBIC, fillcolor=0)
     return im, mask
 
-for layer in layers:
+warnings = []
+for index, layer in enumerate(layers, 1):
     box = layer["box"]
     x, y, w, h = int(box["x"]), int(box["y"]), int(box["width"]), int(box["height"])
     im = Image.open(layer["image"]).convert("RGBA")
     mask_path = layer.get("mask")
     mask = Image.open(mask_path).convert("L") if mask_path else None
+    if mask is not None:
+        hist = mask.histogram()
+        white = sum(hist[128:])
+        total = max(1, mask.size[0] * mask.size[1])
+        coverage = white / total
+        if coverage > 0.9:
+            warnings.append(
+                "layer %d: mask covers %.1f%% of the layer image - looks like a full-canvas or inverted mask; "
+                "if you meant to composite only the subject, fix the subject mask (or omit mask to paste the whole layer)"
+                % (index, coverage * 100)
+            )
     im, mask = transform_pair(im, mask, layer.get("flip"), float(layer.get("rotate", 0) or 0))
     if im.size != (w, h):
         im = im.resize((w, h), Resampling.LANCZOS)
@@ -6148,7 +6161,7 @@ for layer in layers:
     canvas.alpha_composite(im, dest=(x, y))
 out = canvas if has_alpha else canvas.convert("RGB")
 out.save(dst_path)
-print(json.dumps({"width": canvas.size[0], "height": canvas.size[1]}))
+print(json.dumps({"width": canvas.size[0], "height": canvas.size[1], "warnings": warnings}))
 `
 
 /**
@@ -6221,12 +6234,19 @@ export async function composite(
     ...(layer.rotate !== undefined ? { rotate: layer.rotate } : {}),
     feather: layer.feather,
   }))
+  let warnings: string[] = []
   try {
-    execFileSync(
+    const stdout = execFileSync(
       cfg.python,
       ["-c", COMPOSITE_SCRIPT, sourcePath, finalPath, JSON.stringify(scriptLayers)],
       { encoding: "utf8", timeout: 120_000 },
     )
+    try {
+      const parsed = JSON.parse(stdout.trim()) as { warnings?: unknown }
+      if (Array.isArray(parsed.warnings)) warnings = parsed.warnings.map(String)
+    } catch {
+      // Output is saved; only the mask coverage warning is unavailable.
+    }
   } catch (error) {
     throw new Error(`Composite failed (${cfg.python} + PIL): ${(error as Error).message}`)
   }
@@ -6270,6 +6290,7 @@ export async function composite(
     width: outSize.width,
     height: outSize.height,
     layers: plan,
+    ...(warnings.length ? { warnings } : {}),
     durationMs: Date.now() - started,
   }
 }

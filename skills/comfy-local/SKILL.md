@@ -81,9 +81,15 @@ nothing after setup.
   a model-safe tile size matching the mask aspect (multiples of 16, min side
   256) with `count: 3` candidate tiles, show all three previews and wait for the
   user to choose a seed/file (or request another seed) before masking/
-  compositing. Then create a subject-only white-on-black mask same size as the
-  chosen tile (`comfy_segment` or `comfy_mask`; verify it is not inverted/full
-  white), then call `comfy_composite({ from: base, layers: [{ image: tile,
+  compositing. Then create a subject-only white-on-black mask on the chosen
+  tile by calling `comfy_segment({ from: tile, prompt: "<subject>" })`; check the
+  reported white-pixel percentage and overlay. A valid subject mask should
+  isolate the subject, not cover the whole tile/background gradients. If the
+  mask covers more than ~85% of the tile (or includes background), do NOT invert
+  it and do NOT hand-draw polygons — re-run `comfy_segment` with a clearer
+  prompt and/or bbox/positive point, or refine only with `comfy_mask` base
+  subtract. `comfy_composite` also warns when a layer mask covers >90% of the
+  layer image. Then then call `comfy_composite({ from: base, layers: [{ image: tile,
   mask: subjectMask, box: targetBox, feather: 2 }] })`. `comfy_composite` scales
   tile+mask into the box — never crop the tile or composite its white
   background. Use `flip: "horizontal"` to fix facing direction instead of
