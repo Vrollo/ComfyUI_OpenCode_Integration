@@ -9,6 +9,7 @@
  *   comfy_segment   - native SAM3.1 text/box/point object segmentation
  *   comfy_upscale   - resample an existing render with a local upscale model
  *   comfy_crop      - local crop/scale helper for poster and flyer layouts
+ *   comfy_composite - local placed/masked layer compositor (PIL, no model)
  *   comfy_list      - browse recent renders and their settings
  *   comfy_metadata  - read metadata for a render PNG or .png.json sidecar
  *   comfy_status    - server state, queue, idle timer, installed models
@@ -27,6 +28,7 @@ import {
   NEGATIVE_PRESETS,
   STYLES,
   clearModelCatalog,
+  composite,
   createGrid,
   createMask,
   crop,
@@ -264,7 +266,7 @@ export default Plugin.define({
     const cfg = loadConfig()
     const sessionDir = ctx.location.directory
     const guardrailText =
-      "ComfyUI plugin rule: use only the comfy_* plugin tools (comfy_generate, comfy_edit, comfy_remove, comfy_reference, comfy_upscale, comfy_pixelate, comfy_posterize, comfy_crop, comfy_mask, comfy_segment, comfy_list, comfy_metadata, comfy_status, comfy_stop_server). Never call ComfyUI's HTTP API directly: no curl/Python/requests/fetch to its local port, no hand-built workflow JSON, no manual model-path searches, and no launching ComfyUI yourself. The plugin starts ComfyUI and builds valid graphs. In Code Mode call e.g. await tools.comfy_generate({ prompt, model, width, height }); if a comfy_* call errors, call comfy_status or search({ query: 'comfy_*' }) and use the documented tool again instead of pivoting to raw HTTP or Python."
+      "ComfyUI plugin rule: use only the comfy_* plugin tools (comfy_generate, comfy_edit, comfy_remove, comfy_reference, comfy_upscale, comfy_pixelate, comfy_posterize, comfy_crop, comfy_composite, comfy_mask, comfy_segment, comfy_list, comfy_metadata, comfy_status, comfy_stop_server). Never call ComfyUI's HTTP API directly: no curl/Python/requests/fetch to its local port, no hand-built workflow JSON, no manual model-path searches, and no launching ComfyUI yourself. The plugin starts ComfyUI and builds valid graphs. In Code Mode write plain JavaScript only — no Python, import, require or fs; call await tools.comfy_*({...}) directly. Every comfy_* tool takes its source image as `from` (not file/images/source); comfy_mask takes `shapes: [{type:'box', x, y, width, height}]` (not boxes), width/height must be positive, and strength is at most 0.95. Mask coordinates: (0,0) is the top-left corner; x increases right, y increases DOWN. Move a mask down N px by adding N to y; up subtracts N from y; right adds N to x; left subtracts N from x, keeping width/height unchanged. Convert two corners x1,y1 to x2,y2 into x=x1, y=y1, width=x2-x1, height=y2-y1, keep shapes inside the image, and report the resulting x/y pixel bounds. When the user says 'from A, B, C, D' or 'create a mask from 100, 225, 550, 375', those four numbers are ABSOLUTE corner coordinates (left, top, right, bottom): use x=A, y=B, width=C-A, height=D-B — only treat the last two as width/height when the user explicitly says width/height. NEVER call comfy_generate or comfy_reference to add/replace content in a masked area: comfy_generate has no mask and redraws the whole image. When a mask exists or the user asks to add a subject in the masked area, call comfy_edit with from=the source render, mask=<mask path>, a new positive prompt, explicit model flux3 or sdxl-inpaint, strength 0.9, steps 30, and one seed. For masked edits of stylized or illustrated sources, read comfy_metadata and repeat the source's concrete style/medium words in the replacement prompt; FLUX3 drifts photorealistic without them, so add negative_prompt 'photorealistic, photograph, 3D render, realistic' for illustrated sources. Omit path (pass a short slug) so renders/edits/masks save in the project output dir; only use /tmp/opencode paths when the user asks for scratch files, and pass the mask path explicitly if you created it at a custom path. Do only explicitly requested steps and stop: a request to create, move, adjust or show a mask authorizes only comfy_mask — do NOT call comfy_edit/comfy_remove/comfy_generate until the user confirms or explicitly asks; honor holds like 'do not edit yet', and never auto-retry or auto-vary strength/model/seed without being asked. Never merge/composite images with Python/PIL scripts — use comfy_composite for placed/masked layers. If a comfy_* call errors, call comfy_status or search({ query: 'comfy_*' }) and use the documented tool again instead of pivoting to raw HTTP or Python."
     const ctxHooks = ctx as unknown as {
       shell?: { hook?: (name: string, callback: (event: { command?: string }) => Promise<void> | void) => Promise<unknown> }
       tool?: {
@@ -318,7 +320,7 @@ export default Plugin.define({
     await ctx.tool.transform((editor) => {
       editor.add({
         name: "comfy_generate",
-        description: `Generate an image on the local GPU through ComfyUI (free, offline, no uploads). Models: ${models}. Slow on the first call because the model must load. Supports style presets, aspect presets (including website banners) and batches of up to four variations. Saves prompt/seed metadata with every render (PNG chunk + .json sidecar). Returns the saved PNG path; use comfy_list to browse earlier renders.`,
+        description: `Generate a NEW whole image on the local GPU through ComfyUI (free, offline, no uploads). Models: ${models}. Slow on the first call because the model must load. Supports style presets, aspect presets (including website banners) and batches of up to four variations. Saves prompt/seed metadata with every render (PNG chunk + .json sidecar). Returns the saved PNG path; use comfy_list to browse earlier renders. NEVER use this for adding/replacing content in a masked area or local edits: it has no mask and redraws the entire image, and it does not accept images or resolution. When a mask exists or the user asks to add a subject in the masked area, call comfy_edit on the source with mask=<mask path>, a styled positive prompt, explicit model flux3 or sdxl-inpaint, strength 0.9, steps 30, and one seed.`,
         input: IMAGE_SCHEMA as unknown as Record<string, unknown>,
         options: { codemode: true },
         execute: async (raw, context) => {
@@ -660,14 +662,14 @@ export default Plugin.define({
       editor.add({
         name: "comfy_mask",
         description:
-          "Create or update a white-on-black mask PNG locally with PIL (no model or server) from boxes, ellipses and polygons, with optional base mask, union mask files, subtract shapes, invert, grow and feather. This tool does NOT detect or look at objects in the image; it only draws coordinates you supply. Use ONLY for exact known pixel coordinates or refining an existing mask (via base). If you want to mask an object by description (e.g. 'beach ball'), do NOT guess coordinates — use comfy_segment instead (or pass target to comfy_remove). If you are unsure of pixel positions, pass grid: true (and optional grid_spacing, default 100) to write a coordinate grid preview <source-stem>_grid.png with labeled x/y lines — or call with grid: true and no shapes/base/union to create only the grid preview. Use `union` to combine existing mask PNGs (e.g. separate object and shadow masks) into one pure-white union — no Python script needed. Writes the mask and a red translucent overlay preview; defaults to <source-stem>_mask.png.",
+          "Create or update a white-on-black mask PNG locally with PIL (no model or server) from boxes, ellipses and polygons, with optional base mask, union mask files, subtract shapes, invert, grow and feather. This tool does NOT detect or look at objects in the image; it only draws coordinates you supply. A mask-only request is a standalone step: after returning, show the overlay/bounds and wait for user confirmation — never chain into comfy_edit/comfy_remove unless the user explicitly asked to apply that edit. Coordinates: origin (0,0) is top-left; x increases right and y increases DOWN. Shapes use top-left x,y plus width,height (convert corners x1,y1 to x2,y2 with width=x2-x1, height=y2-y1; never pass an edge as width/height). Four numbers in 'from A, B, C, D' / 'from 100, 225, 550, 375' are absolute corners left, top, right, bottom: x=A, y=B, width=C-A, height=D-B unless the user explicitly says width/height. Move a mask down N px by adding N to y, up by subtracting N from y; right adds to x, left subtracts from x — keep width/height unchanged. Stay inside the image bounds and report the resulting pixel bounds after each change. Use ONLY for exact known pixel coordinates or refining an existing mask (via base). If you want to mask an object by description (e.g. 'beach ball'), do NOT guess coordinates — use comfy_segment instead (or pass target to comfy_remove). If you are unsure of pixel positions, pass grid: true (and optional grid_spacing, default 100) to write a coordinate grid preview <source-stem>_grid.png with labeled x/y lines — or call with grid: true and no shapes/base/union to create only the grid preview. Use `union` to combine existing mask PNGs (e.g. separate object and shadow masks) into one pure-white union — no Python script needed. Writes the mask and a red translucent overlay preview; defaults to <source-stem>_mask.png.",
         input: {
           type: "object",
           properties: {
             from: {
               type: "string",
               description:
-                "Source render the mask applies to; sets mask width/height. PNG path (or .png.json sidecar), relative to session dir or resolved output dir, or \"last\" (an actual render, not a mask).",
+                "Source render the mask applies to; sets mask width/height. PNG path (or .png.json sidecar), relative to session dir or resolved output dir, or \"last\" (an actual render, not a mask). Required — do not use file/images/source.",
             },
             base: {
               type: "string",
@@ -699,10 +701,10 @@ export default Plugin.define({
                     enum: ["add", "subtract"],
                     description: "add (default) paints white; subtract paints black to cut holes/regions out.",
                   },
-                  x: { type: "number", description: "Left x in source pixels (box/rectangle/ellipse)." },
-                  y: { type: "number", description: "Top y in source pixels (box/rectangle/ellipse)." },
-                  width: { type: "number", description: "Width in pixels (box/rectangle/ellipse)." },
-                  height: { type: "number", description: "Height in pixels (box/rectangle/ellipse)." },
+                  x: { type: "number", description: "Left x in source pixels (box/rectangle/ellipse); increase x to move right, decrease to move left." },
+                  y: { type: "number", description: "Top y in source pixels (box/rectangle/ellipse); increasing y moves DOWN, decreasing y moves UP." },
+                  width: { type: "number", description: "Width in pixels (box/rectangle/ellipse), a span (x2 - x1) — not the right-edge coordinate." },
+                  height: { type: "number", description: "Height in pixels (box/rectangle/ellipse), a span (y2 - y1) — not the bottom-edge coordinate." },
                   points: {
                     type: "array",
                     minItems: 3,
@@ -736,10 +738,10 @@ export default Plugin.define({
                     enum: ["add", "subtract"],
                     description: "add (default) paints white; subtract paints black to cut holes/regions out.",
                   },
-                  x: { type: "number", description: "Left x in source pixels (box/rectangle/ellipse)." },
-                  y: { type: "number", description: "Top y in source pixels (box/rectangle/ellipse)." },
-                  width: { type: "number", description: "Width in pixels (box/rectangle/ellipse)." },
-                  height: { type: "number", description: "Height in pixels (box/rectangle/ellipse)." },
+                  x: { type: "number", description: "Left x in source pixels (box/rectangle/ellipse); increase x to move right, decrease to move left." },
+                  y: { type: "number", description: "Top y in source pixels (box/rectangle/ellipse); increasing y moves DOWN, decreasing y moves UP." },
+                  width: { type: "number", description: "Width in pixels (box/rectangle/ellipse), a span (x2 - x1) — not the right-edge coordinate." },
+                  height: { type: "number", description: "Height in pixels (box/rectangle/ellipse), a span (y2 - y1) — not the bottom-edge coordinate." },
                   points: {
                     type: "array",
                     minItems: 3,
@@ -790,7 +792,7 @@ export default Plugin.define({
             path: {
               type: "string",
               description:
-                "Output mask PNG path, absolute or session-relative. Defaults to <source-dir>/<source-stem>_mask.png (overwrites any existing sibling mask; pass path for alternate masks).",
+                "Output mask PNG path, absolute or session-relative. Defaults to <source-dir>/<source-stem>_mask.png (overwrites any existing sibling mask; pass path for alternate masks). Omit to keep the mask beside the project source; only use /tmp/opencode/... for scratch work the user asked for.",
             },
           },
           required: ["from"],
@@ -852,6 +854,15 @@ export default Plugin.define({
           const lines = [
             `Created mask ${result.width}x${result.height} at ${result.path} (${result.maskPixels} white px, ${result.shapes} shape(s), invert ${result.invert}, grow ${result.grow}, feather ${result.feather}) in ${seconds}s.`,
           ]
+          if (result.bounds) {
+            const b = result.bounds
+            lines.push(
+              `Mask bounds: x=${b.x}..${b.x + b.width - 1}, y=${b.y}..${b.y + b.height - 1} (${b.width}x${b.height} px, clipped to ${result.width}x${result.height}; increasing y moves DOWN).`,
+            )
+          }
+          for (const warning of result.warnings ?? []) {
+            lines.push(`Warning: ${warning}`)
+          }
           if (result.overlay) {
             lines.push(`Overlay preview: ${result.overlay} (red = masked/replaced area).`)
           }
@@ -1162,7 +1173,9 @@ export default Plugin.define({
                       ? `POSTERIZE ${(render.posterize?.colors ?? 0) > 0 ? `${render.posterize?.colors}c` : `${render.posterize?.levels ?? "?"}l`}`
                       : render.kind === "crop"
                         ? `CROP ${render.crop?.outputWidth ?? render.width ?? "?"}x${render.crop?.outputHeight ?? render.height ?? "?"} from ${render.crop?.from ? basename(render.crop.from) : "?"}`
-                        : steps
+                        : render.kind === "composite"
+                          ? `COMPOSITE ${render.composite?.layers?.length ?? "?"} layer(s) onto ${render.composite?.from ? basename(render.composite.from) : "?"}`
+                          : steps
             lines.push(
               `seed ${render.seed ?? "?"} | ${model} | ${size} | ${detail} | ${new Date(render.mtimeMs).toISOString()}`,
             )
@@ -1218,19 +1231,19 @@ export default Plugin.define({
       editor.add({
         name: "comfy_edit",
         description:
-          "Edit an existing render with img2img: re-draw it at a chosen strength, optionally only inside a mask. Prompt, model and seed default to the source when omitted — e.g. omitting model uses the source's model (not flux3), and omitting prompt reuses the source prompt (which may describe the object you want to remove). Strength defaults to 0.35 for a polish/same-prompt edit, but a masked edit with a new prompt defaults to 0.9 (strong denoise) unless you pass an explicit strength (use 0.85–0.95 for adding/replacing/removing an object in a mask). To ADD or replace an object inside a mask, pass a new positive prompt describing the object + placement/lighting and a mask; model flux3 or sdxl-inpaint is recommended. For object removal without FLUX3, prefer comfy_remove; to remove with FLUX3 you MUST pass model: 'flux3', a new positive prompt describing the clean background, steps 30, and one seed per call (no count/batch). Use a mask (PNG or mask_boxes) to restrict changes. For larger masked changes, model sdxl-inpaint uses the dedicated SDXL inpainting checkpoint and requires a mask. On SDXL, control_image adds a ControlNet guide.",
+          "Edit an existing render with img2img: re-draw it at a chosen strength, optionally only inside a mask. This is the ONLY tool for 'add/replace a subject in the masked area' requests — never use comfy_generate or comfy_reference for masked additions (comfy_generate has no mask and redraws the whole image). Only call this when the user explicitly asked to edit/apply an edit or confirmed the mask; creating, moving, adjusting or previewing a mask authorizes comfy_mask only, and a hold like 'don't use comfy_edit yet' must be respected until the user releases it. Stop after the requested edit and report unless more attempts were explicitly asked for; do not auto-retry or switch strength/model/seed on your own. Prompt, model and seed default to the source when omitted — e.g. omitting model uses the source's model (not flux3), and omitting prompt reuses the source prompt (which may describe the object you want to remove). Strength defaults to 0.35 for a polish/same-prompt edit, but a masked edit with a new prompt defaults to 0.9 (strong denoise) unless you pass an explicit strength (use 0.85–0.95 for adding/replacing/removing an object in a mask). To ADD or replace an object inside a mask, pass a new positive prompt describing the object + placement/lighting and a mask; pass an explicit model: 'flux3' or 'sdxl-inpaint' rather than relying on the source default. Always pass the mask path explicitly if you created it at a custom path, and verify the result line doesn't say 'Mask: none'. For illustrated/stylized sources, read comfy_metadata and repeat the source's concrete style/medium words in the new prompt; FLUX3 masked edits drift photorealistic when style is omitted, so add negative_prompt e.g. 'photorealistic, photograph, 3D render, realistic'. For object removal without FLUX3, prefer comfy_remove; to remove with FLUX3 you MUST pass model: 'flux3', a new positive prompt describing the clean background, steps 30, and one seed per call (no count/batch). Use a mask (PNG or mask_boxes) to restrict changes. For larger masked changes, model sdxl-inpaint uses the dedicated SDXL inpainting checkpoint and requires a mask. On SDXL, control_image adds a ControlNet guide. Omit path (or use a short slug) to save in the project output directory; pass path only when you intentionally want another location.",
         input: {
           type: "object",
           properties: {
             from: {
               type: "string",
               description:
-                "Source render: PNG path (or its .png.json), relative to the session directory, or \"last\".",
+                "Source render: PNG path (or its .png.json), relative to the session directory, or \"last\". This is the source key (not file/images/source).",
             },
             prompt: {
               type: "string",
               description:
-                "What the result should look like. IMPORTANT: if omitted, the source's recorded prompt is reused, which may still describe the object you want to remove. Always pass a new positive prompt for removal/restyle or for adding an object (e.g. 'a weathered piece of driftwood lying on the wet sand at the high waterline, natural wood grain, matching lighting and shadows, photorealistic').",
+                "What the result should look like. IMPORTANT: if omitted, the source's recorded prompt is reused, which may still describe the object you want to remove. Always pass a new positive prompt for removal/restyle or for adding an object (e.g. 'a weathered piece of driftwood lying on the wet sand at the high waterline, natural wood grain, matching lighting and shadows, photorealistic'). For stylized/illustrated sources, include the source's concrete medium/style words (from comfy_metadata) — vague 'matching the existing style' is not enough; FLUX3 drifts photorealistic without them.",
             },
             slug: {
               type: "string",
@@ -1268,20 +1281,20 @@ export default Plugin.define({
             mask: {
               type: "string",
               description:
-                "White-on-black PNG mask, same size as the source; white areas are re-drawn. Relative to the session directory. Omit to auto-detect <source>_mask.png next to the source or in art/masks/; pass \"none\" to ignore such a mask, or \"auto\" to require one.",
+                "White-on-black PNG mask, same size as the source; white areas are re-drawn. Relative to the session directory. Omit to auto-detect <source>_mask.png next to the source or in art/masks/; pass \"none\" to ignore such a mask, or \"auto\" to require one. If you created a mask with comfy_mask at a custom path, pass that path explicitly and check the result line is not 'Mask: none'.",
             },
             mask_box: {
               type: "object",
               properties: {
-                x: { type: "integer", minimum: 0 },
-                y: { type: "integer", minimum: 0 },
-                width: { type: "integer", minimum: 1 },
-                height: { type: "integer", minimum: 1 },
+                x: { type: "integer", minimum: 0, description: "Left edge; increase to move right." },
+                y: { type: "integer", minimum: 0, description: "Top edge; increasing y moves DOWN, decreasing moves UP." },
+                width: { type: "integer", minimum: 1, description: "Width span (x2 - x1), not the right edge." },
+                height: { type: "integer", minimum: 1, description: "Height span (y2 - y1), not the bottom edge." },
               },
               required: ["x", "y", "width", "height"],
               additionalProperties: false,
               description:
-                "Rectangular mask in source pixels, e.g. around one object. Mutually exclusive with mask.",
+                "Rectangular mask in source pixels, e.g. around one object. Convert corners x1,y1 to x2,y2 into x=x1, y=y1, width=x2-x1, height=y2-y1. Mutually exclusive with mask.",
             },
             mask_boxes: {
               type: "array",
@@ -1479,7 +1492,7 @@ export default Plugin.define({
       editor.add({
         name: "comfy_remove",
         description:
-          "Remove an object from an existing image without writing a prompt. Easiest: pass target: 'beach ball' — the tool auto-segments it with SAM3.1, also auto-unions a nearby cast-shadow pass ('<target> shadow'), writes/overwrites the sibling mask + overlay, and then removes it; no comfy_mask or manual coordinates needed. Alternatively pass a verified mask/mask_box/mask_boxes or rely on an existing sibling <stem>_mask.png. Defaults: count 3 candidate fills, model sdxl-inpaint, strength 0.95, mask_grow 12, mask_feather 4, built-in removal prompt/negatives. Pass model: 'flux3' for FLUX 3 masked removal with the same built-in prompt. Always required: a mask or target. Outputs labelled REMOVE.",
+          "Remove an object from an existing image without writing a prompt. Only call this when the user explicitly asked to remove/apply the removal or confirmed the mask; creating, moving, adjusting or previewing a mask authorizes comfy_mask only. Stop after the requested removal and report unless more candidates/attempts were explicitly asked for. Easiest: pass target: 'beach ball' — the tool auto-segments it with SAM3.1, also auto-unions a nearby cast-shadow pass ('<target> shadow'), writes/overwrites the sibling mask + overlay, and then removes it; no comfy_mask or manual coordinates needed. Alternatively pass a verified mask/mask_box/mask_boxes or rely on an existing sibling <stem>_mask.png. Defaults: count 3 candidate fills, model sdxl-inpaint, strength 0.95, mask_grow 12, mask_feather 4, built-in removal prompt/negatives. Pass model: 'flux3' for FLUX 3 masked removal with the same built-in prompt. Always required: a mask or target. Outputs labelled REMOVE.",
         input: {
           type: "object",
           properties: {
@@ -2069,6 +2082,118 @@ export default Plugin.define({
             ].join("\n"),
             [result.path],
           )
+        },
+      })
+
+      editor.add({
+        name: "comfy_composite",
+        description:
+          "Composite one or more placed layer images onto a base image locally with PIL (no model or server). Each layer is placed into a destination box {x,y,width,height} in base pixels, scaled to the box, and alpha-composited using its optional white-on-black subject mask (same source size as the layer image) with optional Gaussian feather; base dimensions are preserved and everything outside layers stays untouched. Use this for placed/masked subject insertion (e.g. a segmented subject tile composited into a destination box) and split-image merges — never merge images with Python/PIL scripts. Derive the box from verified mask bounds (e.g. x=100..549, y=235..414 -> x=100, y=235, width=450, height=180). With a mask, white areas show the layer and black hides it; without a mask the layer's own alpha/full opacity is used. Writes kind 'composite' metadata recording base, layers, boxes, masks and feather, labels it COMPOSITE in comfy_list, and refuses replay_from. Returns the saved PNG path/content.",
+        input: {
+          type: "object",
+          properties: {
+            from: {
+              type: "string",
+              description:
+                "Base image: PNG path (or its .png.json), relative to the session directory, or \"last\".",
+            },
+            layers: {
+              type: "array",
+              minItems: 1,
+              maxItems: 8,
+              description:
+                "Layers in paint order (bottom to top). Each layer is scaled to its box and composited onto the base. Example: [{ image: \"manta-ray-450x180.png\", mask: \"manta-ray-450x180_mask.png\", box: { x: 100, y: 235, width: 450, height: 180 }, feather: 2 }].",
+              items: {
+                type: "object",
+                properties: {
+                  image: {
+                    type: "string",
+                    description:
+                      "Layer image: PNG path (or its .png.json), relative to the session directory, or \"last\".",
+                  },
+                  mask: {
+                    type: "string",
+                    description:
+                      "Optional white-on-black subject mask, same source size as the layer image; white shows the layer, black hides it. It is scaled with the layer to the box, and feather blurs its alpha. Relative to the session directory. Omit to use the layer's own alpha (or full opacity for RGB).",
+                  },
+                  box: {
+                    type: "object",
+                    properties: {
+                      x: { type: "integer", minimum: 0, description: "Left edge in base pixels." },
+                      y: { type: "integer", minimum: 0, description: "Top edge in base pixels; y increases downward." },
+                      width: { type: "integer", minimum: 1, description: "Destination width span; the layer and mask are scaled to this width." },
+                      height: { type: "integer", minimum: 1, description: "Destination height span; the layer and mask are scaled to this height." },
+                    },
+                    required: ["x", "y", "width", "height"],
+                    additionalProperties: false,
+                    description:
+                      "Destination rectangle in base pixels; must fit inside the base. Derive from verified mask bounds (e.g. x=100..549, y=235..414 -> x=100, y=235, width=450, height=180).",
+                  },
+                  feather: {
+                    type: "integer",
+                    minimum: 0,
+                    maximum: 256,
+                    description:
+                      "Gaussian blur radius in destination pixels applied to the layer mask edge. Default 0.",
+                  },
+                },
+                required: ["image", "box"],
+                additionalProperties: false,
+              },
+            },
+            path: {
+              type: "string",
+              description:
+                "Output PNG path. Defaults to <base-dir>/<base-stem>-composite.png next to the base.",
+            },
+          },
+          required: ["from", "layers"],
+          additionalProperties: false,
+        },
+        options: { codemode: true },
+        execute: async (raw) => {
+          const input = raw as Record<string, unknown>
+          const rawLayers = Array.isArray(input.layers)
+            ? (input.layers as Array<Record<string, unknown>>)
+            : []
+          const layers = rawLayers.map((layer, index) => {
+            const box =
+              layer.box && typeof layer.box === "object"
+                ? (layer.box as Record<string, unknown>)
+                : undefined
+            if (!box) throw new Error(`layer ${index + 1} needs a box {x, y, width, height}.`)
+            return {
+              image: String(layer.image ?? ""),
+              ...(layer.mask ? { mask: String(layer.mask) } : {}),
+              box: {
+                x: Number(box.x),
+                y: Number(box.y),
+                width: Number(box.width),
+                height: Number(box.height),
+              },
+              feather: typeof layer.feather === "number" ? layer.feather : undefined,
+            }
+          })
+          const result = await composite(cfg, sessionDir, {
+            from: String(input.from ?? ""),
+            layers,
+            path: input.path ? String(input.path) : undefined,
+          })
+          const seconds = (result.durationMs / 1000).toFixed(1)
+          const lines = [
+            `Composited ${result.layers.length} layer(s) onto ${result.width}x${result.height} in ${seconds}s.`,
+            `Base: ${result.from}`,
+          ]
+          result.layers.forEach((layer, index) => {
+            const maskNote = layer.mask
+              ? `mask ${basename(layer.mask)} (feather ${layer.feather}px)`
+              : "full opacity"
+            lines.push(
+              `Layer ${index + 1}: ${basename(layer.image)} (${layer.imageWidth}x${layer.imageHeight}) at x=${layer.box.x}, y=${layer.box.y} -> ${layer.box.width}x${layer.box.height} | ${maskNote}`,
+            )
+          })
+          lines.push(`Saved to: ${result.path}`)
+          return imageResult(lines.join("\n"), [result.path])
         },
       })
 

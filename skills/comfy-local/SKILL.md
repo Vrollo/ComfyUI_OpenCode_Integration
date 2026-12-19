@@ -27,6 +27,7 @@ nothing after setup.
 | `comfy_pixelate` | True pixel art: logical grid + palette + nearest-neighbour; no model load. |
 | `comfy_posterize` | Full-resolution colour bands: levels/palette + optional dither/edges; no model load. |
 | `comfy_crop` | Local crop/scale for poster/flyer framing: box or aspect+anchor, optional output size. |
+| `comfy_composite` | Local PIL placed/masked layer compositor: scale each layer to a destination box, alpha-composite with optional subject mask and Gaussian feather; preserves base size; no model load. |
 | `comfy_mask` | Local PIL **coordinate** mask drawer (does NOT detect objects): boxes/ellipses/polygons, add/subtract, base, union, invert/grow/feather, plus labeled coordinate-grid preview (`grid: true`); only for exact known pixel coords/refinement. |
 | `comfy_segment` | **Preferred for text-described objects**: native SAM3.1 auto-segments from text/bbox/point prompts → mask PNG + overlay; optional `engine: "grounding-sam2"` fallback (GroundingDINO text→boxes + SAM2 masks via transformers in ComfyUI venv). |
 | `comfy_list` | Recent renders with prompt, seed, model and size; optional `query` filters filename/prompt/model/seed across output dir and `art/comfy`. |
@@ -51,10 +52,22 @@ nothing after setup.
   commands targeting the ComfyUI API and injects this rule into each request.
 - **Localized edits to an existing image:** when the user asks to add, remove,
   move, recolor or replace only part of an image — or says "keep the top/rest as
-  is" — never call `comfy_generate` from scratch. Use `comfy_edit` on the
-  original with a verified mask (or `comfy_remove`) and describe only the masked
-  replacement content; refine the mask if the result drifts. Do not silently
-  generate a new whole image or invent a new seed/prompt for the entire scene.
+  is" — never call `comfy_generate` or `comfy_reference` (including passing
+  `images`/`resolution`, which `comfy_generate` does not accept). **"Add a
+  manta in the masked area" means `comfy_edit` on the original image with
+  `mask: "<mask path>"`, a new positive prompt with the source's concrete style
+  words, explicit `model: "flux3"` (or `"sdxl-inpaint"`), `strength: 0.9`,
+  `steps: 30`, and one `seed`.** `comfy_generate` has no mask and re-renders the
+  entire image, so it can never add/replace content inside a masked region. Use
+  `comfy_remove` for prompt-free removal; describe only the masked replacement
+  content and refine the mask if the result drifts. Do not silently generate a
+  new whole image or invent a new seed/prompt for the entire scene.
+- **Placed/masked layers:** never merge/composite images with Python/PIL
+  scripts — use `comfy_composite({ from, layers: [{ image, box: {x,y,width,height}, mask?, feather? }], path? })`.
+  Boxes are in base pixels and must fit inside the base; a mask must be the same
+  source size as its layer image (white shows the layer, black hides it). Do a
+  requested composite step, report the path, and stop unless more layers were
+  requested; never auto-chain unrelated edits.
 - **Checking an existing image:** locate it with
   `comfy_list({ query: "<filename or prompt fragment>" })` or
   `comfy_metadata({ file: "<exact path or bare filename>" })`. If a path isn't
@@ -64,6 +77,41 @@ nothing after setup.
 - Use short explicit `slug` names (e.g. `slug: "volcano-top"`) for key files;
   prompt-derived slugs cap at 40 chars by default (`slugMaxLength` /
   `COMFYUI_SLUG_MAX_LENGTH`).
+- **Code Mode tool calls (weak/local models):** inside `execute` write plain
+  JavaScript only — `await tools.comfy_*({...})`. Never write Python, `import`,
+  `require(...)`, or `fs`/`path` filesystem calls; those abort the script with a
+  code error. Every `comfy_*` tool names its source image `from` (not `file`,
+  `images`, or `source`); `comfy_mask` takes `shapes: [{type, x, y, width, height}]`
+  (not `boxes`); `shape`/`width`/`height` must be positive and `strength` max
+  0.95. Use `comfy_list`/`comfy_metadata`/`comfy_status` for inspection instead
+  of shelling out.
+- **One step per request — never run unsolicited steps (important):** do only
+  what the user asked in this turn, then stop. If the user asks to create,
+  adjust, move, or show a mask, call only `comfy_mask` (plus read-only lookups
+  if needed), show the overlay, path and actual pixel bounds, and wait for
+  confirmation — do **NOT** call `comfy_edit`, `comfy_remove`, `comfy_generate`,
+  or any other generating/editing tool until the user explicitly says to apply
+  the edit or approves the mask. If the user says "not yet", "don't use X", or
+  asks a question, treat that tool as on hold until they explicitly release it.
+  Do not auto-retry with another strength/model/seed, auto-generate variants,
+  upscale, or chain a follow-up step after showing a result unless asked; report
+  the outcome and ask what is next. Multi-step workflows (e.g. clear a region,
+  then add an object) stop after each requested step.
+- **Mask coordinates and moving a mask (important):** origin `(0,0)` is the
+  top-left corner; `x` increases to the right, `y` increases **downward**.
+  Shape fields are top-left `x`, `y` plus `width`, `height` — never pass a right
+  or bottom edge as `width`/`height`. **Four bare numbers in "from A, B, C, D"
+  / "create a mask from 100, 225, 550, 375" are absolute corner coordinates
+  (left, top, right, bottom):** use `x=A`, `y=B`, `width=C-A`, `height=D-B`
+  (here `x=100, y=225, width=450, height=150`). Only treat the last two numbers
+  as width/height when the user explicitly says "width"/"height". Likewise
+  "from x=100, y=250 to x=550, y=400" and "x 100–550, y 250–400" convert with
+  `x=x1`, `y=y1`, `width=x2-x1`, `height=y2-y1`. To move a mask:
+  **down N px = add N to y (`y += N`); up N px = subtract N from y (`y -= N`);
+  right N px = add N to x; left N px = subtract N from x** — keep `width` and
+  `height` unchanged. Stay inside the image bounds (do not let the shape clip
+  past the bottom/right edge); report the resulting pixel bounds
+  (`x=left..right, y=top..bottom`) and inspect the overlay after each change.
 - Keep image sessions short: start a fresh session or compact history after big
   tool outputs/screenshots; weak local models can forget tool names in very long
   chats. Use explicit phrasing: "Use `comfy_generate`; do not use curl/Python."
@@ -112,12 +160,25 @@ nothing after setup.
   `comfy_edit({ from, mask, model: "flux3", prompt: "<clean background description>", strength: 0.85–0.95, steps: 30, seed: <one seed> })`.
 - **Add/replace content in a mask:** use `comfy_edit` with a verified `mask`
   (or `mask_box`), a new positive `prompt` describing the object + placement +
-  lighting, `model: "flux3"` (or `"sdxl-inpaint"`), `steps: 30`, and one seed
-  per call. Example:
+  lighting, an explicit `model: "flux3"` or `"sdxl-inpaint"` (don't rely on the
+  source default), `steps: 30`, and one seed per call. Always pass the mask path
+  explicitly when you created it at a custom `path`, and check the result line
+  doesn't say `Mask: none`. Example:
   `comfy_edit({ from, mask, model: "flux3", prompt: "a weathered piece of driftwood lying on the wet sand at the high waterline, natural wood grain, matching lighting and shadows, photorealistic", strength: 0.9, steps: 30, seed: 10001 })`.
-  When a mask and a new prompt are supplied without `strength`, the tool now
+  When a mask and a new prompt are supplied without `strength`, the tool
   defaults to `strength: 0.9`; you can still pass 0.85–0.95 explicitly, or a
   lower value for a subtle masked restyle.
+- **Preserve the source's style in edits:** call `comfy_metadata` on the source
+  first and repeat its concrete style/medium words in the new prompt (e.g.
+  "traditional Japanese Ukiyo-e ink wash painting, black ink strokes on
+  textured paper, limited colour washes") instead of vague phrases like
+  "matching the existing artistic style". FLUX3 masked edits drift photorealistic
+  when no medium is named; for illustrated/stylized sources add
+  `negative_prompt: "photorealistic, photograph, 3D render, realistic, ..."`
+  (FLUX3 CFG 5 honors negatives). If `sdxl-inpaint` leaves an emptied area as
+  plain water/background instead of adding the subject, switch to
+  `model: "flux3"` with a concrete subject + style prompt and anti-photoreal
+  negatives rather than repeating the same seed.
 - **`comfy_edit` footguns:** omitted `prompt` reuses the source's recorded
   prompt (which may describe the object you want to remove!), and omitted `model`
   reuses the source model (not automatically FLUX3). `comfy_edit` has **no
@@ -283,6 +344,22 @@ local crop/scale helper for posters and flyers: exact `box` or aspect ratio (`4:
 then optional output width/height (one side preserves crop ratio; both resize
 exactly). No model/server; `kind: "crop"` is refused by `replay_from`.
 
+`comfy_composite({ from, layers: [{image, box:{x,y,width,height}, mask?, feather?}], path? })`
+places one or more layer images onto a base image locally in PIL (no model or
+server). Each layer is scaled (Lanczos) to its destination `box` in base
+pixels, alpha-composited in paint order using its optional same-source-size
+white-on-black `mask` (white shows the layer; omit to use the layer's own
+alpha/full opacity), with optional Gaussian `feather` (0–256 px) on the mask
+edge to soften seams. The base dimensions are preserved and pixels outside the
+layers stay untouched. Use it for masked subject-tile insertion (e.g. paste a
+450×180 subject + its mask at the verified mask bounds box) and split-image
+merges; never use Python/PIL merge scripts. Validation errors for out-of-base
+boxes, size-mismatched masks or feather outside 0–256; output defaults to
+`<base-stem>-composite.png` next to the base. Metadata is `kind: "composite"`
+(base + layer paths, boxes, masks, feather), label `COMPOSITE` in `comfy_list`,
+refused by `replay_from`. Phase 1 supports placed/masked layers; split
+convenience modes, cover-fit and destination clip masks remain planned (#42).
+
 `comfy_segment({ from, engine?, prompt?, bbox?, bboxes?, positive_points?, negative_points?, threshold?, refine_iterations?, individual_masks?, path?, overlay? })`
 auto-segments objects with ComfyUI's native SAM3.1 (`SAM3_Detect` +
 `sam3.1_multiplex_fp16.safetensors` in `models/checkpoints`, no extra Python
@@ -293,6 +370,22 @@ auto-detected by edit/remove) + red overlay preview, reports white-pixel count,
 and warns if empty (lower threshold or add bbox/point). Use `comfy_mask` with
 `base` to add missing areas like a shadow, grow/feather, or for arbitrary thin
 artifacts where text detection is unreliable.
+
+**Mask-only requests:** creating, moving, resizing, adjusting or showing a mask
+is a complete task on its own. After `comfy_mask` returns, present the overlay,
+mask path and bounds, then wait for confirmation — never follow a mask change
+with `comfy_edit`/`comfy_remove` in the same turn unless the user explicitly
+asked to apply that edit.
+
+**Coordinates and moving masks:** `x,y` is the top-left corner and `y` grows
+downward. Shape fields are `x`, `y`, `width`, `height`; convert a corner range
+`(x1,y1)`–`(x2,y2)` with `width=x2-x1`, `height=y2-y1` (do not pass `x2`/`y2`
+as width/height). "From A, B, C, D" means absolute corners
+`(A,B)`–`(C,D)` → `x=A, y=B, width=C-A, height=D-B`, not x/y/width/height.
+Translating a mask: down +N px → `y += N`, up -N → `y -= N`,
+right → `x += N`, left → `x -= N`, keeping `width`/`height` unchanged. Check the
+reported mask bounds against the image (e.g. a 1920×432 banner clips at y=431);
+rebuild or ask rather than allowing a shape to run past the edge.
 
 **Fallback engine:** `engine: "grounding-sam2"` uses GroundingDINO
 (`IDEA-Research/grounding-dino-tiny`) for text→boxes and SAM2.1
@@ -341,7 +434,12 @@ calls are serialized across sessions.
 
 - Default: the **resolved output directory**, then
   `<YYYYMMDD-HHMMSS-mmm>-<slug>.png` (prompt-derived or explicit `slug`; batch
-  `-01`, edit `-edit`, seed not in filename). Slugs are capped at 40 chars by
+  `-01`, edit `-edit`, seed not in filename). Omit `path` (or pass a short
+  `slug`) for renders/edits/removes you want to keep in the project output dir;
+  only use `/tmp/opencode/...` when the user explicitly asks for scratch files.
+  Masks default next to their `from` source, so editing a `/tmp` source keeps
+  masks there too — pass `path` deliberately if you want them with the project.
+  Slugs are capped at 40 chars by
   default at a word boundary; precedence for `slugMaxLength`:
   `.opencode/comfy.local.json` > `.opencode/comfy.json` >
   `COMFYUI_SLUG_MAX_LENGTH` > 40 (range 16–120). Output-dir precedence:
@@ -464,7 +562,26 @@ Wired but not yet enabled: MiniMax H3 (files on disk, no graph).
   model and seed by default, no need to repeat them. All models edit; FLUX 3
   blends masked edits the most cleanly, and `model: "sdxl-inpaint"` uses the
   dedicated SDXL inpainting checkpoint for larger masked changes (requires a
-  mask; `mask`/`mask_box`/auto sibling).
+  mask; `mask`/`mask_box`/auto sibling). **When the user asks to add or replace
+  a subject inside an existing mask, always use `comfy_edit` with that mask
+  path on the source image — never `comfy_generate` (no mask support; it
+  redraws the whole scene) and never `comfy_reference`.**
+- **Failed masked edit fallback (planned #43):** if one `comfy_edit` attempt
+  leaves a mask as empty water/background or an obvious blob, stop retrying
+  seeds and tell the user. The planned subject-tile pipeline is: generate the
+  subject standalone at the smallest model-safe size matching the mask aspect
+  (multiples of 16, min side 256), scale it to the mask bounds, mask the subject
+  on the tile with `comfy_segment`, then composite only the masked subject into
+  the destination box with `comfy_composite` placed/masked layers (implemented
+  Phase 1; the orchestrated one-call tile-size helper/fallback remains planned
+  #43). Do not auto-run this pipeline without the user's approval.
+- **Style fidelity on edits:** read the source metadata (`comfy_metadata`) and
+  name its actual medium/style in the replacement prompt. Never rely on "same
+  style" alone; FLUX3 falls back to photorealism unless style words are present.
+  For ink/illustration sources use e.g. "traditional Japanese Ukiyo-e ink wash
+  painting, bold black ink linework, flat limited colour washes, textured paper"
+  and negative terms `photorealistic, photograph, 3D render, realistic`; for
+  photographic sources keep camera/light/material words instead.
 - Whole-image changes: `strength: 0.15–0.3` polishes, 0.4–0.6 restyles, 0.7+
   redraws. Masked changes: use `mask_box` around the object and a strength of
   0.6–0.8; the rest of the frame stays (measured: outside-mask MAD 0.018).
@@ -475,7 +592,10 @@ Wired but not yet enabled: MiniMax H3 (files on disk, no graph).
 - Masks repaint everything inside, including background behind the subject; make
   them as tight as the edit allows. For non-rectangular regions, build a mask with
   `comfy_mask` shapes/polygons (or pass `mask_boxes` for multiple rectangles);
-  verify the red overlay before editing. Base-model masked edits can still leave
+  verify the red overlay and reported pixel bounds before editing. Coordinates
+  are top-left origin with y increasing downward: moving the mask down adds to
+  y; moving it up subtracts from y; widths/heights are spans, not right/bottom
+  corner values. Base-model masked edits can still leave
   seams at high strength — use `model: "sdxl-inpaint"` for a dedicated inpainting
   checkpoint (requires a mask; `InpaintModelConditioning` keeps feathering soft),
   and feather/grow the mask. On SDXL (`sdxl` only, not `sdxl-inpaint`),
@@ -530,9 +650,15 @@ pass (small-subject faces lose their eyes at the 2048 cap; the SDXL inpaint
 checkpoint #1 is now available), a reference-based face/head swap tool
 (`comfy_faceswap`, planned #36, not built yet; face-only default with a
 face+hair option), reference-image-guided masked replacement/insertion
-(planned #38), two-image composite (`comfy_composite`, planned #42, not built
-yet; local top/bottom or left/right merge of independently generated styled
-images), native SAM3.1 automatic segmentation (`comfy_segment` implemented
+(planned #38), two-image composite (`comfy_composite`: Phase 1 placed/masked
+layer compositor implemented 2026-12-19 — layer images scaled into destination
+boxes, optional subject masks/feather, base size preserved, metadata/replay
+handling; split convenience modes, cover-fit/anchor and destination clip masks
+remain planned #42), subject-tile masked insertion fallback (planned #43: when
+masked edit fails on a small/empty area, generate the subject standalone at the
+smallest model-safe size matching the mask aspect, downscale to the mask
+bounds, `comfy_segment` it on the tile, then composite only the masked subject
+into the destination box using `comfy_composite`), native SAM3.1 automatic segmentation (`comfy_segment` implemented
 with no extra Python libraries; `comfy_remove` accepts `target` to auto-segment
 and remove in one call), and the GroundingDINO + SAM2 fallback engine
 (`comfy_segment({ engine: "grounding-sam2" })`, implemented #41 with native

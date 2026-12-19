@@ -272,6 +272,46 @@ export interface CropResult {
   durationMs: number
 }
 
+export interface CompositeLayerInput {
+  /** Layer image: PNG path (or its .png.json), relative to `sessionDir`, or "last". */
+  image: string
+  /** Destination rectangle in base-image pixels. */
+  box: CropBox
+  /** Optional white-on-black subject mask, same size as the layer image. */
+  mask?: string
+  /** Gaussian feather radius in destination pixels (0–256). Default 0. */
+  feather?: number
+}
+
+export interface CompositeInput {
+  /** Base image: PNG path (or its .png.json), relative to `sessionDir`, or "last". */
+  from: string
+  /** Layers in paint order (bottom to top). At least one required. */
+  layers: CompositeLayerInput[]
+  /** Output path; defaults to <base-dir>/<base-stem>-composite.png. */
+  path?: string
+}
+
+export interface CompositeLayerPlan {
+  image: string
+  box: CropBox
+  mask?: string
+  feather: number
+  imageWidth: number
+  imageHeight: number
+  maskWidth?: number
+  maskHeight?: number
+}
+
+export interface CompositeResult {
+  path: string
+  from: string
+  width: number
+  height: number
+  layers: CompositeLayerPlan[]
+  durationMs: number
+}
+
 export interface MaskShape {
   /** box and rectangle are aliases; polygon uses points. */
   type: "box" | "rectangle" | "ellipse" | "polygon"
@@ -320,11 +360,44 @@ export interface MaskResult {
   width: number
   height: number
   maskPixels: number
+  /** Pixel bounds of the final white area (width/height spans; when non-empty). */
+  bounds?: { x: number; y: number; width: number; height: number }
+  warnings?: string[]
   shapes: number
   invert: boolean
   grow: number
   feather: number
   durationMs: number
+}
+
+/** Flag shapes that extend past the image (often mistaking corner/right-bottom coordinates for width/height). */
+export function maskShapeWarnings(
+  shapes: NormalizedMaskShape[],
+  imageWidth: number,
+  imageHeight: number,
+): string[] {
+  const warnings: string[] = []
+  shapes.forEach((shape, index) => {
+    if (shape.type === "polygon") {
+      const points = shape.points ?? []
+      if (points.some(([x, y]) => x < 0 || y < 0 || x > imageWidth || y > imageHeight)) {
+        warnings.push(
+          `shape ${index + 1} (polygon) has points outside the ${imageWidth}x${imageHeight} image; check that absolute corners/points are inside 0..${imageWidth - 1} x 0..${imageHeight - 1}`,
+        )
+      }
+      return
+    }
+    const x = Math.round(Number(shape.x ?? 0))
+    const y = Math.round(Number(shape.y ?? 0))
+    const w = Math.round(Number(shape.width ?? 0))
+    const h = Math.round(Number(shape.height ?? 0))
+    if (x < 0 || y < 0 || x + w > imageWidth || y + h > imageHeight) {
+      warnings.push(
+        `shape ${index + 1} (${shape.type}) extends outside the ${imageWidth}x${imageHeight} image (requested x=${x}..${x + w}, y=${y}..${y + h}). If the user gave absolute corners x1,y1,x2,y2 like "from 100, 225, 550, 375", convert to x=x1, y=y1, width=x2-x1, height=y2-y1 — do NOT pass x2/y2 as width/height.`,
+      )
+    }
+  })
+  return warnings
 }
 
 export interface SegmentPoint {
@@ -555,8 +628,8 @@ export interface RenderMetadata {
   shift?: number
   promptId: string
   durationMs: number
-  /** "generate" (default), "upscale", "edit", "remove", "pixelate", "posterize" or "crop". */
-  kind?: "generate" | "upscale" | "edit" | "remove" | "pixelate" | "posterize" | "crop"
+  /** "generate" (default), "upscale", "edit", "remove", "pixelate", "posterize", "crop" or "composite". */
+  kind?: "generate" | "upscale" | "edit" | "remove" | "pixelate" | "posterize" | "crop" | "composite"
   /** Present on upscaled files. */
   upscale?: { model: string; from: string; factor: number; tiled?: boolean }
   /** Present on pixelated files. */
@@ -571,6 +644,16 @@ export interface RenderMetadata {
     outputHeight: number
     aspect?: string
     anchor?: string
+  }
+  /** Present on composited files: base + placed layer images with optional masks/feather. */
+  composite?: {
+    from: string
+    layers: Array<{
+      image: string
+      box: { x: number; y: number; width: number; height: number }
+      mask?: string
+      feather: number
+    }>
   }
   /** Present on edited files: what changed and how much. */
   edit?: {
@@ -614,7 +697,7 @@ export interface RenderInfo {
   /** Reference images recorded with the render. */
   reference?: string[]
   /** Present on upscaled files; absent means a generated render. */
-  kind?: "generate" | "upscale" | "edit" | "remove" | "pixelate" | "posterize" | "crop"
+  kind?: "generate" | "upscale" | "edit" | "remove" | "pixelate" | "posterize" | "crop" | "composite"
   /** Present on upscaled files: what produced them. */
   upscale?: { model: string; from: string; factor: number; tiled?: boolean }
   /** Present on pixelated files. */
@@ -623,6 +706,8 @@ export interface RenderInfo {
   posterize?: RenderMetadata["posterize"]
   /** Present on cropped/scaled files. */
   crop?: RenderMetadata["crop"]
+  /** Present on composited files. */
+  composite?: RenderMetadata["composite"]
   /** Present on edited files. */
   edit?: RenderMetadata["edit"]
   /** Which source supplied the fields: sidecar/PNG metadata, ComfyUI's graph, or the filename. */
@@ -3133,6 +3218,7 @@ function pickMetadata(meta: Partial<RenderMetadata>): Partial<RenderInfo> {
     "pixelate",
     "posterize",
     "crop",
+    "composite",
     "edit",
   ] as const) {
     if (meta[key] !== undefined) out[key] = meta[key] as never
@@ -3420,6 +3506,11 @@ export function resolveReplaySource(sessionDir: string, spec: string): RenderInf
   if (info.kind === "crop") {
     throw new Error(
       `${source} is a cropped/scaled copy, not a generation. Replay its source render, or crop again with comfy_crop.`,
+    )
+  }
+  if (info.kind === "composite") {
+    throw new Error(
+      `${source} is a composite image, not a generation. Replay its base or layer source render, or composite again with comfy_composite.`,
     )
   }
   if (!info.prompt?.trim()) {
@@ -5132,7 +5223,8 @@ if overlay_path:
     red.putalpha(alpha)
     Image.alpha_composite(src.convert("RGBA"), red).convert("RGB").save(overlay_path)
 hist = mask.histogram()
-print(json.dumps({"width": W, "height": H, "maskPixels": int(sum(hist[128:]))}))
+bbox = mask.point(lambda p: 255 if p >= 128 else 0).getbbox()
+print(json.dumps({"width": W, "height": H, "maskPixels": int(sum(hist[128:])), "bounds": list(bbox) if bbox else None}))
 `
 
 /**
@@ -5169,6 +5261,7 @@ export async function createMask(
     return resolved
   })
   const shapes = normalizeMaskShapes(input.shapes)
+  const warnings = maskShapeWarnings(shapes, sourceSize.width, sourceSize.height)
   if (!basePath && shapes.length === 0 && unionPaths.length === 0) {
     throw new Error(
       'No mask shapes were provided. Pass shapes: [{type:"ellipse", x:384, y:192, width:100, height:70}] (plural "shapes" array) or base: "<mask.png>".',
@@ -5191,6 +5284,7 @@ export async function createMask(
   const overlayPath = writeOverlay ? finalPath.replace(/\.png$/i, "-overlay.png") : ""
   await mkdir(dirname(finalPath), { recursive: true })
   let maskPixels = 0
+  let bounds: MaskResult["bounds"]
   try {
     const stdout = execFileSync(
       cfg.python,
@@ -5210,9 +5304,16 @@ export async function createMask(
       { encoding: "utf8", timeout: 120_000 },
     )
     try {
-      maskPixels = Number(JSON.parse(stdout.trim()).maskPixels) || 0
+      const parsed = JSON.parse(stdout.trim()) as { maskPixels?: unknown; bounds?: unknown }
+      maskPixels = Number(parsed.maskPixels) || 0
+      if (Array.isArray(parsed.bounds) && parsed.bounds.length === 4) {
+        const [x0, y0, x1, y1] = parsed.bounds.map(Number)
+        if ([x0, y0, x1, y1].every(Number.isFinite) && x1 > x0 && y1 > y0) {
+          bounds = { x: x0, y: y0, width: x1 - x0, height: y1 - y0 }
+        }
+      }
     } catch {
-      // Mask is saved; only the pixel-count hint is unavailable.
+      // Mask is saved; only the pixel-count/bounds hint is unavailable.
     }
   } catch (error) {
     throw new Error(`Mask creation failed (${cfg.python} + PIL): ${(error as Error).message}`)
@@ -5225,6 +5326,8 @@ export async function createMask(
     width: outSize.width,
     height: outSize.height,
     maskPixels,
+    ...(bounds ? { bounds } : {}),
+    ...(warnings.length ? { warnings } : {}),
     shapes: shapes.length,
     invert,
     grow,
@@ -5844,6 +5947,233 @@ export async function crop(
     crop: geometry.box,
     width: outSize.width,
     height: outSize.height,
+    durationMs: Date.now() - started,
+  }
+}
+
+export interface CompositePlanLayerInput {
+  image: string
+  box: CropBox
+  mask?: string
+  feather?: number
+  imageWidth: number
+  imageHeight: number
+  maskWidth?: number
+  maskHeight?: number
+}
+
+/**
+ * Validate placed-layer composite geometry against the base image: boxes must
+ * be positive and fit inside the base, feather must be 0–256, and a mask must
+ * match its layer image's source size.
+ */
+export function compositeGeometry(
+  baseWidth: number,
+  baseHeight: number,
+  layers: CompositePlanLayerInput[],
+): CompositeLayerPlan[] {
+  if (!(baseWidth > 0 && baseHeight > 0)) {
+    throw new Error(`Invalid base size ${baseWidth}x${baseHeight}.`)
+  }
+  if (!Array.isArray(layers) || layers.length === 0) {
+    throw new Error("composite needs at least one layer.")
+  }
+  return layers.map((layer, index) => {
+    const label = `layer ${index + 1}`
+    if (!layer || typeof layer !== "object") {
+      throw new Error(`${label} must be an object.`)
+    }
+    if (!layer.box || typeof layer.box !== "object") {
+      throw new Error(`${label} needs a box {x, y, width, height}.`)
+    }
+    const raw = layer.box
+    if (![raw.x, raw.y, raw.width, raw.height].every((value) => Number.isFinite(value))) {
+      throw new Error(`${label} box needs numeric x, y, width and height.`)
+    }
+    const x = Math.round(raw.x)
+    const y = Math.round(raw.y)
+    const width = Math.round(raw.width)
+    const height = Math.round(raw.height)
+    if (width <= 0 || height <= 0) {
+      throw new Error(`${label} box width/height must be positive.`)
+    }
+    if (x < 0 || y < 0 || x + width > baseWidth || y + height > baseHeight) {
+      throw new Error(
+        `${label} box x=${x}, y=${y}, width=${width}, height=${height} must fit inside the ${baseWidth}x${baseHeight} base.`,
+      )
+    }
+    const rawFeather = layer.feather ?? 0
+    if (!Number.isFinite(rawFeather) || rawFeather < 0 || rawFeather > 256) {
+      throw new Error(`${label} feather must be between 0 and 256.`)
+    }
+    if (!(layer.imageWidth > 0 && layer.imageHeight > 0)) {
+      throw new Error(`${label} image is not a valid PNG.`)
+    }
+    if (layer.mask) {
+      if (!(layer.maskWidth && layer.maskHeight && layer.maskWidth > 0 && layer.maskHeight > 0)) {
+        throw new Error(`${label} mask is not a valid PNG.`)
+      }
+      if (layer.maskWidth !== layer.imageWidth || layer.maskHeight !== layer.imageHeight) {
+        throw new Error(
+          `${label} mask is ${layer.maskWidth}x${layer.maskHeight} but the layer image is ${layer.imageWidth}x${layer.imageHeight}; mask must match the layer image size.`,
+        )
+      }
+    }
+    return {
+      image: layer.image,
+      box: { x, y, width, height },
+      ...(layer.mask ? { mask: layer.mask } : {}),
+      feather: Math.round(rawFeather),
+      imageWidth: layer.imageWidth,
+      imageHeight: layer.imageHeight,
+      ...(layer.mask ? { maskWidth: layer.maskWidth, maskHeight: layer.maskHeight } : {}),
+    }
+  })
+}
+
+const COMPOSITE_SCRIPT = `
+import sys, json
+from PIL import Image, ImageFilter
+base_path, dst_path, layers_json = sys.argv[1:4]
+layers = json.loads(layers_json)
+base = Image.open(base_path)
+has_alpha = base.mode in ("RGBA", "LA") or (base.mode == "P" and "transparency" in base.info)
+canvas = base.convert("RGBA")
+Resampling = getattr(Image, "Resampling", Image)
+for layer in layers:
+    box = layer["box"]
+    x, y, w, h = int(box["x"]), int(box["y"]), int(box["width"]), int(box["height"])
+    im = Image.open(layer["image"]).convert("RGBA")
+    if im.size != (w, h):
+        im = im.resize((w, h), Resampling.LANCZOS)
+    mask_path = layer.get("mask")
+    if mask_path:
+        mask = Image.open(mask_path).convert("L")
+        if mask.size != (w, h):
+            mask = mask.resize((w, h), Resampling.LANCZOS)
+        feather = float(layer.get("feather", 0) or 0)
+        if feather > 0:
+            mask = mask.filter(ImageFilter.GaussianBlur(feather))
+        im.putalpha(mask)
+    canvas.alpha_composite(im, dest=(x, y))
+out = canvas if has_alpha else canvas.convert("RGB")
+out.save(dst_path)
+print(json.dumps({"width": canvas.size[0], "height": canvas.size[1]}))
+`
+
+/**
+ * Composite placed layer images onto a base image locally with PIL (no model
+ * or server). Each layer is scaled to its destination box and alpha-composited
+ * using its optional subject mask (same source size as the layer image) with
+ * optional Gaussian feather; the base dimensions are preserved.
+ */
+export async function composite(
+  cfg: ComfyConfig,
+  sessionDir: string,
+  input: CompositeInput,
+): Promise<CompositeResult> {
+  const started = Date.now()
+  const sourcePath = resolveImageSource(sessionDir, input.from, "composite base")
+  const sourceSize = pngSize(readFileSync(sourcePath))
+  if (!sourceSize) throw new Error(`Not a PNG: ${sourcePath}`)
+  if (!Array.isArray(input.layers) || input.layers.length === 0) {
+    throw new Error("composite needs at least one layer.")
+  }
+  const resolvedLayers: CompositePlanLayerInput[] = input.layers.map((layer, index) => {
+    const label = `layer ${index + 1}`
+    if (!layer || typeof layer !== "object") throw new Error(`${label} must be an object.`)
+    if (!layer.image?.trim()) throw new Error(`${label} needs an image path.`)
+    const imagePath = resolveImageSource(sessionDir, layer.image, "layer image")
+    const imageSize = pngSize(readFileSync(imagePath))
+    if (!imageSize) throw new Error(`Not a PNG: ${imagePath}`)
+    let maskPath: string | undefined
+    let maskSize: { width: number; height: number } | undefined
+    if (layer.mask?.trim()) {
+      maskPath = resolveImageSource(sessionDir, layer.mask, "mask")
+      maskSize = pngSize(readFileSync(maskPath))
+      if (!maskSize) throw new Error(`Not a PNG: ${maskPath}`)
+    }
+    return {
+      image: imagePath,
+      box: layer.box,
+      ...(maskPath ? { mask: maskPath } : {}),
+      feather: layer.feather,
+      imageWidth: imageSize.width,
+      imageHeight: imageSize.height,
+      ...(maskSize ? { maskWidth: maskSize.width, maskHeight: maskSize.height } : {}),
+    }
+  })
+  const plan = compositeGeometry(sourceSize.width, sourceSize.height, resolvedLayers)
+
+  const stem = basename(sourcePath).replace(/\.png$/i, "")
+  const target = input.path
+    ? isAbsolute(input.path)
+      ? input.path
+      : resolve(sessionDir, input.path)
+    : join(dirname(sourcePath), `${stem}-composite.png`)
+  const finalPath = extname(target) ? target : `${target}.png`
+  const inputs = [
+    sourcePath,
+    ...plan.flatMap((layer) => [layer.image, ...(layer.mask ? [layer.mask] : [])]),
+  ]
+  if (inputs.some((path) => resolve(path) === resolve(finalPath))) {
+    throw new Error("Composite output would overwrite an input image; pass a different path.")
+  }
+  await mkdir(dirname(finalPath), { recursive: true })
+
+  const scriptLayers = plan.map((layer) => ({
+    image: layer.image,
+    ...(layer.mask ? { mask: layer.mask } : {}),
+    box: layer.box,
+    feather: layer.feather,
+  }))
+  try {
+    execFileSync(
+      cfg.python,
+      ["-c", COMPOSITE_SCRIPT, sourcePath, finalPath, JSON.stringify(scriptLayers)],
+      { encoding: "utf8", timeout: 120_000 },
+    )
+  } catch (error) {
+    throw new Error(`Composite failed (${cfg.python} + PIL): ${(error as Error).message}`)
+  }
+
+  const outSize = pngSize(readFileSync(finalPath)) ?? sourceSize
+  const sourceMeta = readRenderInfo(sourcePath)
+  const metadata: RenderMetadata = {
+    version: 1,
+    createdAt: Date.now(),
+    file: basename(finalPath),
+    prompt: sourceMeta?.prompt ?? "",
+    negativePrompt: sourceMeta?.negativePrompt ?? "",
+    model: sourceMeta?.model ?? "unknown",
+    modelLabel: sourceMeta?.model ?? "Composite",
+    seed: sourceMeta?.seed ?? 0,
+    width: outSize.width,
+    height: outSize.height,
+    steps: 0,
+    sampler: "composite",
+    scheduler: "alpha",
+    promptId: "composite",
+    durationMs: Date.now() - started,
+    kind: "composite",
+    composite: {
+      from: sourcePath,
+      layers: plan.map((layer) => ({
+        image: layer.image,
+        box: layer.box,
+        ...(layer.mask ? { mask: layer.mask } : {}),
+        feather: layer.feather,
+      })),
+    },
+  }
+  await writeRenderFiles(finalPath, readFileSync(finalPath), metadata)
+
+  return {
+    path: finalPath,
+    from: sourcePath,
+    width: outSize.width,
+    height: outSize.height,
+    layers: plan,
     durationMs: Date.now() - started,
   }
 }

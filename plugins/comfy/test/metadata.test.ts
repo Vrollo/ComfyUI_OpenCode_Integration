@@ -15,6 +15,7 @@ import {
   applyStyle,
   candidateHomes,
   clearModelCatalog,
+  compositeGeometry,
   defaultModelForStyle,
   describeConfig,
   edit,
@@ -53,6 +54,7 @@ import {
   injectPngText,
   listRenders,
   mergeReplayInput,
+  maskShapeWarnings,
   normalizeMaskShapes,
   pickUpscaler,
   pngSize,
@@ -650,6 +652,22 @@ test("normalizeMaskShapes validates boxes, ellipses and polygons", () => {
     () => normalizeMaskShapes([{ type: "polygon", points: [[0, 0], [1, "x"], [2, 2]] }]),
     /finite numbers/,
   )
+})
+
+test("maskShapeWarnings flags corner/width-height mix-ups that extend past the image", () => {
+  const cornerMixUp = normalizeMaskShapes([
+    { type: "box", x: 100, y: 225, width: 550, height: 375 },
+  ])
+  const warnings = maskShapeWarnings(cornerMixUp, 1920, 432)
+  assert.equal(warnings.length, 1)
+  assert.match(warnings[0], /extends outside the 1920x432 image/)
+  assert.match(warnings[0], /from 100, 225, 550, 375/)
+  assert.match(warnings[0], /width=x2-x1, height=y2-y1/)
+
+  const corners = normalizeMaskShapes([
+    { type: "box", x: 100, y: 225, width: 450, height: 150 },
+  ])
+  assert.deepEqual(maskShapeWarnings(corners, 1920, 432), [])
 })
 
 test("buildEditGraph chains multiple mask boxes as a union", () => {
@@ -1742,6 +1760,144 @@ test("cropGeometry handles aspect anchors, boxes and output scaling", () => {
   assert.throws(() => cropGeometry(100, 100, { box: { x: 90, y: 0, width: 20, height: 10 } }), /fit inside/)
   assert.throws(() => cropGeometry(100, 100, { aspect: "nope" }), /Unknown aspect/)
   assert.throws(() => cropGeometry(100, 100, { anchor: "middle" as any }), /Unknown anchor/)
+})
+
+test("compositeGeometry validates boxes, masks, feather and scaling plan", () => {
+  const plan = compositeGeometry(1920, 432, [
+    {
+      image: "manta.png",
+      mask: "manta_mask.png",
+      box: { x: 100.2, y: 235.4, width: 450, height: 180 },
+      feather: 2.6,
+      imageWidth: 450,
+      imageHeight: 180,
+      maskWidth: 450,
+      maskHeight: 180,
+    },
+  ])
+  assert.deepEqual(plan, [
+    {
+      image: "manta.png",
+      box: { x: 100, y: 235, width: 450, height: 180 },
+      mask: "manta_mask.png",
+      feather: 3,
+      imageWidth: 450,
+      imageHeight: 180,
+      maskWidth: 450,
+      maskHeight: 180,
+    },
+  ])
+
+  // Layer/mask are allowed to be larger or smaller than the box (scaled in PIL),
+  // but mask must match its layer's source dimensions.
+  const scaled = compositeGeometry(1920, 432, [
+    {
+      image: "tile.png",
+      box: { x: 100, y: 235, width: 450, height: 180 },
+      imageWidth: 640,
+      imageHeight: 256,
+    },
+  ])
+  assert.equal(scaled[0].box.width, 450)
+  assert.equal(scaled[0].feather, 0)
+
+  assert.throws(() => compositeGeometry(1920, 432, []), /at least one layer/)
+  assert.throws(
+    () =>
+      compositeGeometry(1920, 432, [
+        { image: "a.png", box: { x: -1, y: 0, width: 10, height: 10 }, imageWidth: 10, imageHeight: 10 },
+      ]),
+    /must fit inside/,
+  )
+  assert.throws(
+    () =>
+      compositeGeometry(1920, 432, [
+        { image: "a.png", box: { x: 1900, y: 0, width: 50, height: 10 }, imageWidth: 50, imageHeight: 10 },
+      ]),
+    /must fit inside/,
+  )
+  assert.throws(
+    () =>
+      compositeGeometry(1920, 432, [
+        { image: "a.png", box: { x: 100, y: 400, width: 50, height: 50 }, imageWidth: 50, imageHeight: 50 },
+      ]),
+    /must fit inside/,
+  )
+  assert.throws(
+    () =>
+      compositeGeometry(1920, 432, [
+        { image: "a.png", box: { x: 0, y: 0, width: 0, height: 10 }, imageWidth: 10, imageHeight: 10 },
+      ]),
+    /positive/,
+  )
+  assert.throws(
+    () =>
+      compositeGeometry(1920, 432, [
+        {
+          image: "a.png",
+          mask: "mask.png",
+          box: { x: 0, y: 0, width: 10, height: 10 },
+          imageWidth: 450,
+          imageHeight: 180,
+          maskWidth: 318,
+          maskHeight: 147,
+        },
+      ]),
+    /mask is 318x147 but the layer image is 450x180/,
+  )
+  assert.throws(
+    () =>
+      compositeGeometry(1920, 432, [
+        {
+          image: "a.png",
+          box: { x: 0, y: 0, width: 10, height: 10 },
+          feather: 300,
+          imageWidth: 10,
+          imageHeight: 10,
+        },
+      ]),
+    /feather must be between 0 and 256/,
+  )
+})
+
+test("composite renders expose metadata and are refused by replay_from", () => {
+  const dir = mkdtempSync(join(tmpdir(), "comfy-composite-"))
+  try {
+    const pngPath = join(dir, "8100-1.png")
+    writeFileSync(pngPath, minimalPng())
+    writeFileSync(
+      `${pngPath}.json`,
+      JSON.stringify({
+        version: 1,
+        kind: "composite",
+        seed: 1,
+        prompt: "base prompt",
+        model: "flux2",
+        width: 1920,
+        height: 432,
+        composite: {
+          from: "banner.png",
+          layers: [
+            {
+              image: "manta.png",
+              mask: "manta_mask.png",
+              box: { x: 100, y: 235, width: 450, height: 180 },
+              feather: 2,
+            },
+          ],
+        },
+      }),
+    )
+    const info = readRenderInfo(pngPath)
+    assert.equal(info?.kind, "composite")
+    assert.equal(info?.composite?.from, "banner.png")
+    assert.deepEqual(info?.composite?.layers[0].box, { x: 100, y: 235, width: 450, height: 180 })
+    assert.equal(info?.composite?.layers[0].mask, "manta_mask.png")
+    assert.equal(info?.composite?.layers[0].feather, 2)
+    assert.throws(() => resolveReplaySource(dir, pngPath), /composite image/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 test("crop renders expose metadata and are refused by replay_from", () => {
