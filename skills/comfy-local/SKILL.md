@@ -32,6 +32,7 @@ nothing after setup.
 | `comfy_segment` | **Preferred for text-described objects**: native SAM3.1 auto-segments from text/bbox/point prompts → mask PNG + overlay; optional `engine: "grounding-sam2"` fallback (GroundingDINO text→boxes + SAM2 masks via transformers in ComfyUI venv). |
 | `comfy_list` | Recent renders with prompt, seed, model and size; optional `query` filters filename/prompt/model/seed across output dir and `art/comfy`. |
 | `comfy_metadata` | Read a render's metadata (prompt/seed/model/size/kind/sidecar) from a PNG, `.png.json`, bare filename, or `"last"`. |
+| `comfy_show` | Show an existing local image inline in chat (`file`: path, bare filename, or `"last"`); no browser tab, no model/server. |
 | `comfy_status` | Server state, queue depth, idle timer, models + `modelDiscovery` loader files from `/object_info`, resolved output dir. |
 | `comfy_start_server` | Boot ComfyUI and wait until ready without generating a test image or loading a model; use this when asked to start the server. |
 | `comfy_stop_server` | Stop ComfyUI to free VRAM; the next render restarts it. Idle auto-stop defaults to 15 min. |
@@ -51,6 +52,11 @@ nothing after setup.
   Re-read the tool signature with `search`, call `comfy_status`, or report the
   exact tool error. The plugin registers hooks that block shell/Code Mode
   commands targeting the ComfyUI API and injects this rule into each request.
+- **Showing an image:** when the user asks to show/view/display an image, locate
+  it (`comfy_list({ query })` or glob if outside the session output dir) and
+  call `comfy_show({ file: "<path or filename>" })`; it returns the image inline
+  in chat. Do not say you can't display images, open a browser tab, or only
+  print the path.
 - **Starting the server:** call `comfy_start_server` — never `comfy_generate`
   with a throwaway test prompt just to boot ComfyUI.
 - **Localized edits to an existing image:** when the user asks to add, remove,

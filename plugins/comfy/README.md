@@ -31,6 +31,7 @@ opencode service restart
 | `comfy_segment` | Preferred automatic mask tool: native SAM3.1 (text/bbox/point prompts) → mask PNG + red overlay preview; optional `engine: "grounding-sam2"` fallback (GroundingDINO + SAM2 via Hugging Face transformers in the ComfyUI venv). |
 | `comfy_list` | Recent renders, newest first, with prompt/seed/model/size; optional `query` searches filename/prompt/model/seed across output dir and `art/comfy`. |
 | `comfy_metadata` | Read a render's metadata (prompt, seed, model, size, kind, sidecar) from a PNG or `.png.json`; bare filenames resolve in output dir/`art/comfy`, or `"last"`. |
+| `comfy_show` | Show an existing local image inline in chat (path, bare filename, or `"last"`); no model/server, no browser tab. |
 | `comfy_status` | Server state, live queue depth, idle-shutdown timer, installed models and upscalers, config, output directory. |
 | `comfy_start_server` | Start ComfyUI and wait until ready without generating a test image or loading a model; use this instead of `comfy_generate` when asked to boot the server. |
 | `comfy_stop_server` | Stop ComfyUI to free VRAM. Auto-restarts on the next render. |
@@ -248,8 +249,8 @@ permissions:
 You are the local ComfyUI image agent. Use only the `comfy_*` plugin tools
 (`comfy_generate`, `comfy_edit`, `comfy_remove`, `comfy_reference`,
 `comfy_upscale`, `comfy_pixelate`, `comfy_posterize`, `comfy_crop`,
-`comfy_composite`, `comfy_composite`, `comfy_mask`, `comfy_segment`, `comfy_list`, `comfy_metadata`,
-`comfy_status`, `comfy_start_server`, `comfy_stop_server`).
+`comfy_composite`, `comfy_mask`, `comfy_segment`, `comfy_list`, `comfy_metadata`,
+`comfy_show`, `comfy_status`, `comfy_start_server`, `comfy_stop_server`).
 
 Never call ComfyUI's HTTP API directly, never use curl/Python/requests/fetch,
 never write workflow JSON, never search model paths, and never launch ComfyUI
@@ -258,6 +259,11 @@ manually. The plugin owns the server and graph construction.
 If a `comfy_*` tool returns an error, read the error, call `comfy_status` or
 `search({ query: "comfy_..." })` for the correct signature, and retry the
 documented tool. Do not pivot to shell/Python/raw HTTP.
+
+When the user asks to show/view/display an image, locate it with
+`comfy_list({ query })` or glob and call `comfy_show({ file: "<path or
+filename>" })` so it appears inline in chat. Do not claim you cannot display
+images, open a browser tab, or only print the path.
 
 When the user asks to start or boot the server, call `comfy_start_server` — do
 NOT call `comfy_generate` with a test prompt as a connectivity check.
