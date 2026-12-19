@@ -33,6 +33,7 @@ nothing after setup.
 | `comfy_list` | Recent renders with prompt, seed, model and size; optional `query` filters filename/prompt/model/seed across output dir and `art/comfy`. |
 | `comfy_metadata` | Read a render's metadata (prompt/seed/model/size/kind/sidecar) from a PNG, `.png.json`, bare filename, or `"last"`. |
 | `comfy_status` | Server state, queue depth, idle timer, models + `modelDiscovery` loader files from `/object_info`, resolved output dir. |
+| `comfy_start_server` | Boot ComfyUI and wait until ready without generating a test image or loading a model; use this when asked to start the server. |
 | `comfy_stop_server` | Stop ComfyUI to free VRAM; the next render restarts it. Idle auto-stop defaults to 15 min. |
 
 ## Hard rule — use the plugin tools only (local-model guardrail)
@@ -50,6 +51,8 @@ nothing after setup.
   Re-read the tool signature with `search`, call `comfy_status`, or report the
   exact tool error. The plugin registers hooks that block shell/Code Mode
   commands targeting the ComfyUI API and injects this rule into each request.
+- **Starting the server:** call `comfy_start_server` — never `comfy_generate`
+  with a throwaway test prompt just to boot ComfyUI.
 - **Localized edits to an existing image:** when the user asks to add, remove,
   move, recolor or replace only part of an image — or says "keep the top/rest as
   is" — never call `comfy_generate` or `comfy_reference` (including passing
@@ -62,6 +65,17 @@ nothing after setup.
   `comfy_remove` for prompt-free removal; describe only the masked replacement
   content and refine the mask if the result drifts. Do not silently generate a
   new whole image or invent a new seed/prompt for the entire scene.
+- **Subject-tile fallback after one failed masked edit:** if a masked `comfy_edit`
+  for adding a subject leaves plain water/paper/background, empty texture or no
+  recognizable subject, STOP retrying strength/model/seed variations. Compute
+  the target box from verified mask bounds, generate the subject standalone at
+  a model-safe tile size matching the mask aspect (multiples of 16, min side
+  256), inspect it, create a subject-only white-on-black mask same size as the
+  tile (`comfy_segment` or `comfy_mask`; verify it is not inverted/full white),
+  then call `comfy_composite({ from: base, layers: [{ image: tile, mask:
+  subjectMask, box: targetBox, feather: 2 }] })`. `comfy_composite` scales
+  tile+mask into the box — never crop the tile or composite its white
+  background.
 - **Placed/masked layers:** never merge/composite images with Python/PIL
   scripts — use `comfy_composite({ from, layers: [{ image, box: {x,y,width,height}, mask?, feather? }], path? })`.
   Boxes are in base pixels and must fit inside the base; a mask must be the same

@@ -14,7 +14,7 @@ plugins/comfy/            the plugin (installed to ~/.config/opencode/plugins/co
 ├── index.ts              tool definitions: comfy_generate, comfy_edit, comfy_remove,
 │                         comfy_reference, comfy_upscale, comfy_pixelate, comfy_posterize,
 │                         comfy_crop, comfy_composite, comfy_mask, comfy_segment,
-│                         comfy_list, comfy_metadata, comfy_status, comfy_stop_server
+│                         comfy_list, comfy_metadata, comfy_status, comfy_start_server, comfy_stop_server
 ├── core.ts               ComfyUI client, graphs, server lifecycle, config, render metadata
 ├── test/metadata.test.ts  metadata, presets, edit graphs, upscale tests (no GPU)
 ├── test/graphs.test.ts    graph snapshots + golden-render stub-server test (no GPU)

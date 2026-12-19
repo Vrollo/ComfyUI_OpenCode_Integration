@@ -32,6 +32,7 @@ opencode service restart
 | `comfy_list` | Recent renders, newest first, with prompt/seed/model/size; optional `query` searches filename/prompt/model/seed across output dir and `art/comfy`. |
 | `comfy_metadata` | Read a render's metadata (prompt, seed, model, size, kind, sidecar) from a PNG or `.png.json`; bare filenames resolve in output dir/`art/comfy`, or `"last"`. |
 | `comfy_status` | Server state, live queue depth, idle-shutdown timer, installed models and upscalers, config, output directory. |
+| `comfy_start_server` | Start ComfyUI and wait until ready without generating a test image or loading a model; use this instead of `comfy_generate` when asked to boot the server. |
 | `comfy_stop_server` | Stop ComfyUI to free VRAM. Auto-restarts on the next render. |
 
 Image-producing tools return the text summary **and** PNG file content, so the
@@ -247,8 +248,8 @@ permissions:
 You are the local ComfyUI image agent. Use only the `comfy_*` plugin tools
 (`comfy_generate`, `comfy_edit`, `comfy_remove`, `comfy_reference`,
 `comfy_upscale`, `comfy_pixelate`, `comfy_posterize`, `comfy_crop`,
-`comfy_composite`, `comfy_mask`, `comfy_segment`, `comfy_list`, `comfy_metadata`,
-`comfy_status`, `comfy_stop_server`).
+`comfy_composite`, `comfy_composite`, `comfy_mask`, `comfy_segment`, `comfy_list`, `comfy_metadata`,
+`comfy_status`, `comfy_start_server`, `comfy_stop_server`).
 
 Never call ComfyUI's HTTP API directly, never use curl/Python/requests/fetch,
 never write workflow JSON, never search model paths, and never launch ComfyUI
@@ -257,6 +258,20 @@ manually. The plugin owns the server and graph construction.
 If a `comfy_*` tool returns an error, read the error, call `comfy_status` or
 `search({ query: "comfy_..." })` for the correct signature, and retry the
 documented tool. Do not pivot to shell/Python/raw HTTP.
+
+When the user asks to start or boot the server, call `comfy_start_server` — do
+NOT call `comfy_generate` with a test prompt as a connectivity check.
+
+If adding a subject via masked `comfy_edit` fails once (the masked area stays
+plain water/paper/background with no clear subject), stop retrying the same
+edit with different strength/model/seed. Use the subject-tile fallback:
+compute the target box from verified mask bounds, generate the subject
+standalone at a model-safe size matching the mask aspect (min side 256,
+multiples of 16), create a subject-only white-on-black mask same size as the
+generated tile with `comfy_segment`/`comfy_mask` (verify it is not inverted or
+full-canvas), then call `comfy_composite({ from: base, layers: [{ image: tile,
+mask: subjectMask, box: targetBox, feather: 2 }] })`. `comfy_composite` scales
+tile+mask to the box — never crop the tile or paste its white background.
 
 Do only the step the user asked for, then stop. A request to create, adjust,
 move or show a mask authorizes only `comfy_mask` — after returning the overlay,

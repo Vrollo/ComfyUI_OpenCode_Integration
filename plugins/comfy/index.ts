@@ -13,6 +13,7 @@
  *   comfy_list      - browse recent renders and their settings
  *   comfy_metadata  - read metadata for a render PNG or .png.json sidecar
  *   comfy_status    - server state, queue, idle timer, installed models
+ *   comfy_start_server - boot ComfyUI without generating a test image
  *   comfy_stop_server - free VRAM
  *
  * Configuration: environment variables or ~/.config/opencode/comfy.json
@@ -51,6 +52,7 @@ import {
   sanitizeSlug,
   segment,
   slugifyPrompt,
+  startComfyServer,
   stopServer,
   upscale,
 } from "./core.ts"
@@ -266,7 +268,7 @@ export default Plugin.define({
     const cfg = loadConfig()
     const sessionDir = ctx.location.directory
     const guardrailText =
-      "ComfyUI plugin rule: use only the comfy_* plugin tools (comfy_generate, comfy_edit, comfy_remove, comfy_reference, comfy_upscale, comfy_pixelate, comfy_posterize, comfy_crop, comfy_composite, comfy_mask, comfy_segment, comfy_list, comfy_metadata, comfy_status, comfy_stop_server). Never call ComfyUI's HTTP API directly: no curl/Python/requests/fetch to its local port, no hand-built workflow JSON, no manual model-path searches, and no launching ComfyUI yourself. The plugin starts ComfyUI and builds valid graphs. In Code Mode write plain JavaScript only — no Python, import, require or fs; call await tools.comfy_*({...}) directly. Every comfy_* tool takes its source image as `from` (not file/images/source); comfy_mask takes `shapes: [{type:'box', x, y, width, height}]` (not boxes), width/height must be positive, and strength is at most 0.95. Mask coordinates: (0,0) is the top-left corner; x increases right, y increases DOWN. Move a mask down N px by adding N to y; up subtracts N from y; right adds N to x; left subtracts N from x, keeping width/height unchanged. Convert two corners x1,y1 to x2,y2 into x=x1, y=y1, width=x2-x1, height=y2-y1, keep shapes inside the image, and report the resulting x/y pixel bounds. When the user says 'from A, B, C, D' or 'create a mask from 100, 225, 550, 375', those four numbers are ABSOLUTE corner coordinates (left, top, right, bottom): use x=A, y=B, width=C-A, height=D-B — only treat the last two as width/height when the user explicitly says width/height. NEVER call comfy_generate or comfy_reference to add/replace content in a masked area: comfy_generate has no mask and redraws the whole image. When a mask exists or the user asks to add a subject in the masked area, call comfy_edit with from=the source render, mask=<mask path>, a new positive prompt, explicit model flux3 or sdxl-inpaint, strength 0.9, steps 30, and one seed. For masked edits of stylized or illustrated sources, read comfy_metadata and repeat the source's concrete style/medium words in the replacement prompt; FLUX3 drifts photorealistic without them, so add negative_prompt 'photorealistic, photograph, 3D render, realistic' for illustrated sources. Omit path (pass a short slug) so renders/edits/masks save in the project output dir; only use /tmp/opencode paths when the user asks for scratch files, and pass the mask path explicitly if you created it at a custom path. Do only explicitly requested steps and stop: a request to create, move, adjust or show a mask authorizes only comfy_mask — do NOT call comfy_edit/comfy_remove/comfy_generate until the user confirms or explicitly asks; honor holds like 'do not edit yet', and never auto-retry or auto-vary strength/model/seed without being asked. Never merge/composite images with Python/PIL scripts — use comfy_composite for placed/masked layers. If a comfy_* call errors, call comfy_status or search({ query: 'comfy_*' }) and use the documented tool again instead of pivoting to raw HTTP or Python."
+      "ComfyUI plugin rule: use only the comfy_* plugin tools (comfy_generate, comfy_edit, comfy_remove, comfy_reference, comfy_upscale, comfy_pixelate, comfy_posterize, comfy_crop, comfy_composite, comfy_mask, comfy_segment, comfy_list, comfy_metadata, comfy_status, comfy_start_server, comfy_stop_server). Never call ComfyUI's HTTP API directly: no curl/Python/requests/fetch to its local port, no hand-built workflow JSON, no manual model-path searches, and no launching ComfyUI yourself. The plugin starts ComfyUI and builds valid graphs. In Code Mode write plain JavaScript only — no Python, import, require or fs; call await tools.comfy_*({...}) directly. Every comfy_* tool takes its source image as `from` (not file/images/source); comfy_mask takes `shapes: [{type:'box', x, y, width, height}]` (not boxes), width/height must be positive, and strength is at most 0.95. Mask coordinates: (0,0) is the top-left corner; x increases right, y increases DOWN. Move a mask down N px by adding N to y; up subtracts N from y; right adds N to x; left subtracts N from x, keeping width/height unchanged. Convert two corners x1,y1 to x2,y2 into x=x1, y=y1, width=x2-x1, height=y2-y1, keep shapes inside the image, and report the resulting x/y pixel bounds. When the user says 'from A, B, C, D' or 'create a mask from 100, 225, 550, 375', those four numbers are ABSOLUTE corner coordinates (left, top, right, bottom): use x=A, y=B, width=C-A, height=D-B — only treat the last two as width/height when the user explicitly says width/height. NEVER call comfy_generate or comfy_reference to add/replace content in a masked area: comfy_generate has no mask and redraws the whole image. When a mask exists or the user asks to add a subject in the masked area, call comfy_edit with from=the source render, mask=<mask path>, a new positive prompt, explicit model flux3 or sdxl-inpaint, strength 0.9, steps 30, and one seed. For masked edits of stylized or illustrated sources, read comfy_metadata and repeat the source's concrete style/medium words in the replacement prompt; FLUX3 drifts photorealistic without them, so add negative_prompt 'photorealistic, photograph, 3D render, realistic' for illustrated sources. Omit path (pass a short slug) so renders/edits/masks save in the project output dir; only use /tmp/opencode paths when the user asks for scratch files, and pass the mask path explicitly if you created it at a custom path. Do only explicitly requested steps and stop: a request to create, move, adjust or show a mask authorizes only comfy_mask — do NOT call comfy_edit/comfy_remove/comfy_generate until the user confirms or explicitly asks; honor holds like 'do not edit yet', and never auto-retry or auto-vary strength/model/seed without being asked. When the user asks to start/boot the server, call comfy_start_server — NEVER call comfy_generate with a test prompt just to start it. Never merge/composite images with Python/PIL scripts — use comfy_composite for placed/masked layers. If adding a subject via masked comfy_edit fails once (masked area stays plain water/paper/background with no clear subject), STOP retrying the same edit with different strength/model/seed and use the subject-tile fallback: compute the target box from verified mask bounds, generate the subject standalone at a model-safe size matching the mask aspect (min side 256, multiples of 16), create a subject-only white-on-black mask same size as the generated tile (comfy_segment/comfy_mask; verify it is not inverted/full-canvas), then comfy_composite({ from: base, layers: [{ image: tile, mask: subjectMask, box: targetBox, feather: 2 }] }) — comfy_composite scales tile+mask to the box, so never crop the tile or paste the white background. If a comfy_* call errors, call comfy_status or search({ query: 'comfy_*' }) and use the documented tool again instead of pivoting to raw HTTP or Python."
     const ctxHooks = ctx as unknown as {
       shell?: { hook?: (name: string, callback: (event: { command?: string }) => Promise<void> | void) => Promise<unknown> }
       tool?: {
@@ -656,6 +658,19 @@ export default Plugin.define({
           return {
             content: JSON.stringify({ ...info, running, queue }, null, 2),
           }
+        },
+      })
+
+      editor.add({
+        name: "comfy_start_server",
+        description:
+          "Start the local ComfyUI server and wait until it is ready, WITHOUT generating any image or loading a model. Use this whenever the user asks to start/boot/warm up the server (or comfy_status shows it is not running); never call comfy_generate with a throwaway test prompt just to start it. Safe if already running (wasRunning: true); returns baseUrl/home/logFile and confirms /system_stats responds. Model VRAM is only used when the first actual render runs.",
+        input: { type: "object", properties: {}, additionalProperties: false },
+        options: { codemode: true },
+        execute: async (_raw, context) => {
+          const result = await startComfyServer(cfg, (status) => context.progress({ status }))
+          await refreshModelCatalog(cfg)
+          return { content: JSON.stringify(result, null, 2) }
         },
       })
 

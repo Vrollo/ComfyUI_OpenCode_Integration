@@ -3010,6 +3010,46 @@ function watchInterrupt(cfg: ComfyConfig, signal?: AbortSignal): () => void {
   return () => signal.removeEventListener("abort", onAbort)
 }
 
+export interface StartResult {
+  wasRunning: boolean
+  running: boolean
+  baseUrl: string
+  home: string
+  logFile: string
+  durationMs: number
+  message: string
+}
+
+/**
+ * Start the local ComfyUI server if needed and wait until /system_stats
+ * responds. Does not queue a workflow or load a model, so local models can boot
+ * the server explicitly instead of generating a throwaway test image.
+ */
+export async function startComfyServer(
+  cfg: ComfyConfig,
+  onProgress?: Progress,
+): Promise<StartResult> {
+  const started = Date.now()
+  const wasRunning = await isRunning(cfg)
+  if (!wasRunning) {
+    await onProgress?.("Starting ComfyUI (first load can take a minute)")
+    await startServer(cfg)
+  }
+  const running = await isRunning(cfg)
+  if (!running) {
+    throw new Error(`ComfyUI is not responding at ${cfg.baseUrl}. Check ${cfg.logFile}.`)
+  }
+  return {
+    wasRunning,
+    running: true,
+    baseUrl: cfg.baseUrl,
+    home: cfg.home,
+    logFile: cfg.logFile,
+    durationMs: Date.now() - started,
+    message: wasRunning ? "ComfyUI is already running." : "ComfyUI started and is ready.",
+  }
+}
+
 export async function stopServer(cfg: ComfyConfig, timeoutMs = 10_000): Promise<StopResult> {
   const wasRunning = await isRunning(cfg)
   const pids = findServerPids(cfg)
