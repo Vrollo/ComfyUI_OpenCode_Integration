@@ -79,12 +79,18 @@ nothing after setup.
   subject-tile fallback. Compute
   the target box from verified mask bounds, generate the subject standalone at
   a model-safe tile size matching the mask aspect (multiples of 16, min side
-  256), inspect it, create a subject-only white-on-black mask same size as the
-  tile (`comfy_segment` or `comfy_mask`; verify it is not inverted/full white),
-  then call `comfy_composite({ from: base, layers: [{ image: tile, mask:
-  subjectMask, box: targetBox, feather: 2 }] })`. `comfy_composite` scales
+  256) with `count: 3` candidate tiles, show all three previews and wait for the
+  user to choose a seed/file (or request another seed) before masking/
+  compositing. Then create a subject-only white-on-black mask same size as the
+  chosen tile (`comfy_segment` or `comfy_mask`; verify it is not inverted/full
+  white), then call `comfy_composite({ from: base, layers: [{ image: tile,
+  mask: subjectMask, box: targetBox, feather: 2 }] })`. `comfy_composite` scales
   tile+mask into the box — never crop the tile or composite its white
-  background.
+  background. Use `flip: "horizontal"` to fix facing direction instead of
+  regenerating; moving/resizing is a `box` change; to tweak an earlier composite
+  read `comfy_metadata` (`composite.from`/`layers`) and re-run from the original
+  base + chosen tile/mask with new `box`/`flip`/`rotate` — never composite over
+  the flattened result.
 - **Placed/masked layers:** never merge/composite images with Python/PIL
   scripts — use `comfy_composite({ from, layers: [{ image, box: {x,y,width,height}, mask?, feather? }], path? })`.
   Boxes are in base pixels and must fit inside the base; a mask must be the same
@@ -367,21 +373,29 @@ local crop/scale helper for posters and flyers: exact `box` or aspect ratio (`4:
 then optional output width/height (one side preserves crop ratio; both resize
 exactly). No model/server; `kind: "crop"` is refused by `replay_from`.
 
-`comfy_composite({ from, layers: [{image, box:{x,y,width,height}, mask?, feather?}], path? })`
+`comfy_composite({ from, layers: [{image, box:{x,y,width,height}, mask?, flip?, rotate?, feather?}], path? })`
 places one or more layer images onto a base image locally in PIL (no model or
-server). Each layer is scaled (Lanczos) to its destination `box` in base
-pixels, alpha-composited in paint order using its optional same-source-size
-white-on-black `mask` (white shows the layer; omit to use the layer's own
-alpha/full opacity), with optional Gaussian `feather` (0–256 px) on the mask
-edge to soften seams. The base dimensions are preserved and pixels outside the
-layers stay untouched. Use it for masked subject-tile insertion (e.g. paste a
-450×180 subject + its mask at the verified mask bounds box) and split-image
-merges; never use Python/PIL merge scripts. Validation errors for out-of-base
-boxes, size-mismatched masks or feather outside 0–256; output defaults to
+server). Each layer can be mirrored (`flip`: `horizontal`/`vertical`/`both`) and
+rotated clockwise (`rotate` degrees) before scaling (Lanczos) to its destination
+`box` in base pixels, then alpha-composited in paint order using its optional
+same-source-size white-on-black `mask` (white shows the layer; omit to use the
+layer's own alpha/full opacity), with optional Gaussian `feather` (0–256 px) on
+the mask edge to soften seams. The base dimensions are preserved and pixels
+outside the layers stay untouched. Use it for masked subject-tile insertion
+(e.g. paste a 450×180 subject + its mask at the verified mask bounds box) and
+split-image merges; never use Python/PIL merge scripts. For subject tiles,
+generate `count: 3` candidate tiles with `comfy_generate`, show previews and let
+the user pick before masking/compositing. Use `flip: "horizontal"` to fix a
+reversed subject instead of regenerating; move/resize by changing `box`; to
+revise an existing composite use `comfy_metadata` to recover `composite.from`
+and layer paths and re-run from the original base — never composite on the
+flattened result. Validation errors for out-of-base boxes, size-mismatched
+masks, bad flip/rotate or feather outside 0–256; output defaults to
 `<base-stem>-composite.png` next to the base. Metadata is `kind: "composite"`
-(base + layer paths, boxes, masks, feather), label `COMPOSITE` in `comfy_list`,
-refused by `replay_from`. Phase 1 supports placed/masked layers; split
-convenience modes, cover-fit and destination clip masks remain planned (#42).
+(base + layer paths, boxes, masks, flips, rotations, feather), label
+`COMPOSITE` in `comfy_list`, refused by `replay_from`. Phase 1 supports
+placed/masked layers; split convenience modes, cover-fit and destination clip
+masks remain planned (#42).
 
 `comfy_segment({ from, engine?, prompt?, bbox?, bboxes?, positive_points?, negative_points?, threshold?, refine_iterations?, individual_masks?, path?, overlay? })`
 auto-segments objects with ComfyUI's native SAM3.1 (`SAM3_Detect` +

@@ -1801,6 +1801,35 @@ test("compositeGeometry validates boxes, masks, feather and scaling plan", () =>
   assert.equal(scaled[0].box.width, 450)
   assert.equal(scaled[0].feather, 0)
 
+  const transformed = compositeGeometry(1920, 432, [
+    {
+      image: "tile.png",
+      box: { x: 100, y: 235, width: 450, height: 180 },
+      flip: "horizontal",
+      rotate: -90,
+      imageWidth: 640,
+      imageHeight: 256,
+    },
+  ])
+  assert.equal(transformed[0].flip, "horizontal")
+  assert.equal(transformed[0].rotate, 270)
+  assert.equal(compositeGeometry(1920, 432, [
+    { image: "tile.png", box: { x: 0, y: 0, width: 10, height: 10 }, rotate: 360, imageWidth: 10, imageHeight: 10 },
+  ])[0].rotate, undefined)
+  assert.throws(
+    () =>
+      compositeGeometry(1920, 432, [
+        {
+          image: "tile.png",
+          box: { x: 0, y: 0, width: 10, height: 10 },
+          flip: "diagonal" as any,
+          imageWidth: 10,
+          imageHeight: 10,
+        },
+      ]),
+    /flip must be none, horizontal, vertical or both/,
+  )
+
   assert.throws(() => compositeGeometry(1920, 432, []), /at least one layer/)
   assert.throws(
     () =>

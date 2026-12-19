@@ -272,6 +272,8 @@ export interface CropResult {
   durationMs: number
 }
 
+export type CompositeFlip = "horizontal" | "vertical" | "both"
+
 export interface CompositeLayerInput {
   /** Layer image: PNG path (or its .png.json), relative to `sessionDir`, or "last". */
   image: string
@@ -279,6 +281,10 @@ export interface CompositeLayerInput {
   box: CropBox
   /** Optional white-on-black subject mask, same size as the layer image. */
   mask?: string
+  /** Mirror the layer (+ mask) before scaling: horizontal, vertical or both. */
+  flip?: CompositeFlip | "none"
+  /** Rotate the layer (+ mask) clockwise by degrees before scaling (e.g. 90, 180, 270 or a small tilt). */
+  rotate?: number
   /** Gaussian feather radius in destination pixels (0–256). Default 0. */
   feather?: number
 }
@@ -296,6 +302,8 @@ export interface CompositeLayerPlan {
   image: string
   box: CropBox
   mask?: string
+  flip?: CompositeFlip
+  rotate?: number
   feather: number
   imageWidth: number
   imageHeight: number
@@ -652,6 +660,8 @@ export interface RenderMetadata {
       image: string
       box: { x: number; y: number; width: number; height: number }
       mask?: string
+      flip?: CompositeFlip
+      rotate?: number
       feather: number
     }>
   }
@@ -5995,6 +6005,8 @@ export interface CompositePlanLayerInput {
   image: string
   box: CropBox
   mask?: string
+  flip?: CompositeFlip | "none"
+  rotate?: number
   feather?: number
   imageWidth: number
   imageHeight: number
@@ -6042,6 +6054,17 @@ export function compositeGeometry(
         `${label} box x=${x}, y=${y}, width=${width}, height=${height} must fit inside the ${baseWidth}x${baseHeight} base.`,
       )
     }
+    const rawFlip = layer.flip === undefined ? "none" : String(layer.flip).toLowerCase()
+    if (!["none", "horizontal", "vertical", "both"].includes(rawFlip)) {
+      throw new Error(`${label} flip must be none, horizontal, vertical or both.`)
+    }
+    const flip = rawFlip === "none" ? undefined : (rawFlip as CompositeFlip)
+    const rawRotate = layer.rotate === undefined ? 0 : Number(layer.rotate)
+    if (!Number.isFinite(rawRotate)) {
+      throw new Error(`${label} rotate must be a finite number of degrees.`)
+    }
+    const rotated = ((rawRotate % 360) + 360) % 360
+    const rotate = rotated === 0 ? undefined : Math.round(rotated * 100) / 100
     const rawFeather = layer.feather ?? 0
     if (!Number.isFinite(rawFeather) || rawFeather < 0 || rawFeather > 256) {
       throw new Error(`${label} feather must be between 0 and 256.`)
@@ -6063,6 +6086,8 @@ export function compositeGeometry(
       image: layer.image,
       box: { x, y, width, height },
       ...(layer.mask ? { mask: layer.mask } : {}),
+      ...(flip ? { flip } : {}),
+      ...(rotate ? { rotate } : {}),
       feather: Math.round(rawFeather),
       imageWidth: layer.imageWidth,
       imageHeight: layer.imageHeight,
@@ -6080,15 +6105,40 @@ base = Image.open(base_path)
 has_alpha = base.mode in ("RGBA", "LA") or (base.mode == "P" and "transparency" in base.info)
 canvas = base.convert("RGBA")
 Resampling = getattr(Image, "Resampling", Image)
+Transpose = getattr(Image, "Transpose", Image)
+
+def transform_pair(im, mask, flip, rotate):
+    if flip in ("horizontal", "both"):
+        im = im.transpose(Transpose.FLIP_LEFT_RIGHT)
+        if mask is not None:
+            mask = mask.transpose(Transpose.FLIP_LEFT_RIGHT)
+    if flip in ("vertical", "both"):
+        im = im.transpose(Transpose.FLIP_TOP_BOTTOM)
+        if mask is not None:
+            mask = mask.transpose(Transpose.FLIP_TOP_BOTTOM)
+    if rotate:
+        deg = float(rotate)
+        if deg in (90, 180, 270):
+            op = {90: Transpose.ROTATE_270, 180: Transpose.ROTATE_180, 270: Transpose.ROTATE_90}[deg]
+            im = im.transpose(op)
+            if mask is not None:
+                mask = mask.transpose(op)
+        else:
+            im = im.rotate(-deg, expand=True, resample=Resampling.BICUBIC, fillcolor=(0, 0, 0, 0))
+            if mask is not None:
+                mask = mask.rotate(-deg, expand=True, resample=Resampling.BICUBIC, fillcolor=0)
+    return im, mask
+
 for layer in layers:
     box = layer["box"]
     x, y, w, h = int(box["x"]), int(box["y"]), int(box["width"]), int(box["height"])
     im = Image.open(layer["image"]).convert("RGBA")
+    mask_path = layer.get("mask")
+    mask = Image.open(mask_path).convert("L") if mask_path else None
+    im, mask = transform_pair(im, mask, layer.get("flip"), float(layer.get("rotate", 0) or 0))
     if im.size != (w, h):
         im = im.resize((w, h), Resampling.LANCZOS)
-    mask_path = layer.get("mask")
-    if mask_path:
-        mask = Image.open(mask_path).convert("L")
+    if mask is not None:
         if mask.size != (w, h):
             mask = mask.resize((w, h), Resampling.LANCZOS)
         feather = float(layer.get("feather", 0) or 0)
@@ -6137,6 +6187,8 @@ export async function composite(
       image: imagePath,
       box: layer.box,
       ...(maskPath ? { mask: maskPath } : {}),
+      ...(layer.flip ? { flip: layer.flip } : {}),
+      ...(layer.rotate !== undefined ? { rotate: layer.rotate } : {}),
       feather: layer.feather,
       imageWidth: imageSize.width,
       imageHeight: imageSize.height,
@@ -6165,6 +6217,8 @@ export async function composite(
     image: layer.image,
     ...(layer.mask ? { mask: layer.mask } : {}),
     box: layer.box,
+    ...(layer.flip ? { flip: layer.flip } : {}),
+    ...(layer.rotate !== undefined ? { rotate: layer.rotate } : {}),
     feather: layer.feather,
   }))
   try {
@@ -6202,6 +6256,8 @@ export async function composite(
         image: layer.image,
         box: layer.box,
         ...(layer.mask ? { mask: layer.mask } : {}),
+        ...(layer.flip ? { flip: layer.flip } : {}),
+        ...(layer.rotate !== undefined ? { rotate: layer.rotate } : {}),
         feather: layer.feather,
       })),
     },
