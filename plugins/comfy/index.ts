@@ -1080,7 +1080,7 @@ export default Plugin.define({
       editor.add({
         name: "comfy_list",
         description:
-          "List recent local renders, newest first, with the prompt, seed, model, size and steps recovered from their metadata. Use it to find an earlier image before reusing its seed with seed_from.",
+          "List recent local renders, newest first, with the prompt, seed, model, size and steps recovered from their metadata. Optional query filters case-insensitively by filename, prompt, model, seed or kind across the resolved output directory and <session>/art/comfy — use this to find/check an image by name or prompt before claiming it is missing or moved. Use it also to find an earlier image before reusing its seed with seed_from.",
         input: {
           type: "object",
           properties: {
@@ -1093,7 +1093,12 @@ export default Plugin.define({
             dir: {
               type: "string",
               description:
-                "Directory to scan. Defaults to the resolved output directory, or pass an absolute path.",
+                "Directory to scan. Defaults to the resolved output directory (or both it and <session>/art/comfy when query is set); pass an absolute path to restrict to one directory.",
+            },
+            query: {
+              type: "string",
+              description:
+                "Optional case-insensitive substring match against filename, full path, prompt, negative prompt, model, seed or kind. Example: query: 'turtle' or query: '193316'. Use this to locate an image when the user refers to it by name or description; returns absolute paths.",
             },
           },
           additionalProperties: false,
@@ -1101,18 +1106,43 @@ export default Plugin.define({
         options: { codemode: true },
         execute: async (raw) => {
           const input = raw as Record<string, unknown>
-          const dir = input.dir
-            ? resolve(sessionDir, String(input.dir))
-            : resolveOutputConfig(sessionDir).dir
+          const query = input.query ? String(input.query).trim() : undefined
+          const outputDir = resolveOutputConfig(sessionDir).dir
+          const dirs = input.dir
+            ? [resolve(sessionDir, String(input.dir))]
+            : query
+              ? Array.from(new Set([outputDir, resolve(sessionDir, "art", "comfy")]))
+              : [outputDir]
           const requested = typeof input.limit === "number" ? input.limit : 10
           const limit = Math.min(Math.max(Math.round(requested), 1), 50)
-          const renders = listRenders(dir, limit)
+          const renders =
+            dirs.length === 1
+              ? listRenders(dirs[0], limit, 0, query)
+              : Array.from(
+                  new Map(
+                    dirs
+                      .flatMap((dir) => listRenders(dir, limit, 0, query))
+                      .map((render) => [render.path, render]),
+                  ).values(),
+                )
+                  .sort((a, b) => b.mtimeMs - a.mtimeMs)
+                  .slice(0, limit)
+          const where = dirs.join(", ")
 
           if (renders.length === 0) {
-            return { content: `No renders found in ${dir}.` }
+            return {
+              content: query
+                ? `No renders matching "${query}" in ${where}. Try a shorter filename/prompt fragment or pass dir.`
+                : `No renders found in ${where}.`,
+            }
           }
 
-          const lines = [`${renders.length} render(s) in ${dir}`, ""]
+          const lines = [
+            query
+              ? `${renders.length} render(s) matching "${query}" in ${where}`
+              : `${renders.length} render(s) in ${where}`,
+            "",
+          ]
           for (const render of renders) {
             const model = render.model ?? "unknown model"
             const size = `${render.width ?? "?"}x${render.height ?? "?"}`

@@ -3127,7 +3127,7 @@ export function readRenderInfo(pngPath: string): RenderInfo | undefined {
 }
 
 /** Recent PNG renders in `dir`, newest first. Missing directories yield []. */
-export function listRenders(dir: string, limit = 10, offset = 0): RenderInfo[] {
+export function listRenders(dir: string, limit = 10, offset = 0, query?: string): RenderInfo[] {
   let names: string[]
   try {
     names = readdirSync(dir).filter((name) => /\.png$/i.test(name))
@@ -3147,6 +3147,7 @@ export function listRenders(dir: string, limit = 10, offset = 0): RenderInfo[] {
     .filter((row): row is { path: string; mtimeMs: number } => Boolean(row))
     .sort((a, b) => b.mtimeMs - a.mtimeMs)
 
+  const needle = query?.trim().toLowerCase()
   // Masks and reference images are PNGs too; without a seed or metadata they
   // are not renders, so keep them out of "recent renders" and "last".
   return rows
@@ -3160,6 +3161,21 @@ export function listRenders(dir: string, limit = 10, offset = 0): RenderInfo[] {
         },
     )
     .filter((info) => info.seed !== undefined || info.prompt !== undefined)
+    .filter((info) => {
+      if (!needle) return true
+      const haystack = [
+        info.file,
+        info.path,
+        info.prompt ?? "",
+        info.negativePrompt ?? "",
+        info.model ?? "",
+        info.kind ?? "",
+        info.seed !== undefined ? String(info.seed) : "",
+      ]
+        .join(" ")
+        .toLowerCase()
+      return haystack.includes(needle)
+    })
     .slice(offset, offset + limit)
 }
 
@@ -3254,8 +3270,9 @@ function resolveExistingUserPath(
 
 function missingPathMessage(sessionDir: string, spec: string, prefix: string): string {
   const fallback = isAbsolute(spec) ? spec : resolve(sessionDir, spec)
-  if (isAbsolute(spec)) return `${prefix}: ${fallback}`
-  return `${prefix}: ${fallback} (also checked ${resolveOutputConfig(sessionDir).dir})`
+  const hint = ' If this is a render, locate it with comfy_list({ query: "<filename or prompt fragment>" }) before assuming it moved or was deleted.'
+  if (isAbsolute(spec)) return `${prefix}: ${fallback}.${hint}`
+  return `${prefix}: ${fallback} (also checked ${resolveOutputConfig(sessionDir).dir}).${hint}`
 }
 
 function resolveSeedFrom(sessionDir: string, spec: string): { seed: number; file: string } {

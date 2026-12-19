@@ -339,6 +339,16 @@ test("listRenders sorts newest first and honours the limit", () => {
     assert.equal(listRenders(dir, 1)[0]?.file, "3000-3.png")
     assert.equal(listRenders(dir, 10, 1)[0]?.file, "2000-2.png")
     assert.deepEqual(listRenders(join(dir, "missing")), [])
+
+    // Optional query matches filename, prompt, model, seed, kind and path.
+    writeFileSync(
+      join(dir, "2000-2.png.json"),
+      JSON.stringify({ seed: 2, prompt: "red fox in a misty forest", model: "flux3" }),
+    )
+    assert.deepEqual(listRenders(dir, 10, 0, "2000").map((render) => render.file), ["2000-2.png"])
+    assert.deepEqual(listRenders(dir, 10, 0, "red fox").map((render) => render.file), ["2000-2.png"])
+    assert.deepEqual(listRenders(dir, 10, 0, "FLUX3").map((render) => render.file), ["2000-2.png"])
+    assert.deepEqual(listRenders(dir, 10, 0, "no-such-thing"), [])
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

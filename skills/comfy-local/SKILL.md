@@ -29,7 +29,7 @@ nothing after setup.
 | `comfy_crop` | Local crop/scale for poster/flyer framing: box or aspect+anchor, optional output size. |
 | `comfy_mask` | Local PIL **coordinate** mask drawer (does NOT detect objects): boxes/ellipses/polygons, add/subtract, base, union, invert/grow/feather, plus labeled coordinate-grid preview (`grid: true`); only for exact known pixel coords/refinement. |
 | `comfy_segment` | **Preferred for text-described objects**: native SAM3.1 auto-segments from text/bbox/point prompts → mask PNG + overlay; optional `engine: "grounding-sam2"` fallback (GroundingDINO text→boxes + SAM2 masks via transformers in ComfyUI venv). |
-| `comfy_list` | Recent renders with prompt, seed, model and size. |
+| `comfy_list` | Recent renders with prompt, seed, model and size; optional `query` filters filename/prompt/model/seed across output dir and `art/comfy`. |
 | `comfy_metadata` | Read a render's metadata (prompt/seed/model/size/kind/sidecar) from a PNG, `.png.json`, bare filename, or `"last"`. |
 | `comfy_status` | Server state, queue depth, idle timer, models + `modelDiscovery` loader files from `/object_info`, resolved output dir. |
 | `comfy_stop_server` | Stop ComfyUI to free VRAM; the next render restarts it. Idle auto-stop defaults to 15 min. |
@@ -49,6 +49,18 @@ nothing after setup.
   Re-read the tool signature with `search`, call `comfy_status`, or report the
   exact tool error. The plugin registers hooks that block shell/Code Mode
   commands targeting the ComfyUI API and injects this rule into each request.
+- **Localized edits to an existing image:** when the user asks to add, remove,
+  move, recolor or replace only part of an image — or says "keep the top/rest as
+  is" — never call `comfy_generate` from scratch. Use `comfy_edit` on the
+  original with a verified mask (or `comfy_remove`) and describe only the masked
+  replacement content; refine the mask if the result drifts. Do not silently
+  generate a new whole image or invent a new seed/prompt for the entire scene.
+- **Checking an existing image:** locate it with
+  `comfy_list({ query: "<filename or prompt fragment>" })` or
+  `comfy_metadata({ file: "<exact path or bare filename>" })`. If a path isn't
+  found, quote the actual tool error and try the query/bare filename before
+  claiming the image moved/changed; plugins never move source files (edits
+  create new timestamped files).
 - Keep image sessions short: start a fresh session or compact history after big
   tool outputs/screenshots; weak local models can forget tool names in very long
   chats. Use explicit phrasing: "Use `comfy_generate`; do not use curl/Python."
@@ -331,9 +343,12 @@ calls are serialized across sessions.
 - Each render carries its prompt/seed/settings inside the PNG (`comfy_local`
   iTXt chunk) and in a `<file>.png.json` sidecar. To inspect metadata use
   `comfy_metadata({ file: "<name>.png" | "<name>.png.json" | "last" })` or
-  `comfy_list`; do **not** try to open a `.png.json` relative to the working
-  directory — sidecars live in the resolved output dir (default
-  `<session>/art/comfy/`). Bare filenames and relative paths passed to
+  `comfy_list`; to find/check a specific image use
+  `comfy_list({ query: "<filename or prompt fragment>" })` (searches the
+  resolved output dir and `<session>/art/comfy` for filename/prompt/model/seed,
+  returns absolute paths) before claiming it is missing or moved. Do **not** try
+  to open a `.png.json` relative to the working directory — sidecars live in
+  the resolved output dir (default `<session>/art/comfy/`). Bare filenames and relative paths passed to
   `comfy_metadata`, `from`, `mask`, `seed_from`, `replay_from` and other file
   inputs resolve in the session dir, resolved output dir and `art/comfy/`
   (masks also check `art/masks/`). Bare names also search output subfolders

@@ -28,7 +28,7 @@ opencode service restart
 | `comfy_crop` | Local crop/scale helper: exact box or aspect/anchor crop, optional output width/height; poster and flyer framing. |
 | `comfy_mask` | Local **coordinate** mask drawer (PIL, no object detection): boxes/ellipses/polygons, add/subtract, base, union, invert/grow/feather, overlay, and labeled coordinate-grid preview (`grid: true`); for exact known pixel coords or refining a segment mask. |
 | `comfy_segment` | Preferred automatic mask tool: native SAM3.1 (text/bbox/point prompts) → mask PNG + red overlay preview; optional `engine: "grounding-sam2"` fallback (GroundingDINO + SAM2 via Hugging Face transformers in the ComfyUI venv). |
-| `comfy_list` | Recent renders, newest first, with prompt/seed/model/size. |
+| `comfy_list` | Recent renders, newest first, with prompt/seed/model/size; optional `query` searches filename/prompt/model/seed across output dir and `art/comfy`. |
 | `comfy_metadata` | Read a render's metadata (prompt, seed, model, size, kind, sidecar) from a PNG or `.png.json`; bare filenames resolve in output dir/`art/comfy`, or `"last"`. |
 | `comfy_status` | Server state, live queue depth, idle-shutdown timer, installed models and upscalers, config, output directory. |
 | `comfy_stop_server` | Stop ComfyUI to free VRAM. Auto-restarts on the next render. |
@@ -263,6 +263,22 @@ For edits/removal:
 - `comfy_edit` requires a new positive prompt and a mask for adding/replacing
   content; a masked new-prompt edit defaults to strength 0.9. One image per
   call/seed; no `count`.
+- **Localized changes:** when the user asks to add, remove, move, recolor or
+  replace only part of an existing image — or says "keep the top/rest as is" —
+  NEVER call `comfy_generate` from scratch. Use `comfy_edit` on the original
+  with a verified mask (or `comfy_remove`) and describe only the masked
+  replacement content; inspect the overlay and refine the mask if the result
+  drifts. Do not silently generate a new whole image or invent a new seed/prompt
+  for the entire scene.
+
+Checking existing images:
+- Locate the file with `comfy_list({ query: "<filename or prompt fragment>" })`
+  (case-insensitive filename/prompt/model/seed search across the resolved output
+  directory and `<session>/art/comfy`, returns absolute paths) or
+  `comfy_metadata({ file: "<exact path or bare filename>" })`.
+- If a path is not found, quote the actual tool error and try the query/bare
+  filename before claiming the image moved or changed. The plugin never moves
+  source files; edits/removes create new timestamped files.
 
 Keep calls sequential when debugging, report the saved paths, and summarize
 what worked.
@@ -299,6 +315,9 @@ await tools.comfy_upscale({ from: "last", scale: 4 }) // 512 -> 2048
 
 // What did I render earlier? (prompt, seed, model, size, steps)
 await tools.comfy_list({ limit: 10 })
+
+// Locate an image by filename or prompt fragment (search output dir + art/comfy)
+await tools.comfy_list({ query: "volcano" })
 
 // Style and aspect presets instead of hand-written tokens and multiples of 16
 await tools.comfy_generate({
