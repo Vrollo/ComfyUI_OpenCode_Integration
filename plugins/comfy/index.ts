@@ -10,6 +10,8 @@
  *   comfy_upscale   - resample an existing render with a local upscale model
  *   comfy_crop      - local crop/scale helper for poster and flyer layouts
  *   comfy_composite - local placed/masked layer compositor (PIL, no model)
+ *   comfy_subject_tile - subject-tile fallback stage 1: bounds + 3 tile candidates
+ *   comfy_insert_subject - subject-tile fallback stage 2: segment + masked insert
  *   comfy_list      - browse recent renders and their settings
  *   comfy_metadata  - read metadata for a render PNG or .png.json sidecar
  *   comfy_show      - return an existing image inline in chat (no model/server)
@@ -40,6 +42,7 @@ import {
   formatTimestamp,
   generate,
   getQueueSummary,
+  insertSubject,
   isRunning,
   listRenders,
   loadConfig,
@@ -56,6 +59,7 @@ import {
   slugifyPrompt,
   startComfyServer,
   stopServer,
+  subjectTile,
   upscale,
 } from "./core.ts"
 import type { CropAnchor, CropBox, LoraSpec, MaskShape, SegmentPoint } from "./core.ts"
@@ -270,7 +274,7 @@ export default Plugin.define({
     const cfg = loadConfig()
     const sessionDir = ctx.location.directory
     const guardrailText =
-      "ComfyUI plugin rule: use only the comfy_* plugin tools (comfy_generate, comfy_edit, comfy_remove, comfy_reference, comfy_upscale, comfy_pixelate, comfy_posterize, comfy_crop, comfy_composite, comfy_mask, comfy_segment, comfy_list, comfy_metadata, comfy_show, comfy_status, comfy_start_server, comfy_stop_server). Never call ComfyUI's HTTP API directly: no curl/Python/requests/fetch to its local port, no hand-built workflow JSON, no manual model-path searches, and no launching ComfyUI yourself. The plugin starts ComfyUI and builds valid graphs. In Code Mode write plain JavaScript only — no Python, import, require or fs; call await tools.comfy_*({...}) directly. Every comfy_* tool takes its source image as `from` (not file/images/source); comfy_mask takes `shapes: [{type:'box', x, y, width, height}]` (not boxes), width/height must be positive, and strength is at most 0.95. Mask coordinates: (0,0) is the top-left corner; x increases right, y increases DOWN. Move a mask down N px by adding N to y; up subtracts N from y; right adds N to x; left subtracts N from x, keeping width/height unchanged. Convert two corners x1,y1 to x2,y2 into x=x1, y=y1, width=x2-x1, height=y2-y1, keep shapes inside the image, and report the resulting x/y pixel bounds. When the user says 'from A, B, C, D' or 'create a mask from 100, 225, 550, 375', those four numbers are ABSOLUTE corner coordinates (left, top, right, bottom): use x=A, y=B, width=C-A, height=D-B — only treat the last two as width/height when the user explicitly says width/height. NEVER call comfy_generate or comfy_reference to add/replace content in a masked area: comfy_generate has no mask and redraws the whole image. When a mask exists or the user asks to add a subject in the masked area, call comfy_edit with from=the source render, mask=<mask path>, a new positive prompt, explicit model flux3 or sdxl-inpaint, strength 0.9, steps 30, and one seed. For masked edits of stylized or illustrated sources, read comfy_metadata and repeat the source's concrete style/medium words in the replacement prompt; FLUX3 drifts photorealistic without them, so add negative_prompt 'photorealistic, photograph, 3D render, realistic' for illustrated sources. Omit path (pass a short slug) so renders/edits/masks save in the project output dir; only use /tmp/opencode paths when the user asks for scratch files, and pass the mask path explicitly if you created it at a custom path. Do only explicitly requested steps and stop: a request to create, move, adjust or show a mask authorizes only comfy_mask — do NOT call comfy_edit/comfy_remove/comfy_generate until the user confirms or explicitly asks; honor holds like 'do not edit yet', and never auto-retry or auto-vary strength/model/seed without being asked. When the user asks to show/view an image, locate it (comfy_list query/glob) and call comfy_show({ file: '<path or filename>' }) so it is returned inline in chat — do NOT say you cannot display images, open a browser tab, or only print its path. When the user asks to start/boot the server, call comfy_start_server — NEVER call comfy_generate with a test prompt just to start it. Never merge/composite images with Python/PIL scripts — use comfy_composite for placed/masked layers. If a masked comfy_edit for adding a subject leaves the masked area without a clear recognizable subject (plain water/paper/background, empty texture, only a thin line, or blob/artifact), or the user says the subject is missing/wrong, STOP immediately: do NOT retry comfy_edit with another prompt/strength/model/seed and switch directly to the subject-tile fallback: compute the target box from verified mask bounds, generate the subject standalone at a model-safe size matching the mask aspect (min side 256, multiples of 16) with count: 3 candidate tiles, show all previews and wait for the user to choose a seed/file (or ask for another seed) before masking/compositing; create a subject-only white-on-black mask on the chosen tile by calling comfy_segment({ from: tile, prompt: '<subject>' }) first, check its white-pixel percentage/overlay: a valid subject mask is not >85% of the tile/background gradients; if it covers too much, do NOT invert or hand-draw polygons — re-run comfy_segment with a clearer prompt/bbox/positive point or refine only with comfy_mask base subtract (comfy_composite also warns when a layer mask covers >90%); then comfy_composite({ from: base, layers: [{ image: tile, mask: subjectMask, box: targetBox, feather: 2 }] }) — comfy_composite scales tile+mask to the box, so never crop the tile or paste the white background. Use comfy_composite layer flip ('horizontal' to fix facing direction) or rotate instead of regenerating for orientation fixes; moving/resizing is a box change; to tweak an earlier composite read comfy_metadata (composite.from/layers) and re-run from the original base + chosen tile/mask with new box/flip/rotate — never composite over the flattened result. If a comfy_* call errors, call comfy_status or search({ query: 'comfy_*' }) and use the documented tool again instead of pivoting to raw HTTP or Python."
+      "ComfyUI plugin rule: use only the comfy_* plugin tools (comfy_generate, comfy_edit, comfy_remove, comfy_reference, comfy_upscale, comfy_pixelate, comfy_posterize, comfy_crop, comfy_composite, comfy_subject_tile, comfy_insert_subject, comfy_mask, comfy_segment, comfy_list, comfy_metadata, comfy_show, comfy_status, comfy_start_server, comfy_stop_server). Never call ComfyUI's HTTP API directly: no curl/Python/requests/fetch to its local port, no hand-built workflow JSON, no manual model-path searches, and no launching ComfyUI yourself. The plugin starts ComfyUI and builds valid graphs. In Code Mode write plain JavaScript only — no Python, import, require or fs; call await tools.comfy_*({...}) directly. Every comfy_* tool takes its source image as `from` (not file/images/source); comfy_mask takes `shapes: [{type:'box', x, y, width, height}]` (not boxes), width/height must be positive, and strength is at most 0.95. Mask coordinates: (0,0) is the top-left corner; x increases right, y increases DOWN. Move a mask down N px by adding N to y; up subtracts N from y; right adds N to x; left subtracts N from x, keeping width/height unchanged. Convert two corners x1,y1 to x2,y2 into x=x1, y=y1, width=x2-x1, height=y2-y1, keep shapes inside the image, and report the resulting x/y pixel bounds. When the user says 'from A, B, C, D' or 'create a mask from 100, 225, 550, 375', those four numbers are ABSOLUTE corner coordinates (left, top, right, bottom): use x=A, y=B, width=C-A, height=D-B — only treat the last two as width/height when the user explicitly says width/height. NEVER call comfy_generate or comfy_reference to add/replace content in a masked area: comfy_generate has no mask and redraws the whole image. When a mask exists or the user asks to add a subject in the masked area, call comfy_edit with from=the source render, mask=<mask path>, a new positive prompt, explicit model flux3 or sdxl-inpaint, strength 0.9, steps 30, and one seed. For masked edits of stylized or illustrated sources, read comfy_metadata and repeat the source's concrete style/medium words in the replacement prompt; FLUX3 drifts photorealistic without them, so add negative_prompt 'photorealistic, photograph, 3D render, realistic' for illustrated sources. Omit path (pass a short slug) so renders/edits/masks save in the project output dir; only use /tmp/opencode paths when the user asks for scratch files, and pass the mask path explicitly if you created it at a custom path. Do only explicitly requested steps and stop: a request to create, move, adjust or show a mask authorizes only comfy_mask — do NOT call comfy_edit/comfy_remove/comfy_generate until the user confirms or explicitly asks; honor holds like 'do not edit yet', and never auto-retry or auto-vary strength/model/seed without being asked. When the user asks to show/view an image, locate it (comfy_list query/glob) and call comfy_show({ file: '<path or filename>' }) so it is returned inline in chat — do NOT say you cannot display images, open a browser tab, or only print its path. When the user asks to start/boot the server, call comfy_start_server — NEVER call comfy_generate with a test prompt just to start it. Never merge/composite images with Python/PIL scripts — use comfy_composite for placed/masked layers. If a masked comfy_edit for adding a subject leaves the masked area without a clear recognizable subject (plain water/paper/background, empty texture, only a thin line, or blob/artifact), or the user says the subject is missing/wrong, STOP immediately: do NOT retry comfy_edit with another prompt/strength/model/seed and switch directly to the subject-tile fallback: call comfy_subject_tile({ from: base, mask: verifiedMask, prompt: '<one centered subject + source style/medium words + simple background>', count: 3 }) — it computes the target box from the verified mask bounds and generates 3 standalone candidate tiles at a model-safe size matching the mask aspect (min side 256, multiples of 16) without touching the base; show all previews and wait for the user to choose a tile/seed (or ask for another seed) before any segmentation/compositing. Then call comfy_insert_subject({ from: base, tile: chosenPath, subject: '<short label>' }) which segments the subject on the chosen tile with comfy_segment (SAM3.1; use engine: 'grounding-sam2' if needed), refuses masks covering >85% of the tile (do NOT invert or hand-draw polygons — re-run comfy_segment with a clearer prompt/bbox/positive point or refine only with comfy_mask base subtract), and composites only the masked subject into the verified target box with feather 2 and insert metadata; alternatively do those steps manually with comfy_segment + comfy_composite({ from: base, layers: [{ image: tile, mask: subjectMask, box: targetBox, feather: 2 }] }). Comfy_composite scales tile+mask to the box, so never crop the tile or paste the white background. Use comfy_composite layer flip ('horizontal' to fix facing direction) or rotate instead of regenerating for orientation fixes; moving/resizing is a box change; to tweak an earlier composite read comfy_metadata (composite.from/layers) and re-run from the original base + chosen tile/mask with new box/flip/rotate — never composite over the flattened result. If a comfy_* call errors, call comfy_status or search({ query: 'comfy_*' }) and use the documented tool again instead of pivoting to raw HTTP or Python."
     const ctxHooks = ctx as unknown as {
       shell?: { hook?: (name: string, callback: (event: { command?: string }) => Promise<void> | void) => Promise<unknown> }
       tool?: {
@@ -2266,6 +2270,250 @@ export default Plugin.define({
           })
           for (const warning of result.warnings ?? []) lines.push(`Warning: ${warning}`)
           lines.push(`Saved to: ${result.path}`)
+          return imageResult(lines.join("\n"), [result.path])
+        },
+      })
+
+      editor.add({
+        name: "comfy_subject_tile",
+        description:
+          "Stage 1 of the subject-tile fallback (#43). Given the original base image and a verified target mask (defaults to the conventional sibling mask), compute the mask bounds (target box) and a model-safe standalone tile size matching the mask aspect (multiples of 16, min side 256, max long side 2048), then generate standalone subject candidate tiles on the local GPU WITHOUT compositing or modifying the base. Use this after a masked comfy_edit for adding a subject fails (empty water/paper, blob, thin line) or when the user says the subject is missing/wrong — do NOT retry comfy_edit. Pass prompt describing ONE centered subject, the source's concrete style/medium words from comfy_metadata, and a simple background context; model defaults to the source render's model. Default count is 3 candidates. Returns target box, tile size, mask coverage, candidate paths/seeds, and inline previews of all candidates. STOP after showing them and wait for the user to choose a tile/seed (or ask for another seed); only after the user chooses, call comfy_insert_subject({ from: base, tile: chosenPath, subject: '<short label>' }). Tiles save under <base-dir>/subject-tiles/ by default (pass path to override).",
+        input: {
+          type: "object",
+          properties: {
+            from: {
+              type: "string",
+              description:
+                "Original base image PNG path (or sidecar), relative to the session directory, or \"last\". Its sibling <stem>_mask.png is the default target mask.",
+            },
+            mask: {
+              type: "string",
+              description:
+                "Verified target mask PNG (same size as from; white region defines target box). Defaults to the conventional sibling mask or art/masks/<stem>_mask.png. Create/verify with comfy_mask or comfy_segment first if missing.",
+            },
+            prompt: {
+              type: "string",
+              description:
+                "Standalone subject prompt for the tile: describe ONE centered subject in the source's concrete style/medium and background context, with the whole subject clearly visible (e.g. \"a single black-ink manta ray in traditional Japanese Ukiyo-e ink wash style, flat limited color washes, textured paper, on plain blue textured water, centered, full body visible, no text\"). Read the source with comfy_metadata and repeat its style words.",
+            },
+            negative_prompt: {
+              type: "string",
+              description:
+                "Optional things to avoid on the tile (effective on SDXL/FLUX3 only; ignored by Z-Image/FLUX2).",
+            },
+            model: {
+              type: "string",
+              enum: ["z-image-turbo", "sdxl", "flux3", "flux2"],
+              description:
+                "Local model family for standalone tile generation. Defaults to the source render's model when it is a generation model (e.g. z-image-turbo), otherwise z-image-turbo / style default.",
+            },
+            style: {
+              type: "string",
+              description:
+                "Optional style preset id (same catalog as comfy_generate); usually skip when the prompt already names the style.",
+            },
+            steps: {
+              type: "integer",
+              minimum: 1,
+              maximum: 60,
+              description: "Sampling steps; defaults to the chosen model's sweet spot.",
+            },
+            seed: {
+              type: "integer",
+              description:
+                "Optional base seed for the candidates. Omit for a random one; pass a seed from an earlier tile to vary/refine.",
+            },
+            count: {
+              type: "integer",
+              minimum: 1,
+              maximum: 4,
+              description:
+                "Number of standalone candidate tiles. Default 3 (the fallback workflow shows three previews and waits for the user to choose).",
+            },
+            path: {
+              type: "string",
+              description:
+                "Optional output base path for tiles (multi-candidate files get -01, -02, -03 suffixes). Defaults to <base-dir>/subject-tiles/<timestamp>-<base-slug>-subject.png. Relative paths resolve against the session directory.",
+            },
+          },
+          required: ["from", "prompt"],
+          additionalProperties: false,
+        },
+        options: { codemode: true },
+        execute: async (raw, context) => {
+          const input = raw as Record<string, unknown>
+          const result = await subjectTile(
+            cfg,
+            sessionDir,
+            {
+              from: String(input.from ?? ""),
+              ...(input.mask ? { mask: String(input.mask) } : {}),
+              prompt: String(input.prompt ?? ""),
+              ...(input.negative_prompt ? { negativePrompt: String(input.negative_prompt) } : {}),
+              ...(input.model ? { model: String(input.model) } : {}),
+              ...(typeof input.steps === "number" ? { steps: input.steps } : {}),
+              ...(typeof input.seed === "number" ? { seed: input.seed } : {}),
+              ...(typeof input.count === "number" ? { count: input.count } : {}),
+              ...(input.style ? { style: String(input.style) } : {}),
+              ...(input.path ? { path: String(input.path) } : {}),
+              ...(input.auto_start === false ? { autoStart: false } : {}),
+              signal: context.signal,
+            },
+            (status) => context.progress({ status }),
+          )
+          const seconds = (result.durationMs / 1000).toFixed(1)
+          const bounds = result.bounds
+          const lines = [
+            `Subject tile plan for ${basename(result.from)}: target box x=${bounds.x}, y=${bounds.y}, width=${bounds.width}, height=${bounds.height} (x=${bounds.x}..${bounds.x + bounds.width - 1}, y=${bounds.y}..${bounds.y + bounds.height - 1}).`,
+            `Target mask: ${result.mask} (${(result.coverage * 100).toFixed(1)}% of source) | standalone tile size ${result.tileWidth}x${result.tileHeight} | model ${result.resolvedModel} | ${seconds}s.`,
+            `Prompt: ${result.prompt}`,
+            `Generated ${result.tiles.length} standalone candidate(s) (the base image was NOT modified or composited):`,
+            ...result.tiles.map(
+              (tile, index) =>
+                `  ${index + 1}. ${tile.path} | seed ${tile.seed} | ${tile.model} | ${tile.width}x${tile.height} | ${tile.steps} steps`,
+            ),
+            "All candidate previews are returned above.",
+            `Next: STOP and wait for the user to choose a tile/seed (or ask for another seed). Do not composite or retry comfy_edit yet. After the user chooses, call comfy_insert_subject({ from: ${JSON.stringify(result.from)}, tile: "<chosen path>", subject: "<short label>" }).`,
+          ]
+          for (const warning of result.warnings ?? []) lines.push(`Warning: ${warning}`)
+          return imageResult(lines.join("\n"), result.tiles.map((tile) => tile.path))
+        },
+      })
+
+      editor.add({
+        name: "comfy_insert_subject",
+        description:
+          "Stage 2 of the subject-tile fallback (#43). Insert a standalone subject tile (chosen from comfy_subject_tile) into the original base image at the verified target mask bounds: segment the subject on the tile automatically (SAM3.1 by default; or pass engine: 'grounding-sam2', or supply an already-verified subject_mask to skip segmentation), verify the subject mask is non-empty and covers <=85% of the tile (refuses background/full-canvas masks >85% — never invert/hand-trace), then locally alpha-composite only the masked subject into the target box with feather 2 by default, leaving the rest of the base untouched. Call ONLY after the user chose a tile (or supplied one) and asked/confirmed compositing. from must be the ORIGINAL base image, not an existing composite. Writes kind 'composite' metadata with composite.insert recording tile source/prompt/model/seed, subject label, subject mask/coverage, target mask and destination box; comfy_list labels it COMPOSITE. Use flip ('horizontal') / rotate to fix orientation instead of regenerating; to adjust, call again from the original base + same tile with new flip/rotate (or use comfy_composite directly) — never composite on the flattened result. Returns the saved PNG path/content. Never merge images with Python/PIL scripts.",
+        input: {
+          type: "object",
+          properties: {
+            from: {
+              type: "string",
+              description:
+                "Original base image PNG path (or sidecar), relative to the session directory, or \"last\". Must not be an existing composite.",
+            },
+            tile: {
+              type: "string",
+              description:
+                "Chosen standalone subject tile PNG (e.g. from comfy_subject_tile), relative to the session directory or absolute.",
+            },
+            subject: {
+              type: "string",
+              description:
+                "Short subject label used as the SAM3 segmentation prompt on the tile, e.g. \"manta ray\" (single clear object phrase; avoid compound descriptions).",
+            },
+            mask: {
+              type: "string",
+              description:
+                "Target base mask whose white-pixel bounds become the destination box. Defaults to the conventional sibling mask for from.",
+            },
+            subject_mask: {
+              type: "string",
+              description:
+                "Optional already-verified white-on-black subject mask, same size as the tile; skips segmentation and validates coverage. Default: auto-segment the tile with comfy_segment using subject as the prompt and write <tile-stem>_subject-mask.png next to the tile.",
+            },
+            engine: {
+              type: "string",
+              enum: ["sam3", "grounding-sam2"],
+              description:
+                "Segmentation engine when auto-segmenting the tile: sam3 (default native SAM3.1) or grounding-sam2 fallback (no server; useful if SAM3 struggles). Ignored when subject_mask is supplied.",
+            },
+            threshold: {
+              type: "number",
+              minimum: 0,
+              maximum: 1,
+              description: "Segmentation detection threshold when auto-segmenting (default 0.5 for SAM3, 0.3 for grounding-sam2).",
+            },
+            refine_iterations: {
+              type: "integer",
+              minimum: 0,
+              maximum: 5,
+              description: "SAM3 decoder refinement passes when auto-segmenting (default 2).",
+            },
+            flip: {
+              type: "string",
+              enum: ["none", "horizontal", "vertical", "both"],
+              description:
+                "Optional mirror applied to the subject tile + mask before scaling: horizontal fixes left-right facing direction. Default none. Use this instead of regenerating the tile.",
+            },
+            rotate: {
+              type: "number",
+              description:
+                "Optional clockwise rotation in degrees applied to the tile + mask before scaling (90/180/270 exact, or small tilt). Default 0.",
+            },
+            feather: {
+              type: "integer",
+              minimum: 0,
+              maximum: 256,
+              description: "Gaussian blur radius in destination pixels on the subject mask edge. Default 2.",
+            },
+            path: {
+              type: "string",
+              description:
+                "Output PNG path. Defaults to <base-dir>/<base-stem>-insert-<subject-slug>.png next to the base (a numeric suffix is added if that file already exists).",
+            },
+            auto_start: {
+              type: "boolean",
+              description:
+                "Start ComfyUI if unreachable while auto-segmenting. Default true; ignored when subject_mask is supplied or engine is grounding-sam2.",
+            },
+          },
+          required: ["from", "tile", "subject"],
+          additionalProperties: false,
+        },
+        options: { codemode: true },
+        execute: async (raw, context) => {
+          const input = raw as Record<string, unknown>
+          const result = await insertSubject(
+            cfg,
+            sessionDir,
+            {
+              from: String(input.from ?? ""),
+              tile: String(input.tile ?? ""),
+              subject: String(input.subject ?? ""),
+              ...(input.mask ? { mask: String(input.mask) } : {}),
+              ...(input.subject_mask ? { subjectMask: String(input.subject_mask) } : {}),
+              ...(input.engine ? { engine: String(input.engine) } : {}),
+              ...(typeof input.threshold === "number" ? { threshold: input.threshold } : {}),
+              ...(typeof input.refine_iterations === "number"
+                ? { refineIterations: input.refine_iterations }
+                : {}),
+              ...(input.flip ? { flip: String(input.flip) as "none" | "horizontal" | "vertical" | "both" } : {}),
+              ...(typeof input.rotate === "number" ? { rotate: input.rotate } : {}),
+              ...(typeof input.feather === "number" ? { feather: input.feather } : {}),
+              ...(input.path ? { path: String(input.path) } : {}),
+              ...(input.auto_start === false ? { autoStart: false } : {}),
+              signal: context.signal,
+            },
+            (status) => context.progress({ status }),
+          )
+          const seconds = (result.durationMs / 1000).toFixed(1)
+          const bounds = result.targetBox
+          const layer = result.layers[0]
+          const maskNote = result.subjectMaskOverlay
+            ? `${result.subjectMask} (${result.subjectPixels} px, ${result.subjectMaskPercent}% of tile) | overlay ${result.subjectMaskOverlay}`
+            : `${result.subjectMask} (${result.subjectPixels} px, ${result.subjectMaskPercent}% of tile)`
+          const tileNote = [
+            result.tileSeed !== undefined ? `seed ${result.tileSeed}` : "seed ?",
+            result.tileModel ? result.tileModel : "",
+          ]
+            .filter(Boolean)
+            .join(" | ")
+          const transform = [
+            layer?.flip ? `flip ${layer.flip}` : "",
+            layer?.rotate ? `rotate ${layer.rotate}° CW` : "",
+          ]
+            .filter(Boolean)
+            .join(", ")
+          const lines = [
+            `Inserted subject "${result.subject}" into ${basename(result.from)} at x=${bounds.x}, y=${bounds.y}, width=${bounds.width}, height=${bounds.height} (x=${bounds.x}..${bounds.x + bounds.width - 1}, y=${bounds.y}..${bounds.y + bounds.height - 1}) in ${seconds}s.`,
+            `Target mask: ${result.baseMask}`,
+            `Tile: ${result.tile}${tileNote ? ` | ${tileNote}` : ""}${result.tilePrompt ? ` | prompt: ${result.tilePrompt}` : ""}`,
+            `Subject mask: ${maskNote}`,
+            `Layer: x=${bounds.x}, y=${bounds.y} -> ${bounds.width}x${bounds.height}${transform ? ` | ${transform}` : ""} | feather ${layer?.feather ?? 0}px | ${layer?.mask ? "masked subject only" : "full tile"}`,
+            `Saved to: ${result.path}`,
+          ]
+          for (const warning of result.warnings ?? []) lines.push(`Warning: ${warning}`)
           return imageResult(lines.join("\n"), [result.path])
         },
       })

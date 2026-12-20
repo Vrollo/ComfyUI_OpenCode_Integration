@@ -52,6 +52,7 @@ import {
   slugifyPrompt,
   styleWarnings,
   injectPngText,
+  insertSubject,
   listRenders,
   mergeReplayInput,
   maskShapeWarnings,
@@ -71,6 +72,8 @@ import {
   resolveSlugConfig,
   resolveSize,
   resolveUpscaleSource,
+  subjectTileDimensions,
+  subjectTilePlan,
   upscaleIsTiled,
 } from "../core.ts"
 import type { ComfyConfig, RenderInfo } from "../core.ts"
@@ -90,6 +93,13 @@ function minimalPng(extra?: Buffer): Buffer {
     ...(extra ? [extra] : []),
     chunk("IEND", Buffer.alloc(0)),
   ])
+}
+
+function sizedPng(width: number, height: number): Buffer {
+  const png = Buffer.from(minimalPng())
+  png.writeUInt32BE(width, 16)
+  png.writeUInt32BE(height, 20)
+  return png
 }
 
 function textChunk(keyword: string, text: string): Buffer {
@@ -1887,6 +1897,204 @@ test("compositeGeometry validates boxes, masks, feather and scaling plan", () =>
       ]),
     /feather must be between 0 and 256/,
   )
+})
+
+test("subjectTileDimensions picks model-safe min-side/aspect tiles", () => {
+  assert.deepEqual(subjectTileDimensions(450, 180), { width: 640, height: 256 })
+  assert.deepEqual(subjectTileDimensions(180, 450), { width: 256, height: 640 })
+  assert.deepEqual(subjectTileDimensions(100, 100), { width: 256, height: 256 })
+  assert.deepEqual(subjectTileDimensions(1920, 100), { width: 2048, height: 256 })
+  const odd = subjectTileDimensions(319, 147)
+  assert.deepEqual(odd, { width: 560, height: 256 })
+  for (const value of [odd.width, odd.height, subjectTileDimensions(1000, 400).width]) {
+    assert.equal(value % 16, 0)
+    assert.ok(value >= 256 && value <= 2048)
+  }
+})
+
+test("subjectTilePlan resolves mask bounds, coverage and tile size", () => {
+  const session = mkdtempSync(join(tmpdir(), "comfy-subject-plan-"))
+  const home = mkdtempSync(join(tmpdir(), "comfy-subject-plan-home-"))
+  try {
+    const fakePython = join(home, "fake-python")
+    writeFileSync(
+      fakePython,
+      [
+        "#!/usr/bin/env node",
+        "const path = require('path');",
+        "const name = path.basename(process.argv[process.argv.length - 1]);",
+        "let out;",
+        "if (name.includes('banner_mask')) out = { width: 1920, height: 432, maskPixels: 81000, bounds: [100, 235, 550, 415] };",
+        "else if (name.includes('full_mask')) out = { width: 1920, height: 432, maskPixels: 800000, bounds: [0, 0, 1920, 432] };",
+        "else if (name.includes('empty_mask')) out = { width: 1920, height: 432, maskPixels: 0, bounds: null };",
+        "else out = { width: 1920, height: 432, maskPixels: 100, bounds: [0, 0, 5, 5] };",
+        "console.log(JSON.stringify(out));",
+      ].join("\n"),
+    )
+    chmodSync(fakePython, 0o755)
+    const cfg = { home, python: fakePython, baseUrl: "http://127.0.0.1:1" } as ComfyConfig
+    writeFileSync(join(session, "banner.png"), sizedPng(1920, 432))
+    writeFileSync(join(session, "banner_mask.png"), sizedPng(1920, 432))
+    const plan = subjectTilePlan(cfg, session, { from: "banner.png" })
+    assert.equal(plan.from, join(session, "banner.png"))
+    assert.equal(plan.mask, join(session, "banner_mask.png"))
+    assert.deepEqual(plan.bounds, { x: 100, y: 235, width: 450, height: 180 })
+    assert.deepEqual([plan.tileWidth, plan.tileHeight], [640, 256])
+    assert.ok(Math.abs(plan.coverage - 81000 / (1920 * 432)) < 1e-9)
+    assert.equal(plan.warnings, undefined)
+
+    // Empty mask and missing/size-mismatched masks fail before generation.
+    writeFileSync(join(session, "empty.png"), sizedPng(1920, 432))
+    writeFileSync(join(session, "empty_mask.png"), sizedPng(1920, 432))
+    assert.throws(
+      () => subjectTilePlan(cfg, session, { from: "empty.png" }),
+      /Target mask is empty/,
+    )
+    writeFileSync(join(session, "nomask.png"), sizedPng(1920, 432))
+    assert.throws(() => subjectTilePlan(cfg, session, { from: "nomask.png" }), /No target mask/)
+    writeFileSync(join(session, "small.png"), sizedPng(1920, 432))
+    writeFileSync(join(session, "small_mask.png"), sizedPng(100, 100))
+    assert.throws(
+      () => subjectTilePlan(cfg, session, { from: "small.png" }),
+      /Mask is 100x100 but the source is 1920x432/,
+    )
+
+    // Background-sized masks still plan but warn.
+    writeFileSync(join(session, "full.png"), sizedPng(1920, 432))
+    writeFileSync(join(session, "full_mask.png"), sizedPng(1920, 432))
+    const full = subjectTilePlan(cfg, session, { from: "full.png" })
+    assert.match(full.warnings?.[0] ?? "", /covers 96\.5% of the source image/)
+  } finally {
+    rmSync(session, { recursive: true, force: true })
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("insertSubject validates masks, composites with insert metadata and avoids overwrites", async () => {
+  const session = mkdtempSync(join(tmpdir(), "comfy-insert-"))
+  const home = mkdtempSync(join(tmpdir(), "comfy-insert-home-"))
+  try {
+    const fakePython = join(home, "fake-python")
+    writeFileSync(
+      fakePython,
+      [
+        "#!/usr/bin/env node",
+        "const fs = require('fs');",
+        "const path = require('path');",
+        "const args = process.argv.slice(2);",
+        "if (args.length >= 5) {",
+        "  fs.copyFileSync(args[2], args[3]);",
+        "  console.log(JSON.stringify({ width: 1920, height: 432, warnings: [] }));",
+        "  process.exit(0);",
+        "}",
+        "const name = path.basename(args[args.length - 1]);",
+        "let out;",
+        "if (name.includes('banner_mask')) out = { width: 1920, height: 432, maskPixels: 81000, bounds: [100, 235, 550, 415] };",
+        "else if (name.includes('full_subject')) out = { width: 640, height: 256, maskPixels: 150000, bounds: [0, 0, 640, 256] };",
+        "else if (name.includes('empty_subject')) out = { width: 640, height: 256, maskPixels: 0, bounds: null };",
+        "else if (name.includes('wrong_subject')) out = { width: 300, height: 300, maskPixels: 100, bounds: [0, 0, 10, 10] };",
+        "else out = { width: 640, height: 256, maskPixels: 20480, bounds: [10, 20, 210, 120] };",
+        "console.log(JSON.stringify(out));",
+      ].join("\n"),
+    )
+    chmodSync(fakePython, 0o755)
+    const cfg = {
+      home,
+      python: fakePython,
+      baseUrl: "http://127.0.0.1:1",
+      logFile: join(home, "comfy.log"),
+      startTimeoutMs: 1000,
+      generationTimeoutMs: 5000,
+      idleTimeoutMs: 0,
+      keepOutput: true,
+      source: "env",
+    } as ComfyConfig
+    const basePath = join(session, "banner.png")
+    writeFileSync(basePath, sizedPng(1920, 432))
+    writeFileSync(`${basePath}.json`, JSON.stringify({ seed: 1, prompt: "banner prompt", model: "z-image-turbo" }))
+    writeFileSync(join(session, "banner_mask.png"), sizedPng(1920, 432))
+    const tilePath = join(session, "manta.png")
+    writeFileSync(tilePath, sizedPng(640, 256))
+    writeFileSync(
+      `${tilePath}.json`,
+      JSON.stringify({
+        seed: 77002,
+        model: "z-image-turbo",
+        prompt: "a single black-ink manta ray on blue textured water",
+      }),
+    )
+    const subjectMask = join(session, "manta_subject-mask.png")
+    writeFileSync(subjectMask, sizedPng(640, 256))
+
+    const result = await insertSubject(cfg, session, {
+      from: "banner.png",
+      tile: "manta.png",
+      subject: "manta ray",
+      subjectMask,
+      flip: "horizontal",
+    })
+    assert.deepEqual(result.targetBox, { x: 100, y: 235, width: 450, height: 180 })
+    assert.equal(result.subjectMask, subjectMask)
+    assert.equal(result.subjectPixels, 20480)
+    assert.equal(result.subjectMaskPercent, 12.5)
+    assert.equal(result.layers[0].flip, "horizontal")
+    assert.equal(result.layers[0].feather, 2)
+    assert.equal(result.path, join(session, "banner-insert-manta-ray.png"))
+
+    const info = readRenderInfo(result.path)
+    assert.equal(info?.kind, "composite")
+    assert.equal(info?.composite?.from, basePath)
+    assert.deepEqual(info?.composite?.layers[0].box, { x: 100, y: 235, width: 450, height: 180 })
+    assert.equal(info?.composite?.layers[0].flip, "horizontal")
+    assert.equal(info?.composite?.insert?.subject, "manta ray")
+    assert.equal(info?.composite?.insert?.baseMask, join(session, "banner_mask.png"))
+    assert.equal(info?.composite?.insert?.subjectMask, subjectMask)
+    assert.equal(info?.composite?.insert?.subjectPixels, 20480)
+    assert.equal(info?.composite?.insert?.tileSeed, 77002)
+    assert.equal(info?.composite?.insert?.tileModel, "z-image-turbo")
+    assert.match(info?.composite?.insert?.tilePrompt ?? "", /manta ray/)
+
+    // Re-running from the original base must not overwrite the earlier insert.
+    const second = await insertSubject(cfg, session, {
+      from: "banner.png",
+      tile: "manta.png",
+      subject: "manta ray",
+      subjectMask,
+    })
+    assert.equal(second.path, join(session, "banner-insert-manta-ray-2.png"))
+    assert.equal(existsSync(result.path), true)
+
+    // Refusals: composite base, missing subject, wrong mask size, full/empty masks.
+    await assert.rejects(
+      () => insertSubject(cfg, session, { from: result.path, tile: "manta.png", subject: "manta ray", subjectMask }),
+      /already a composite/,
+    )
+    await assert.rejects(
+      () => insertSubject(cfg, session, { from: "banner.png", tile: "manta.png", subject: "", subjectMask }),
+      /subject is required/,
+    )
+    const wrongMask = join(session, "wrong_subject.png")
+    writeFileSync(wrongMask, sizedPng(300, 300))
+    await assert.rejects(
+      () => insertSubject(cfg, session, { from: "banner.png", tile: "manta.png", subject: "manta ray", subjectMask: wrongMask }),
+      /Subject mask is 300x300 but the tile is 640x256/,
+    )
+    const fullMask = join(session, "full_subject-mask.png")
+    writeFileSync(fullMask, sizedPng(640, 256))
+    await assert.rejects(
+      () => insertSubject(cfg, session, { from: "banner.png", tile: "manta.png", subject: "manta ray", subjectMask: fullMask }),
+      /covers 91\.6% of the tile .* refusing to composite/,
+    )
+    const emptyMask = join(session, "empty_subject-mask.png")
+    writeFileSync(emptyMask, sizedPng(640, 256))
+    await assert.rejects(
+      () => insertSubject(cfg, session, { from: "banner.png", tile: "manta.png", subject: "manta ray", subjectMask: emptyMask }),
+      /Subject mask is empty/,
+    )
+  } finally {
+    rmSync(session, { recursive: true, force: true })
+    rmSync(home, { recursive: true, force: true })
+  }
 })
 
 test("composite renders expose metadata and are refused by replay_from", () => {

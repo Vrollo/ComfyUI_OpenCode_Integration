@@ -28,6 +28,8 @@ nothing after setup.
 | `comfy_posterize` | Full-resolution colour bands: levels/palette + optional dither/edges; no model load. |
 | `comfy_crop` | Local crop/scale for poster/flyer framing: box or aspect+anchor, optional output size. |
 | `comfy_composite` | Local PIL placed/masked layer compositor: scale each layer to a destination box, alpha-composite with optional subject mask and Gaussian feather; preserves base size; no model load. |
+| `comfy_subject_tile` | Subject-tile fallback stage 1: compute target mask bounds + model-safe tile size, generate standalone subject candidates (default 3) with inline previews; no compositing. |
+| `comfy_insert_subject` | Subject-tile fallback stage 2: auto-segment the chosen tile's subject (or validate supplied `subject_mask`), refuse >85% coverage, then composite only the masked subject into the target box with `composite.insert` metadata. |
 | `comfy_mask` | Local PIL **coordinate** mask drawer (does NOT detect objects): boxes/ellipses/polygons, add/subtract, base, union, invert/grow/feather, plus labeled coordinate-grid preview (`grid: true`); only for exact known pixel coords/refinement. |
 | `comfy_segment` | **Preferred for text-described objects**: native SAM3.1 auto-segments from text/bbox/point prompts → mask PNG + overlay; optional `engine: "grounding-sam2"` fallback (GroundingDINO text→boxes + SAM2 masks via transformers in ComfyUI venv). |
 | `comfy_list` | Recent renders with prompt, seed, model and size; optional `query` filters filename/prompt/model/seed across output dir and `art/comfy`. |
@@ -76,21 +78,30 @@ nothing after setup.
   water/paper/background, empty texture, only a thin line, or a blob/artifact —
   or the user says the subject is missing/wrong, STOP immediately: do NOT retry
   `comfy_edit` with another prompt/strength/model/seed. Switch directly to the
-  subject-tile fallback. Compute
-  the target box from verified mask bounds, generate the subject standalone at
-  a model-safe tile size matching the mask aspect (multiples of 16, min side
-  256) with `count: 3` candidate tiles, show all three previews and wait for the
-  user to choose a seed/file (or request another seed) before masking/
-  compositing. Then create a subject-only white-on-black mask on the chosen
-  tile by calling `comfy_segment({ from: tile, prompt: "<subject>" })`; check the
-  reported white-pixel percentage and overlay. A valid subject mask should
-  isolate the subject, not cover the whole tile/background gradients. If the
-  mask covers more than ~85% of the tile (or includes background), do NOT invert
-  it and do NOT hand-draw polygons — re-run `comfy_segment` with a clearer
-  prompt and/or bbox/positive point, or refine only with `comfy_mask` base
-  subtract. `comfy_composite` also warns when a layer mask covers >90% of the
-  layer image. Then then call `comfy_composite({ from: base, layers: [{ image: tile,
-  mask: subjectMask, box: targetBox, feather: 2 }] })`. `comfy_composite` scales
+  subject-tile fallback:
+  1. Call `comfy_subject_tile({ from: base, mask: verifiedMask, prompt: "<one
+     centered subject + source style/medium words + simple background>",
+     count: 3 })`. It computes the target box from the verified mask bounds and
+     generates 3 standalone tile candidates at a model-safe size matching the
+     mask aspect (min side 256, multiples of 16) without modifying the base.
+  2. Show all candidate previews and wait for the user to choose a tile/seed
+     (or request another seed) before any segmentation/compositing.
+  3. After the user chooses, call `comfy_insert_subject({ from: base, tile:
+     chosenPath, subject: "<short label>" })` to auto-segment the subject on the
+     tile with `comfy_segment` (SAM3.1; pass `engine: "grounding-sam2"` if
+     needed), validate coverage, and composite only the masked subject into the
+     target box with feather 2 plus `composite.insert` metadata. Manual path:
+     `comfy_segment({ from: tile, prompt: "<subject>" })`, inspect the reported
+     white-pixel percentage/overlay, then `comfy_composite({ from: base, layers:
+     [{ image: tile, mask: subjectMask, box: targetBox, feather: 2 }] })` (or
+     pass the refined mask as `subject_mask` to `comfy_insert_subject`).
+
+  A valid subject mask should isolate the subject, not cover the whole
+  tile/background gradients. If the mask covers more than ~85% of the tile (or
+  includes background), do NOT invert it and do NOT hand-draw polygons — re-run
+  `comfy_segment` with a clearer prompt and/or bbox/positive point, or refine
+  only with `comfy_mask` base subtract. `comfy_composite` also warns when a
+  layer mask covers >90% of the layer image. `comfy_composite` scales
   tile+mask into the box — never crop the tile or composite its white
   background. Use `flip: "horizontal"` to fix facing direction instead of
   regenerating; moving/resizing is a `box` change; to tweak an earlier composite
@@ -403,6 +414,32 @@ masks, bad flip/rotate or feather outside 0–256; output defaults to
 placed/masked layers; split convenience modes, cover-fit and destination clip
 masks remain planned (#42).
 
+`comfy_subject_tile({ from, mask?, prompt, model?, style?, steps?, seed?, count?, negative_prompt?, path? })`
+is stage 1 of the subject-tile fallback (#43): it reads the verified target mask
+bounds, derives the smallest model-safe standalone tile matching the mask aspect
+(multiples of 16, min side 256, max long side 2048; e.g. 450×180 → 640×256), and
+generates standalone subject candidates on the local GPU (default `count: 3`,
+inline previews). `model` defaults to the base render's model; write a prompt
+with one centered subject, the source's concrete style/medium words, and simple
+background context. It does NOT modify/composite the base; tiles save under
+`<base-dir>/subject-tiles/` as `<timestamp>-<base-slug>-subject[-NN].png`. Stop
+after showing the previews and wait for the user to pick a tile/seed.
+
+`comfy_insert_subject({ from, tile, subject, mask?, subject_mask?, engine?, threshold?, refine_iterations?, flip?, rotate?, feather?, path?, auto_start? })`
+is stage 2: it auto-segments `subject` on the chosen tile with `comfy_segment`
+(SAM3.1 default, or `engine: "grounding-sam2"`, or skips segmentation when a
+verified `subject_mask` is supplied), refuses an empty mask or coverage >85% of
+the tile, then locally composites only the masked subject into the target box
+with PIL (default feather 2, optional `flip`/`rotate`), preserving the base
+outside the box. `from` must be the original base (not an existing composite).
+Output defaults to `<base-stem>-insert-<subject-slug>.png` next to the base
+(unique suffix if it exists). Metadata is `kind: "composite"` with
+`composite.insert` recording the subject, tile prompt/model/seed, subject
+mask/overlay/pixels, base mask and destination box; label `COMPOSITE` in
+`comfy_list`; refused by `replay_from`. Tweak by re-running from the original
+base with `flip`/`rotate` (or `comfy_composite` directly), never over the
+flattened result.
+
 `comfy_segment({ from, engine?, prompt?, bbox?, bboxes?, positive_points?, negative_points?, threshold?, refine_iterations?, individual_masks?, path?, overlay? })`
 auto-segments objects with ComfyUI's native SAM3.1 (`SAM3_Detect` +
 `sam3.1_multiplex_fp16.safetensors` in `models/checkpoints`, no extra Python
@@ -609,15 +646,16 @@ Wired but not yet enabled: MiniMax H3 (files on disk, no graph).
   a subject inside an existing mask, always use `comfy_edit` with that mask
   path on the source image — never `comfy_generate` (no mask support; it
   redraws the whole scene) and never `comfy_reference`.**
-- **Failed masked edit fallback (planned #43):** if one `comfy_edit` attempt
-  leaves a mask as empty water/background or an obvious blob, stop retrying
-  seeds and tell the user. The planned subject-tile pipeline is: generate the
-  subject standalone at the smallest model-safe size matching the mask aspect
-  (multiples of 16, min side 256), scale it to the mask bounds, mask the subject
-  on the tile with `comfy_segment`, then composite only the masked subject into
-  the destination box with `comfy_composite` placed/masked layers (implemented
-  Phase 1; the orchestrated one-call tile-size helper/fallback remains planned
-  #43). Do not auto-run this pipeline without the user's approval.
+- **Failed masked edit fallback (#43 implemented):** if one `comfy_edit` attempt
+  leaves a mask as empty water/background or an obvious blob (or the user says
+  the subject is missing/wrong), stop retrying seeds, do NOT retry `comfy_edit`,
+  and switch to the subject-tile pipeline: `comfy_subject_tile` computes the
+  mask bounds + model-safe tile size and generates 3 standalone candidate tiles
+  (inline previews, base untouched); show them and wait for the user to choose a
+  tile/seed; then `comfy_insert_subject` segments the chosen tile's subject with
+  `comfy_segment` (refusing empty/>85% masks) and composites only the masked
+  subject into the target box with `composite.insert` metadata. Do not auto-run
+  stage 1 or stage 2 without the user's approval/choice.
 - **Style fidelity on edits:** read the source metadata (`comfy_metadata`) and
   name its actual medium/style in the replacement prompt. Never rely on "same
   style" alone; FLUX3 falls back to photorealism unless style words are present.
@@ -695,13 +733,14 @@ checkpoint #1 is now available), a reference-based face/head swap tool
 face+hair option), reference-image-guided masked replacement/insertion
 (planned #38), two-image composite (`comfy_composite`: Phase 1 placed/masked
 layer compositor implemented 2026-12-19 — layer images scaled into destination
-boxes, optional subject masks/feather, base size preserved, metadata/replay
-handling; split convenience modes, cover-fit/anchor and destination clip masks
-remain planned #42), subject-tile masked insertion fallback (planned #43: when
-masked edit fails on a small/empty area, generate the subject standalone at the
-smallest model-safe size matching the mask aspect, downscale to the mask
-bounds, `comfy_segment` it on the tile, then composite only the masked subject
-into the destination box using `comfy_composite`), native SAM3.1 automatic segmentation (`comfy_segment` implemented
+boxes, optional subject masks/feather/flip/rotate, base size preserved,
+metadata/replay handling; split convenience modes, cover-fit/anchor and
+destination clip masks remain planned #42), subject-tile masked insertion fallback (`comfy_subject_tile` +
+`comfy_insert_subject`, implemented #43: after a failed masked edit, compute
+mask bounds + model-safe tile size, generate 3 standalone candidates and wait
+for user choice, auto-segment the chosen tile with `comfy_segment`, then
+composite only the masked subject into the destination box with
+`composite.insert` metadata), native SAM3.1 automatic segmentation (`comfy_segment` implemented
 with no extra Python libraries; `comfy_remove` accepts `target` to auto-segment
 and remove in one call), and the GroundingDINO + SAM2 fallback engine
 (`comfy_segment({ engine: "grounding-sam2" })`, implemented #41 with native

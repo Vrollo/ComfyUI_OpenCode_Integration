@@ -8,7 +8,7 @@ import test, { after } from "node:test"
 import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
 import { createServer } from "node:http"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { basename, dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -26,6 +26,7 @@ import {
   remove,
   REMOVE_DEFAULT_PROMPT,
   REMOVE_DEFAULT_NEGATIVE,
+  subjectTile,
 } from "../core.ts"
 import type { ComfyConfig } from "../core.ts"
 
@@ -458,11 +459,19 @@ async function startStubComfy(golden: Buffer) {
         ([, node]: any) => node.class_type === "SaveImage",
       )
       const nodeId = save?.[0] ?? "1"
+      const batchNode = Object.values(submittedGraph).find(
+        (node: any) => typeof node?.inputs?.batch_size === "number",
+      ) as any
+      const batch = Math.max(1, Number(batchNode?.inputs?.batch_size) || 1)
       sendJson(res, {
         [promptId]: {
           outputs: {
             [nodeId]: {
-              images: [{ filename: "golden.png", subfolder: "", type: "output" }],
+              images: Array.from({ length: batch }, (_, index) => ({
+                filename: batch > 1 ? `golden-${index + 1}.png` : "golden.png",
+                subfolder: "",
+                type: "output",
+              })),
             },
           },
         },
@@ -939,6 +948,76 @@ test("golden render at fixed seed through a stub ComfyUI server", async () => {
       /^\d{8}-\d{6}-\d{3}-red-fox-misty-pine-forest-dawn\.png$/,
     )
     assert.equal(readRenderInfo(slugged[0].path)?.slug, "red-fox-misty-pine-forest-dawn")
+  } finally {
+    await stub.close()
+    rmSync(sessionDir, { recursive: true, force: true })
+  }
+})
+
+function placeholderPng(width: number, height: number): Buffer {
+  const png = Buffer.alloc(33)
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(png, 0)
+  png.writeUInt32BE(13, 8)
+  png.write("IHDR", 12, "latin1")
+  png.writeUInt32BE(width, 16)
+  png.writeUInt32BE(height, 20)
+  return png
+}
+
+test("subjectTile generates three model-safe candidate tiles without compositing", async () => {
+  const golden = readFileSync(GOLDEN_PNG)
+  const stub = await startStubComfy(golden)
+  const sessionDir = mkdtempSync(join(tmpdir(), "comfy-subject-tile-session-"))
+  try {
+    const fakePython = join(sessionDir, "fake-python")
+    writeFileSync(
+      fakePython,
+      [
+        "#!/usr/bin/env node",
+        "console.log(JSON.stringify({ width: 1920, height: 432, maskPixels: 81000, bounds: [100, 235, 550, 415] }));",
+      ].join("\n"),
+    )
+    chmodSync(fakePython, 0o755)
+    const basePath = join(sessionDir, "banner.png")
+    writeFileSync(basePath, placeholderPng(1920, 432))
+    writeFileSync(
+      `${basePath}.json`,
+      JSON.stringify({
+        seed: 2159598016,
+        prompt: "wide Ukiyo-e banner with empty water",
+        model: "flux2",
+        width: 1920,
+        height: 432,
+      }),
+    )
+    writeFileSync(join(sessionDir, "banner_mask.png"), placeholderPng(1920, 432))
+    const stubCfg: ComfyConfig = { ...cfg, baseUrl: stub.baseUrl, python: fakePython }
+    const result = await subjectTile(stubCfg, sessionDir, {
+      from: "banner.png",
+      prompt: "a single black-ink manta ray, Ukiyo-e ink wash, centered, full body visible",
+    })
+    assert.deepEqual(result.bounds, { x: 100, y: 235, width: 450, height: 180 })
+    assert.deepEqual([result.tileWidth, result.tileHeight], [640, 256])
+    assert.equal(result.resolvedModel, "flux2")
+    assert.equal(result.tiles.length, 3)
+    assert.deepEqual(result.tiles.map((tile) => tile.seed), [result.tiles[0].seed, result.tiles[0].seed, result.tiles[0].seed])
+    for (const [index, tile] of result.tiles.entries()) {
+      assert.equal(tile.width, 640)
+      assert.equal(tile.height, 256)
+      assert.match(tile.path, /subject-tiles[\\/]/)
+      assert.match(basename(tile.path), new RegExp(`-subject-0${index + 1}\\.png$`))
+      const info = readRenderInfo(tile.path)
+      assert.equal(info?.prompt, "a single black-ink manta ray, Ukiyo-e ink wash, centered, full body visible")
+      assert.equal(info?.model, "flux2")
+      assert.equal(info?.width, 640)
+      assert.equal(info?.height, 256)
+    }
+    // The generated graph requested the mask-aspect tile size and a 3-image batch.
+    const nodes = Object.values(stub.graph()) as any[]
+    assert.ok(nodes.some((node) => node?.inputs?.width === 640 && node?.inputs?.height === 256))
+    assert.ok(nodes.some((node) => node?.inputs?.batch_size === 3))
+    // No composite was written next to the base image.
+    assert.equal(existsSync(join(sessionDir, "banner-insert.png")), false)
   } finally {
     await stub.close()
     rmSync(sessionDir, { recursive: true, force: true })
