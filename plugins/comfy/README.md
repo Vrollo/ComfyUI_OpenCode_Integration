@@ -26,7 +26,7 @@ opencode service restart
 | `comfy_pixelate` | Turn a render into true pixel art: logical grid + palette + nearest-neighbour. |
 | `comfy_posterize` | Full-resolution colour quantization: levels or palette, dither/edges; poster and print looks. |
 | `comfy_crop` | Local crop/scale helper: exact box or aspect/anchor crop, optional output width/height; poster and flyer framing. |
-| `comfy_composite` | Local PIL placed/masked layer compositor: scale each layer to a destination `box`, optional `flip`/`rotate`, subject mask and Gaussian feather; base dimensions preserved; no model/server. |
+| `comfy_composite` | Local PIL layer compositor: placed `box` layers, optional final `width`/`height`, `fit` (`stretch`/`cover`/`contain`) + `anchor`, subject masks, canvas-sized destination `clip_mask`, `flip`/`rotate`/feather, and two-image `split` (`vertical`/`horizontal`) helper; no model/server. |
 | `comfy_subject_tile` | Subject-tile fallback stage 1: compute target mask bounds + model-safe tile size, generate standalone subject candidates (default 3) with inline previews; no compositing. |
 | `comfy_insert_subject` | Subject-tile fallback stage 2: auto-segment the chosen tile's subject (or validate supplied `subject_mask`), refuse >85% coverage, then composite only the masked subject into the target box with `composite.insert` metadata. |
 | `comfy_mask` | Local **coordinate** mask drawer (PIL, no object detection): boxes/ellipses/polygons, add/subtract, base, union, invert/grow/feather, overlay, and labeled coordinate-grid preview (`grid: true`); for exact known pixel coords or refining a segment mask. |
@@ -378,14 +378,17 @@ For masks:
 - Avoid guessing pixel coordinates; inspect the overlay and refine.
 - **Composite placed/masked subject layers with `comfy_composite`**, never with
   Python/PIL merge scripts. Each layer takes `image`, destination
-  `box: {x, y, width, height}`, optional `mask` (same source size as the image;
-  white shows the layer), optional `flip` (`horizontal`/`vertical`/`both`) and
-  `rotate` (clockwise degrees), and optional `feather`; report the saved path
-  and stop unless more layers were requested. Use `flip: "horizontal"` to fix a
-  subject facing the wrong way instead of regenerating. Moving/resizing is a
-  `box` change; to tweak an earlier composite read metadata (`composite.from`
-  and `layers`) and re-run from the original base + tile/mask — never composite
-  over the flattened result.
+  `box: {x, y, width, height}` (omit and use `split` for a two-image
+  top/bottom or left/right split), optional `mask` (same source size as the
+  image; white shows the layer), optional `clip_mask` (canvas-sized destination
+  clip), optional `fit` (`stretch`/`cover`/`contain`) + `anchor`, optional
+  `flip` (`horizontal`/`vertical`/`both`) and `rotate` (clockwise degrees), and
+  optional `feather`; top-level `width`/`height` set the final canvas. Report
+  the saved path and stop unless more layers were requested. Use `flip:
+  "horizontal"` to fix a subject facing the wrong way instead of regenerating.
+  Moving/resizing is a `box` change; to tweak an earlier composite read
+  metadata (`composite.from`, `layers`, `split`) and re-run from the original
+  base + tile/mask — never composite over the flattened result.
 
 For edits/removal:
 - `comfy_remove` is prompt-free removal: prefer a specific named `target`
@@ -585,6 +588,35 @@ await tools.comfy_subject_tile({
   count: 3,
 })
 
+// Two-image vertical split diptych (top/bottom): base = first image, single layer = second
+await tools.comfy_composite({
+  from: "art/comfy/volcano-top.png",
+  layers: [{ image: "art/comfy/volcano-illustrated-bottom.png" }],
+  split: "vertical",
+  width: 1920,
+  height: 768,
+  fit: "cover",
+  anchor: "center",
+  path: "art/comfy/volcano-split.png",
+})
+
+// Resize final canvas and clip a layer to a destination mask (canvas-sized)
+await tools.comfy_composite({
+  from: "art/comfy/beach-scene.png",
+  layers: [
+    {
+      image: "art/comfy/logo.png",
+      box: { x: 0, y: 0, width: 960, height: 540 },
+      fit: "contain",
+      anchor: "bottom-right",
+      clip_mask: "art/comfy/corner-clip.png",
+    },
+  ],
+  width: 960,
+  height: 540,
+  path: "art/comfy/beach-logo.png",
+})
+
 // Stage 2 (after the user chooses a tile): segment the subject and insert it
 await tools.comfy_insert_subject({
   from: "art/comfy/banner.png",
@@ -690,26 +722,37 @@ and `replay_from` refuses cropped files.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `from` | required | Base image PNG path (or sidecar), relative to the session dir, or `"last"`. Output keeps this image's dimensions. |
-| `layers` | required | Array of 1–8 layers in paint order: `{ image, box: {x, y, width, height}, mask?, flip?, rotate?, feather? }`. |
-| `layers[].image` | required | Layer image PNG path (or sidecar), relative to the session dir, or `"last"`; scaled to `box` with Lanczos. |
-| `layers[].mask` | — | Optional white-on-black subject mask, same source size as the layer image (scaled with the layer). White shows the layer, black hides it; omit to use the layer's own alpha (or full opacity for RGB). |
-| `layers[].box` | required | Destination rectangle in base pixels; positive and must fit inside the base. Derive from verified mask bounds, e.g. `x=100..549, y=235..414` → `{x: 100, y: 235, width: 450, height: 180}`. |
+| `from` | required | Base image PNG path (or sidecar), relative to the session dir, or `"last"`. In `split` mode this is the first (top/left) image. Without width/height the output keeps this image's dimensions. |
+| `layers` | required | Array of 1–8 layers in paint order: `{ image, box?, mask?, clip_mask?, fit?, anchor?, flip?, rotate?, feather? }`. With `split`, exactly one layer is allowed (the second image) and its box is auto-computed. |
+| `layers[].image` | required | Layer image PNG path (or sidecar), relative to the session dir, or `"last"`; fit into `box` with Lanczos. |
+| `layers[].box` | required unless `split` | Destination rectangle in **output-canvas** pixels; positive and must fit inside the canvas. Derive from verified mask bounds, e.g. `x=100..549, y=235..414` → `{x: 100, y: 235, width: 450, height: 180}`. In split mode it is ignored/auto-assigned to the second section. |
+| `layers[].mask` | — | Optional white-on-black subject mask, same source size as the layer image (transformed/fit with the layer). White shows the layer, black hides it; omit to use the layer's own alpha. Warns when coverage is >90%. |
+| `layers[].clip_mask` | top-level `clip_mask` | Optional destination clip mask, **same size as the output canvas**; white allows the layer, black hides it. Overrides top-level `clip_mask`. |
+| `layers[].fit` | top-level `fit` | How the layer fills its box: `stretch` (default normal composites), `cover` (scale to fill + crop) or `contain` (scale to fit + letterbox). |
+| `layers[].anchor` | top-level `anchor` | Anchor for cover cropping or contain placement: `center`, `top`, `bottom`, `left`, `right`, or combinations (`top-left`, etc.). Default `center`. |
 | `layers[].flip` | `none` | Mirror layer + mask before scaling: `horizontal` (left-right, fixes facing direction), `vertical` (top-bottom), `both`, or `none`. |
 | `layers[].rotate` | `0` | Clockwise rotation in degrees applied to layer + mask before scaling (90/180/270 exact; small tilts allowed). |
-| `layers[].feather` | `0` | Gaussian blur radius (0–256) in destination pixels applied to the mask edge to soften seams. |
+| `layers[].feather` | `0` | Gaussian blur radius (0–256) in destination pixels applied to the layer alpha edge to soften seams. |
+| `width` / `height` | base size | Optional final output canvas size (1–8192 px). Setting one side preserves the base aspect ratio. Base/layers fit this canvas using `fit`/`anchor`; boxes and clip masks use output-canvas pixels. |
+| `fit` | `stretch` (`cover` for `split`) | Default fit for base and layers when aspects differ: `stretch`, `cover` (crop to fill with `anchor`) or `contain` (letterbox with `anchor`). |
+| `anchor` | `center` | Default anchor for cover/contain fit: center, top, bottom, left, right or combinations. |
+| `split` | — | Two-image split helper: `vertical` = top/bottom, `horizontal` = left/right. `from` is the first image and `layers` must contain exactly one second image; boxes are auto-computed. Great for seamless vertical split diptychs and wide banners. |
+| `split_ratio` | `0.5` | Share of the split canvas assigned to the base/first section (top or left), 0.05–0.95. |
+| `clip_mask` | — | Optional canvas-sized white-on-black destination clip mask applied to all layers unless overridden per layer. |
 | `path` | `<base-stem>-composite.png` next to base | Output PNG path. |
 
 Local PIL only, no model/server. `kind: "composite"` metadata records the base,
-layer paths, boxes, masks, flips, rotations and feather; `comfy_list` labels it
-`COMPOSITE`, and `replay_from` refuses composite outputs. To adjust an earlier
-composite (move/resize/flip/rotate), read its metadata and re-run
+output size, fit/anchor, split layout (first/second boxes), layer paths, boxes,
+masks, clip masks, per-layer fit/anchor, flips, rotations and feather; `comfy_list`
+labels it `COMPOSITE`, and `replay_from` refuses composite outputs. To adjust an
+earlier composite (move/resize/flip/rotate/split), read its metadata and re-run
 `comfy_composite` from the recorded original base + layer images rather than
 stacking on the flattened output. The rule is: never merge images with
-Python/PIL scripts — use `comfy_composite`. Phase 1 (placed/masked layers) is
-implemented; split-canvas convenience modes, cover-fit/anchor and destination
-clip masks remain roadmap #42. Orchestrated subject-tile insertion is provided
-by `comfy_subject_tile` + `comfy_insert_subject` (#43).
+Python/PIL scripts — use `comfy_composite`. Phase 1 (placed/masked layers) and
+phase 2 (final width/height, cover/contain + anchor, destination clip masks,
+vertical/horizontal split helpers) are implemented (#42); optional multi-layer
+tone/section statistics checks remain unbuilt. Orchestrated subject-tile
+insertion is provided by `comfy_subject_tile` + `comfy_insert_subject` (#43).
 
 `comfy_subject_tile` options (#43 stage 1):
 
@@ -2160,7 +2203,7 @@ not necessarily lower value — they are newer asks.
 | 40 | **Automatic text-grounded segmentation** (`comfy_segment`) | *Done (Option A).* Added `comfy_segment({ from, engine?, prompt?, bbox?, bboxes?, positive_points?, negative_points?, threshold?, refine_iterations?, individual_masks?, path?, overlay? })` using ComfyUI 0.46 native `SAM3_Detect` + `sam3.1_multiplex_fp16.safetensors` (1.75 GB; SAM License; SHA-256 verified). Prompt/bbox/point prompts work live on the beachball demo; writes white-on-black mask + red overlay, reports white-pixel count and empty-mask warning; default sibling mask auto-detected by edit/remove; `comfy_remove({ target })` composes it in one call; graph snapshot + validation tests; no custom nodes or extra Python libraries. | M |
 | 41 | **Fallback grounding + SAM2 segmentation** | *Done (fallback engine, live-verified with local weights).* `comfy_segment({ engine: "grounding-sam2", prompt: "beach ball. cast shadow." })` uses Hugging Face `transformers` native `GroundingDinoForObjectDetection` (`IDEA-Research/grounding-dino-tiny`, Apache-2.0) for text→boxes plus `Sam2Model` (`facebook/sam2.1-hiera-base-plus`, Apache-2.0) for box→pixel masks inside the ComfyUI venv — no custom nodes, no ComfyUI server, and no extra pip packages beyond the existing transformers/torch/torchvision stack. Boxes are NMS-deduped; masks union by default or `individual_masks: true`; outputs report detections, white-pixel count and red overlay. Env overrides: `COMFYUI_GROUNDING_MODEL`, `COMFYUI_SAM2_MODEL`, `COMFYUI_GROUNDING_DEVICE`, `COMFYUI_GROUNDED_SAM2_TIMEOUT_MS`. Optional weights prefetch into the HF cache with `hf download`; no global pip installs. Live-tested on the golden-hour beach image (15.6 s cold / ~10 s warm on GPU): local folders auto-detected, JSON + safetensors headers valid, and clear prompts ground well; small/low-contrast phrases like "shadow" can mis-ground to dark foreground regions, so inspect the overlay and refine manually or use a single clear object prompt. | M |
 
-| 42 | **Two-image composite** (`comfy_composite`) | *Phase 1 done (2026-12-19) — placed/masked layer compositor implemented; split convenience modes remain planned.* `comfy_composite({ from, layers: [{image, box:{x,y,width,height}, mask?, feather?}], path? })` locally scales each layer image to its destination box (Lanczos), alpha-composites it in paint order using its optional same-source-size white-on-black subject mask, applies optional Gaussian feather on the mask edge, preserves base dimensions, and leaves pixels outside placed layers untouched. No model/server; `kind: "composite"` metadata records base/layer paths, boxes, masks and feather; `comfy_list` labels it `COMPOSITE`; `replay_from` refuses it; `compositeGeometry` unit-tested plus metadata/replay tests. Phase 1 supports general layers/boxes (enough for #43) rather than only a top/bottom or left/right split. Remaining: vertical/horizontal split helpers, optional final width/height/cover-fit/anchor, destination clip masks, multi-layer tone/section checks, and live volcano split-view validation. Prompt/SKILL rule: never merge images with Python/PIL scripts — use `comfy_composite`. Generator minimum side is 256 px: a 1920×384 split needs 1920×256 halves cropped to 192 px, or a roomier 1920×768 composite from 1920×384 halves. | S–M |
+| 42 | **Two-image composite** (`comfy_composite`) | *Done — phase 1 (placed/masked layers) 2026-12-19; phase 2 (final size, cover/contain + anchor, destination clip masks, split helper) 2026-12-20.* `comfy_composite({ from, layers, width?, height?, fit?, anchor?, split?, split_ratio?, clip_mask?, path? })` locally composites layers in paint order onto a base: each layer is fit (`stretch` default, `cover` crop or `contain` letterbox, anchored) into its output-canvas `box`, optionally mirrored/rotated, with same-source-size subject `mask` and/or canvas-sized destination `clip_mask`, optional Gaussian `feather`, and Lanczos resampling. `split: "vertical"|"horizontal"` is a two-image helper (`from` = first/top or left; exactly one layer = second/bottom or right; boxes auto, default `cover`, `split_ratio` first share). Optional `width`/`height` set the final canvas (one side preserves base aspect); the base is fit to the canvas (or first split section) with `fit`/`anchor`. No model/server; preserves outside pixels. Metadata `kind: "composite"` records base, output size, fit/anchor, split boxes, layers, boxes, masks, clip masks, flips, rotations and feather; `comfy_list` labels it `COMPOSITE`; `replay_from` refuses it. Unit tests cover canvas/split geometry, fit/anchor validation, clip-mask size checks, stub-server payload/metadata and non-overwrite; live PIL verification on two 1920×384 volcano halves produced a pixel-exact 1920×768 vertical split (top/bottom match, seam checked), clip-mask left/right selection was exact, and contain+anchor placement passed; `comfy_insert_subject` live insert was re-verified after the script update. Prompt/SKILL rule: never merge images with Python/PIL scripts — use `comfy_composite`. Optional multi-layer tone/section statistics checks remain unbuilt. | S–M |
 | 43 | **Subject-tile masked insertion fallback** | *Done (2026-12-20).* Added two tools built on #42 + `comfy_segment`: `comfy_subject_tile({ from, mask?, prompt, model?, style?, steps?, seed?, count?=3, negative_prompt?, path? })` computes the target mask bounds and smallest model-safe tile matching its aspect (multiples of 16, min side 256, max long side 2048; 450×180 → 640×256), inherits the base model/style context from the prompt, and generates standalone candidate tiles (default 3, inline previews, no compositing). `comfy_insert_subject({ from, tile, subject, mask?, subject_mask?, engine?, threshold?, refine_iterations?, flip?, rotate?, feather?=2, path? })` auto-segments the chosen tile with SAM3.1 (or grounding-sam2 fallback), refuses empty masks or coverage >85% (with guidance instead of invert/hand-tracing), composites only the masked subject into the verified target box locally with PIL, and records `kind: "composite"` + `composite.insert` provenance (subject, tile prompt/model/seed, subject mask/overlay/pixels, base mask, destination box). Defaults: tiles in `<base-dir>/subject-tiles/`; insert output `<base-stem>-insert-<subject-slug>.png` (unique suffix if present). Guardrail + skill + image-designer agent now route failed/missing masked edits straight to this pipeline, show 3 candidates and wait for user choice before stage 2. Unit + stub-server tests cover tile dimensions/plan bounds, default 3-candidate graph generation, mask validation/refusal, metadata and non-overwrite; manual manta workflow validated earlier. | M |
 | 44 | **Opt-in direct subject-tile insertion mode** | *Planned — not implemented.* Allow the user (or a project/agent preference) to skip the initial masked `comfy_edit` attempt for subject addition/replacement and go straight to `comfy_subject_tile` → user tile choice → `comfy_insert_subject`. Keep the current one-attempt-then-fallback behavior as the default. Design to settle: trigger mechanism (per-call option such as `prefer_subject_tile`/`skip_masked_edit` vs `.opencode/comfy.json` or `image-designer` preference), whether `comfy_subject_tile` can be invoked directly when a verified target mask exists, and clear reporting that no in-mask `comfy_edit` was attempted. Requirements: still compute target mask bounds, generate 3 standalone candidates, wait for user choice before stage 2, refuse empty/>85% subject masks, and record `composite.insert` metadata; add routing tests without changing default `comfy_edit` behavior. | S |
 No quick wins remain in the current list.
@@ -2326,7 +2369,11 @@ Implemented pipeline: `comfy_subject_tile` (stage 1) + `comfy_insert_subject`
 
 This generalizes #42 beyond split merges: any layer image + destination box +
 subject mask becomes a masked insert, while #38 remains the model-native
-reference-conditioned replacement investigation.
+reference-conditioned replacement investigation. For two-image split diptychs,
+use `comfy_composite({ from, layers: [{ image }], split: "vertical"|"horizontal",
+width?, height?, fit: "cover", anchor? })`; destination clip masks are
+canvas-sized and applied after fit. Optional tone/section checks remain
+unbuilt.
 
 ### Detection/segmentation decisions (recorded 2026-12-16, #40 implemented / #41 planned)
 

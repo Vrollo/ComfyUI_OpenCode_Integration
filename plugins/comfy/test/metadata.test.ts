@@ -5,7 +5,7 @@
  */
 import test from "node:test"
 import assert from "node:assert/strict"
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
 import { tmpdir } from "node:os"
 import { join, win32 } from "node:path"
@@ -15,7 +15,10 @@ import {
   applyStyle,
   candidateHomes,
   clearModelCatalog,
+  composite,
   compositeGeometry,
+  compositeOutputSize,
+  compositeSplitLayout,
   defaultModelForStyle,
   describeConfig,
   edit,
@@ -1947,6 +1950,282 @@ test("compositeGeometry validates boxes, masks, feather and scaling plan", () =>
       ]),
     /feather must be between 0 and 256/,
   )
+})
+
+test("compositeOutputSize and compositeSplitLayout resolve final canvas geometry", () => {
+  assert.deepEqual(compositeOutputSize(1920, 384), { width: 1920, height: 384 })
+  assert.deepEqual(compositeOutputSize(1920, 384, 960), { width: 960, height: 192 })
+  assert.deepEqual(compositeOutputSize(1920, 384, undefined, 768), { width: 3840, height: 768 })
+  assert.deepEqual(compositeOutputSize(1920, 384, 1920, 768), { width: 1920, height: 768 })
+  assert.throws(() => compositeOutputSize(0, 10), /Invalid base size/)
+  assert.throws(() => compositeOutputSize(10, 10, 0), /between 1 and 8192/)
+  assert.throws(() => compositeOutputSize(10, 10, 9000), /between 1 and 8192/)
+  assert.throws(() => compositeOutputSize(8000, 1000, undefined, 4000), /exceeds 8192/)
+
+  assert.deepEqual(compositeSplitLayout(1920, 768, "vertical"), {
+    direction: "vertical",
+    ratio: 0.5,
+    firstBox: { x: 0, y: 0, width: 1920, height: 384 },
+    secondBox: { x: 0, y: 384, width: 1920, height: 384 },
+  })
+  assert.deepEqual(compositeSplitLayout(1920, 768, "vertical", 0.6)?.firstBox, {
+    x: 0,
+    y: 0,
+    width: 1920,
+    height: 461,
+  })
+  assert.deepEqual(compositeSplitLayout(1920, 768, "vertical", 0.6)?.secondBox, {
+    x: 0,
+    y: 461,
+    width: 1920,
+    height: 307,
+  })
+  assert.deepEqual(compositeSplitLayout(1000, 500, "horizontal", 0.35), {
+    direction: "horizontal",
+    ratio: 0.35,
+    firstBox: { x: 0, y: 0, width: 350, height: 500 },
+    secondBox: { x: 350, y: 0, width: 650, height: 500 },
+  })
+  assert.equal(compositeSplitLayout(1000, 500, "none"), undefined)
+  assert.throws(() => compositeSplitLayout(100, 100, "diagonal" as any), /vertical.*horizontal/)
+  assert.throws(() => compositeSplitLayout(100, 100, "vertical", 0.01), /split_ratio/)
+  assert.throws(() => compositeSplitLayout(100, 100, "vertical", 0.99), /split_ratio/)
+})
+
+test("compositeGeometry supports split boxes, fit/anchor and destination clip masks", () => {
+  const split = compositeGeometry(
+    1920,
+    768,
+    [
+      {
+        image: "bottom.png",
+        imageWidth: 1920,
+        imageHeight: 384,
+        fit: "contain",
+        anchor: "bottom-right",
+      },
+    ],
+    { split: "vertical", splitRatio: 0.5 },
+  )
+  assert.deepEqual(split[0].box, { x: 0, y: 384, width: 1920, height: 384 })
+  assert.equal(split[0].fit, "contain")
+  assert.equal(split[0].anchor, "bottom-right")
+
+  const covered = compositeGeometry(1920, 768, [
+    {
+      image: "a.png",
+      box: { x: 0, y: 0, width: 1920, height: 768 },
+      imageWidth: 640,
+      imageHeight: 480,
+      clipMask: "clip.png",
+      clipMaskWidth: 1920,
+      clipMaskHeight: 768,
+      fit: "cover",
+      anchor: "top-left",
+    },
+  ])
+  assert.equal(covered[0].fit, "cover")
+  assert.equal(covered[0].anchor, "top-left")
+  assert.equal(covered[0].clipMask, "clip.png")
+  assert.equal(covered[0].clipMaskWidth, 1920)
+  assert.equal(covered[0].clipMaskHeight, 768)
+
+  // Default fit/anchor stay omitted for backward-compatible plan shape.
+  const plain = compositeGeometry(100, 100, [
+    { image: "a.png", box: { x: 0, y: 0, width: 10, height: 10 }, imageWidth: 10, imageHeight: 10 },
+  ])
+  assert.equal("fit" in plain[0], false)
+  assert.equal("anchor" in plain[0], false)
+  assert.equal("clipMask" in plain[0], false)
+
+  assert.throws(
+    () =>
+      compositeGeometry(
+        1920,
+        768,
+        [
+          { image: "a.png", imageWidth: 10, imageHeight: 10 },
+          { image: "b.png", imageWidth: 10, imageHeight: 10 },
+        ],
+        { split: "vertical" },
+      ),
+    /two-image helper.*exactly one/,
+  )
+  assert.throws(
+    () => compositeGeometry(1920, 768, [{ image: "a.png", imageWidth: 10, imageHeight: 10 }]),
+    /needs a box.*split/,
+  )
+  assert.throws(
+    () =>
+      compositeGeometry(100, 100, [
+        {
+          image: "a.png",
+          box: { x: 0, y: 0, width: 10, height: 10 },
+          imageWidth: 10,
+          imageHeight: 10,
+          fit: "tile" as any,
+        },
+      ]),
+    /fit must be stretch, cover, contain or none/,
+  )
+  assert.throws(
+    () =>
+      compositeGeometry(100, 100, [
+        {
+          image: "a.png",
+          box: { x: 0, y: 0, width: 10, height: 10 },
+          imageWidth: 10,
+          imageHeight: 10,
+          anchor: "middle" as any,
+        },
+      ]),
+    /anchor "middle" is not supported/,
+  )
+  assert.throws(
+    () =>
+      compositeGeometry(100, 100, [
+        {
+          image: "a.png",
+          box: { x: 0, y: 0, width: 10, height: 10 },
+          imageWidth: 10,
+          imageHeight: 10,
+          clipMask: "clip.png",
+          clipMaskWidth: 50,
+          clipMaskHeight: 50,
+        },
+      ]),
+    /clip mask is 50x50 but the output canvas is 100x100/,
+  )
+})
+
+test("composite passes canvas/split/base config and records metadata", async () => {
+  const session = mkdtempSync(join(tmpdir(), "comfy-composite-v2-"))
+  const home = mkdtempSync(join(tmpdir(), "comfy-composite-v2-home-"))
+  try {
+    const callsFile = join(session, "calls.json")
+    const fakePython = join(home, "fake-python")
+    writeFileSync(
+      fakePython,
+      [
+        "#!/usr/bin/env node",
+        "const fs = require('fs');",
+        "const args = process.argv.slice(2);",
+        "const payload = { layers: JSON.parse(args[4]), config: JSON.parse(args[5]) };",
+        "const calls = fs.existsSync(" + JSON.stringify(callsFile) + ") ? JSON.parse(fs.readFileSync(" + JSON.stringify(callsFile) + ", 'utf8')) : [];",
+        "calls.push(payload);",
+        "fs.writeFileSync(" + JSON.stringify(callsFile) + ", JSON.stringify(calls));",
+        "fs.copyFileSync(args[2], args[3]);",
+        "const buf = fs.readFileSync(args[3]);",
+        "buf.writeUInt32BE(payload.config.canvas.width, 16);",
+        "buf.writeUInt32BE(payload.config.canvas.height, 20);",
+        "fs.writeFileSync(args[3], buf);",
+        "console.log(JSON.stringify({ width: payload.config.canvas.width, height: payload.config.canvas.height, warnings: [] }));",
+      ].join("\n"),
+    )
+    chmodSync(fakePython, 0o755)
+    const cfg = { home, python: fakePython, baseUrl: "http://127.0.0.1:1" } as ComfyConfig
+    writeFileSync(join(session, "top.png"), sizedPng(1920, 384))
+    writeFileSync(join(session, "top.png.json"), JSON.stringify({ seed: 7, prompt: "split", model: "flux2" }))
+    writeFileSync(join(session, "bottom.png"), sizedPng(1920, 384))
+    writeFileSync(join(session, "split-clip.png"), sizedPng(1920, 768))
+
+    const split = await composite(cfg, session, {
+      from: "top.png",
+      layers: [{ image: "bottom.png" }],
+      split: "vertical",
+      width: 1920,
+      height: 768,
+      clipMask: "split-clip.png",
+      path: "vertical-split.png",
+    })
+    assert.equal(split.width, 1920)
+    assert.equal(split.height, 768)
+    assert.equal(split.sourceWidth, 1920)
+    assert.equal(split.sourceHeight, 384)
+    assert.equal(split.fit, "cover")
+    assert.deepEqual(split.split, {
+      direction: "vertical",
+      ratio: 0.5,
+      firstBox: { x: 0, y: 0, width: 1920, height: 384 },
+      secondBox: { x: 0, y: 384, width: 1920, height: 384 },
+    })
+    assert.deepEqual(split.layers[0].box, { x: 0, y: 384, width: 1920, height: 384 })
+    assert.equal(split.layers[0].fit, "cover")
+    assert.equal(split.layers[0].clipMask, join(session, "split-clip.png"))
+    const splitMeta = readRenderInfo(split.path)?.composite
+    assert.equal(splitMeta?.width, 1920)
+    assert.equal(splitMeta?.height, 768)
+    assert.equal(splitMeta?.fit, "cover")
+    assert.deepEqual(splitMeta?.split?.secondBox, split.split?.secondBox)
+    assert.equal(splitMeta?.layers[0].clipMask, join(session, "split-clip.png"))
+    let calls = JSON.parse(readFileSync(callsFile, "utf8"))
+    assert.equal(calls.length, 1)
+    assert.deepEqual(calls[0].config.canvas, { width: 1920, height: 768 })
+    assert.deepEqual(calls[0].config.base, {
+      box: { x: 0, y: 0, width: 1920, height: 384 },
+      fit: "cover",
+      anchor: "center",
+    })
+    assert.equal(calls[0].layers[0].fit, "cover")
+    assert.equal(calls[0].layers[0].clipMask, join(session, "split-clip.png"))
+
+    // Non-split resized composite with per-layer contain/anchor and override clip mask.
+    writeFileSync(join(session, "small-clip.png"), sizedPng(960, 384))
+    const resized = await composite(cfg, session, {
+      from: "top.png",
+      width: 960,
+      height: 384,
+      layers: [
+        {
+          image: "bottom.png",
+          box: { x: 0, y: 0, width: 960, height: 384 },
+          fit: "contain",
+          anchor: "bottom-right",
+          clipMask: "small-clip.png",
+        },
+      ],
+      path: "resized.png",
+    })
+    assert.equal(resized.fit, "stretch")
+    assert.deepEqual(resized.layers[0].box, { x: 0, y: 0, width: 960, height: 384 })
+    assert.equal(resized.layers[0].fit, "contain")
+    assert.equal(resized.layers[0].anchor, "bottom-right")
+    const resizedMeta = readRenderInfo(resized.path)?.composite
+    assert.equal(resizedMeta?.width, 960)
+    assert.equal(resizedMeta?.height, 384)
+    assert.equal(resizedMeta?.layers[0].fit, "contain")
+    assert.equal(resizedMeta?.layers[0].anchor, "bottom-right")
+    assert.equal(resizedMeta?.layers[0].clipMask, join(session, "small-clip.png"))
+    calls = JSON.parse(readFileSync(callsFile, "utf8"))
+    assert.equal(calls.length, 2)
+    assert.deepEqual(calls[1].config.base.box, { x: 0, y: 0, width: 960, height: 384 })
+    assert.equal(calls[1].layers[0].anchor, "bottom-right")
+    assert.equal(calls[1].layers[0].clipMask, join(session, "small-clip.png"))
+
+    await assert.rejects(
+      () =>
+        composite(cfg, session, {
+          from: "top.png",
+          layers: [{ image: "bottom.png", box: { x: 0, y: 0, width: 10, height: 10 } }],
+          clipMask: "small-clip.png",
+        }),
+      /Top-level clip mask is 960x384 but the output canvas is 1920x384/,
+    )
+    await assert.rejects(
+      () =>
+        composite(cfg, session, {
+          from: "top.png",
+          layers: [{ image: "bottom.png" }, { image: "bottom.png" }],
+          split: "vertical",
+          width: 1920,
+          height: 768,
+        }),
+      /two-image helper.*exactly one/,
+    )
+  } finally {
+    rmSync(session, { recursive: true, force: true })
+    rmSync(home, { recursive: true, force: true })
+  }
 })
 
 test("subjectTileDimensions picks model-safe min-side/aspect tiles", () => {

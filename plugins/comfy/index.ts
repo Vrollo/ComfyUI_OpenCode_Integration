@@ -65,7 +65,15 @@ import {
   subjectTile,
   upscale,
 } from "./core.ts"
-import type { CropAnchor, CropBox, LoraSpec, MaskShape, SegmentPoint } from "./core.ts"
+import type {
+  CompositeFit,
+  CompositeSplit,
+  CropAnchor,
+  CropBox,
+  LoraSpec,
+  MaskShape,
+  SegmentPoint,
+} from "./core.ts"
 
 /** Image-producing tools return text plus PNG file content for TUI/desktop thumbnails. */
 function imageResult(text: string, paths: string[]) {
@@ -2274,21 +2282,75 @@ export default Plugin.define({
       editor.add({
         name: "comfy_composite",
         description:
-          "Composite one or more placed layer images onto a base image locally with PIL (no model or server). Each layer is placed into a destination box {x,y,width,height} in base pixels, optionally mirrored (flip: horizontal/vertical/both) and/or rotated clockwise (`rotate` degrees) before scaling to the box, and alpha-composited using its optional white-on-black subject mask (same source size as the layer image) with optional Gaussian feather; base dimensions are preserved and everything outside layers stays untouched. Use flip: 'horizontal' to fix a subject facing the wrong way instead of regenerating it; moving/resizing is just changing the box. To tweak an earlier composite, read its metadata (composite.from/layers) and re-run comfy_composite from the ORIGINAL base + layer images with new box/flip/rotate — do not composite over the flattened result. Never merge images with Python/PIL scripts. Derive the box from verified mask bounds (e.g. x=100..549, y=235..414 -> x=100, y=235, width=450, height=180). With a mask, white areas show the layer and black hides it; without a mask the layer's own alpha/full opacity is used. Warns if a layer mask covers >90% of the layer image (likely full-canvas/inverted mask). Writes kind 'composite' metadata recording base, layers, boxes, masks, flips, rotations and feather, labels it COMPOSITE in comfy_list, and refuses replay_from. Returns the saved PNG path/content.",
+          "Composite one or more placed layer images onto a base image locally with PIL (no model or server). Each layer is placed into a destination box {x,y,width,height} in output-canvas pixels, optionally mirrored (flip: horizontal/vertical/both), rotated clockwise (`rotate` degrees), and fit with `fit`: stretch (default), cover (crop to fill) or contain (letterbox) plus `anchor` (center/top/bottom/left/right/combinations before scaling; then alpha-composited using its optional same-source-size white-on-black subject `mask` and/or canvas-sized destination `clip_mask` (white allows, black hides) with optional Gaussian `feather`. Optional top-level `width`/`height` set the final output canvas (one side preserves base aspect) and fit/anchor the base to it; otherwise base dimensions are preserved. `split: 'vertical'` (top/bottom) or `'horizontal'` (left/right) is a two-image split helper: `from` is the first image, `layers` must contain exactly one image for the second section, boxes are auto-computed, `split_ratio` sets the first section share (default 0.5), and split defaults to cover-fit. Use flip: 'horizontal' to fix a subject facing the wrong way instead of regenerating; moving/resizing is a box change. To tweak an earlier composite, read its metadata (composite.from/layers/split) and re-run from the ORIGINAL base + layer images with new settings — do not composite over the flattened result. Never merge images with Python/PIL scripts. Derive box from verified mask bounds (x=100..549, y=235..414 -> x=100, y=235, width=450, height=180); clip_mask must match the output canvas size. Warns if a layer mask covers >90% of the layer image. Writes kind 'composite' metadata (base, layers, boxes, masks, clip masks, fits/anchors, flips, rotations, feather, output size and split layout), labels it COMPOSITE in comfy_list, and refuses replay_from. Returns the saved PNG path/content.",
         input: {
           type: "object",
           properties: {
             from: {
               type: "string",
               description:
-                "Base image: PNG path (or its .png.json), relative to the session directory, or \"last\".",
+                "Base image: PNG path (or its .png.json), relative to the session directory, or \"last\". In split mode this is the first (top/left) image. With width/height it is fit onto the output canvas using fit/anchor.",
+            },
+            width: {
+              type: "integer",
+              minimum: 1,
+              maximum: 8192,
+              description:
+                "Optional final output width in pixels. Omit width and height to keep the base size. With only one side set, the other preserves the base aspect ratio. Boxes and clip_mask use output-canvas pixels.",
+            },
+            height: {
+              type: "integer",
+              minimum: 1,
+              maximum: 8192,
+              description:
+                "Optional final output height in pixels (same rules as width).",
+            },
+            fit: {
+              type: "string",
+              enum: ["stretch", "cover", "contain"],
+              description:
+                "Default fit for the base and layers when their aspect ratio differs from the target box/canvas: stretch (default for normal composites), cover (crop to fill with anchor) or contain (letterbox with anchor). Split mode defaults to cover. A layer can override with its own fit.",
+            },
+            anchor: {
+              type: "string",
+              enum: [
+                "center",
+                "top",
+                "bottom",
+                "left",
+                "right",
+                "top-left",
+                "top-right",
+                "bottom-left",
+                "bottom-right",
+              ],
+              description:
+                "Default anchor for cover/contain crop or letterbox placement: center (default), top, bottom, left, right or combinations such as top-left. A layer can override.",
+            },
+            split: {
+              type: "string",
+              enum: ["vertical", "horizontal"],
+              description:
+                "Two-image split helper: 'vertical' stacks top/bottom, 'horizontal' places left/right. from is the first image and layers must contain exactly one image (second section); omit layer boxes because sections are auto-computed. Useful for split diptychs or top/bottom banners: e.g. from=top-half.png, layers=[{image: 'bottom-half.png'}], split='vertical', width=1920, height=768.",
+            },
+            split_ratio: {
+              type: "number",
+              minimum: 0.05,
+              maximum: 0.95,
+              description:
+                "Share of the split canvas allocated to the base/first section (top for vertical, left for horizontal). Default 0.5; e.g. 0.6 gives the top/left image 60%.",
+            },
+            clip_mask: {
+              type: "string",
+              description:
+                "Optional white-on-black destination clip mask, same size as the output canvas (white allows, black hides), applied to all layers unless a layer supplies its own clip_mask. Relative to the session directory.",
             },
             layers: {
               type: "array",
               minItems: 1,
               maxItems: 8,
               description:
-                "Layers in paint order (bottom to top). Each layer is scaled to its box and composited onto the base. Example: [{ image: \"manta-ray-450x180.png\", mask: \"manta-ray-450x180_mask.png\", box: { x: 100, y: 235, width: 450, height: 180 }, feather: 2 }].",
+                "Layers in paint order (bottom to top). Each layer is placed in its box (or the second split section) and composited. Example: [{ image: \"manta-ray-450x180.png\", mask: \"manta-ray-450x180_mask.png\", box: { x: 100, y: 235, width: 450, height: 180 }, feather: 2 }]. In split mode pass exactly one layer with no box.",
               items: {
                 type: "object",
                 properties: {
@@ -2305,15 +2367,40 @@ export default Plugin.define({
                   box: {
                     type: "object",
                     properties: {
-                      x: { type: "integer", minimum: 0, description: "Left edge in base pixels." },
-                      y: { type: "integer", minimum: 0, description: "Top edge in base pixels; y increases downward." },
-                      width: { type: "integer", minimum: 1, description: "Destination width span; the layer and mask are scaled to this width." },
-                      height: { type: "integer", minimum: 1, description: "Destination height span; the layer and mask are scaled to this height." },
+                      x: { type: "integer", minimum: 0, description: "Left edge in output-canvas pixels." },
+                      y: { type: "integer", minimum: 0, description: "Top edge in output-canvas pixels; y increases downward." },
+                      width: { type: "integer", minimum: 1, description: "Destination width span; the layer and mask are fit into this box." },
+                      height: { type: "integer", minimum: 1, description: "Destination height span; the layer and mask are fit into this box." },
                     },
                     required: ["x", "y", "width", "height"],
                     additionalProperties: false,
                     description:
-                      "Destination rectangle in base pixels; must fit inside the base. Derive from verified mask bounds (e.g. x=100..549, y=235..414 -> x=100, y=235, width=450, height=180).",
+                      "Destination rectangle in output-canvas pixels; must fit inside the canvas. Required unless split is set (split auto-places the layer in the second section). Derive from verified mask bounds (e.g. x=100..549, y=235..414 -> x=100, y=235, width=450, height=180).",
+                  },
+                  clip_mask: {
+                    type: "string",
+                    description:
+                      "Optional white-on-black destination clip mask for this layer, same size as the output canvas (white allows, black hides). Overrides top-level clip_mask. Relative to the session directory.",
+                  },
+                  fit: {
+                    type: "string",
+                    enum: ["stretch", "cover", "contain"],
+                    description: "Optional fit override for this layer (default top-level fit).",
+                  },
+                  anchor: {
+                    type: "string",
+                    enum: [
+                      "center",
+                      "top",
+                      "bottom",
+                      "left",
+                      "right",
+                      "top-left",
+                      "top-right",
+                      "bottom-left",
+                      "bottom-right",
+                    ],
+                    description: "Optional anchor override for this layer.",
                   },
                   flip: {
                     type: "string",
@@ -2334,7 +2421,7 @@ export default Plugin.define({
                       "Gaussian blur radius in destination pixels applied to the layer mask edge. Default 0.",
                   },
                 },
-                required: ["image", "box"],
+                required: ["image"],
                 additionalProperties: false,
               },
             },
@@ -2348,8 +2435,9 @@ export default Plugin.define({
           additionalProperties: false,
         },
         options: { codemode: true },
-        execute: async (raw) => {
+        execute: async (raw, context) => {
           const input = raw as Record<string, unknown>
+          const splitMode = input.split ? (String(input.split) as CompositeSplit) : undefined
           const rawLayers = Array.isArray(input.layers)
             ? (input.layers as Array<Record<string, unknown>>)
             : []
@@ -2358,16 +2446,27 @@ export default Plugin.define({
               layer.box && typeof layer.box === "object"
                 ? (layer.box as Record<string, unknown>)
                 : undefined
-            if (!box) throw new Error(`layer ${index + 1} needs a box {x, y, width, height}.`)
+            if (!box && !splitMode) {
+              throw new Error(
+                `layer ${index + 1} needs a box {x, y, width, height} unless split is set.`,
+              )
+            }
             return {
               image: String(layer.image ?? ""),
               ...(layer.mask ? { mask: String(layer.mask) } : {}),
-              box: {
-                x: Number(box.x),
-                y: Number(box.y),
-                width: Number(box.width),
-                height: Number(box.height),
-              },
+              ...(layer.clip_mask ? { clipMask: String(layer.clip_mask) } : {}),
+              ...(layer.fit ? { fit: String(layer.fit) as CompositeFit } : {}),
+              ...(layer.anchor ? { anchor: String(layer.anchor) as CropAnchor } : {}),
+              ...(box && !splitMode
+                ? {
+                    box: {
+                      x: Number(box.x),
+                      y: Number(box.y),
+                      width: Number(box.width),
+                      height: Number(box.height),
+                    },
+                  }
+                : {}),
               ...(layer.flip ? { flip: String(layer.flip) as "horizontal" | "vertical" | "both" } : {}),
               ...(typeof layer.rotate === "number" ? { rotate: layer.rotate } : {}),
               feather: typeof layer.feather === "number" ? layer.feather : undefined,
@@ -2376,18 +2475,43 @@ export default Plugin.define({
           const result = await composite(cfg, sessionDir, {
             from: String(input.from ?? ""),
             layers,
+            width: typeof input.width === "number" ? input.width : undefined,
+            height: typeof input.height === "number" ? input.height : undefined,
+            fit: input.fit ? (String(input.fit) as CompositeFit) : undefined,
+            anchor: input.anchor ? (String(input.anchor) as CropAnchor) : undefined,
+            split: splitMode,
+            splitRatio: typeof input.split_ratio === "number" ? input.split_ratio : undefined,
+            clipMask: input.clip_mask ? String(input.clip_mask) : undefined,
             path: input.path ? String(input.path) : undefined,
           })
           recordMutation(context as { sessionID?: string }, "composite")
           const seconds = (result.durationMs / 1000).toFixed(1)
-          const lines = [
-            `Composited ${result.layers.length} layer(s) onto ${result.width}x${result.height} in ${seconds}s.`,
-            `Base: ${result.from}`,
-          ]
+          const header =
+            result.sourceWidth !== undefined &&
+            (result.sourceWidth !== result.width || result.sourceHeight !== result.height)
+              ? `Composited ${result.layers.length} layer(s) onto ${result.width}x${result.height} (from ${result.sourceWidth}x${result.sourceHeight}) in ${seconds}s.`
+              : `Composited ${result.layers.length} layer(s) onto ${result.width}x${result.height} in ${seconds}s.`
+          const lines = [header, `Base: ${result.from}`]
+          if (result.split) {
+            const s = result.split
+            lines.push(
+              `Split: ${s.direction} | ratio ${s.ratio} | first x=${s.firstBox.x}, y=${s.firstBox.y}, ${s.firstBox.width}x${s.firstBox.height} | second x=${s.secondBox.x}, y=${s.secondBox.y}, ${s.secondBox.width}x${s.secondBox.height}`,
+            )
+          }
+          if (result.fit && result.fit !== "stretch") {
+            lines.push(`Fit: ${result.fit} | anchor ${result.anchor ?? "center"}`)
+          }
           result.layers.forEach((layer, index) => {
-            const maskNote = layer.mask
-              ? `mask ${basename(layer.mask)} (feather ${layer.feather}px)`
-              : "full opacity"
+            const layerFit = layer.fit ?? result.fit ?? "stretch"
+            const layerAnchor = layer.anchor ?? result.anchor ?? "center"
+            const bits = [
+              layer.mask
+                ? `mask ${basename(layer.mask)} (white shows, black hides)`
+                : "full opacity",
+              layer.clipMask ? `clip ${basename(layer.clipMask)}` : "",
+              layerFit !== "stretch" ? `fit ${layerFit}/${layerAnchor}` : "",
+              layer.feather ? `feather ${layer.feather}px` : "",
+            ].filter(Boolean)
             const transform = [
               layer.flip ? `flip ${layer.flip}` : "",
               layer.rotate ? `rotate ${layer.rotate}° CW` : "",
@@ -2395,7 +2519,7 @@ export default Plugin.define({
               .filter(Boolean)
               .join(", ")
             lines.push(
-              `Layer ${index + 1}: ${basename(layer.image)} (${layer.imageWidth}x${layer.imageHeight}) at x=${layer.box.x}, y=${layer.box.y} -> ${layer.box.width}x${layer.box.height}${transform ? ` | ${transform}` : ""} | ${maskNote}`,
+              `Layer ${index + 1}: ${basename(layer.image)} (${layer.imageWidth}x${layer.imageHeight}) at x=${layer.box.x}, y=${layer.box.y} -> ${layer.box.width}x${layer.box.height}${transform ? ` | ${transform}` : ""} | ${bits.join(" | ")}`,
             )
           })
           for (const warning of result.warnings ?? []) lines.push(`Warning: ${warning}`)

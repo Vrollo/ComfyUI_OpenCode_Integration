@@ -273,14 +273,31 @@ export interface CropResult {
 }
 
 export type CompositeFlip = "horizontal" | "vertical" | "both"
+export type CompositeFit = "stretch" | "cover" | "contain"
+export type CompositeSplit = "vertical" | "horizontal"
+
+export interface CompositeSplitLayout {
+  /** vertical = top/bottom halves; horizontal = left/right halves. */
+  direction: CompositeSplit
+  /** Share of the canvas given to the base image (first section); default 0.5. */
+  ratio: number
+  firstBox: CropBox
+  secondBox: CropBox
+}
 
 export interface CompositeLayerInput {
   /** Layer image: PNG path (or its .png.json), relative to `sessionDir`, or "last". */
   image: string
-  /** Destination rectangle in base-image pixels. */
-  box: CropBox
+  /** Destination rectangle in output-canvas pixels. Required unless split mode auto-assigns the second section. */
+  box?: CropBox
   /** Optional white-on-black subject mask, same size as the layer image. */
   mask?: string
+  /** Optional white-on-black destination clip mask, same size as the output canvas. */
+  clipMask?: string
+  /** How the layer fills its box: stretch (default), cover (crop) or contain. */
+  fit?: CompositeFit | "none"
+  /** Anchor for cover/contain fit: center, top, bottom, left, right or combinations. Default center. */
+  anchor?: CropAnchor
   /** Mirror the layer (+ mask) before scaling: horizontal, vertical or both. */
   flip?: CompositeFlip | "none"
   /** Rotate the layer (+ mask) clockwise by degrees before scaling (e.g. 90, 180, 270 or a small tilt). */
@@ -311,6 +328,20 @@ export interface CompositeInput {
   from: string
   /** Layers in paint order (bottom to top). At least one required. */
   layers: CompositeLayerInput[]
+  /** Optional final output width; omit both width/height to keep the base dimensions. */
+  width?: number
+  /** Optional final output height; one side scales the other to preserve the base aspect. */
+  height?: number
+  /** Default fit for base/layers: stretch (backward-compatible), cover or contain. Split defaults to cover. */
+  fit?: CompositeFit | "none"
+  /** Default anchor for cover/contain fit. Default center. */
+  anchor?: CropAnchor
+  /** Two-image split helper: vertical = top/bottom, horizontal = left/right. Base is first image; layers must be one image (second). */
+  split?: CompositeSplit | "none"
+  /** Share of the split canvas given to the base/first image (0.05–0.95; default 0.5). */
+  splitRatio?: number
+  /** Optional destination clip mask applied to all layers unless a layer overrides it (canvas-sized). */
+  clipMask?: string
   /** Internal metadata for comfy_insert_subject; not exposed on comfy_composite. */
   insert?: CompositeInsertInfo
   /** Output path; defaults to <base-dir>/<base-stem>-composite.png. */
@@ -321,6 +352,9 @@ export interface CompositeLayerPlan {
   image: string
   box: CropBox
   mask?: string
+  clipMask?: string
+  fit?: CompositeFit
+  anchor?: CropAnchor
   flip?: CompositeFlip
   rotate?: number
   feather: number
@@ -328,6 +362,8 @@ export interface CompositeLayerPlan {
   imageHeight: number
   maskWidth?: number
   maskHeight?: number
+  clipMaskWidth?: number
+  clipMaskHeight?: number
 }
 
 export interface CompositeResult {
@@ -335,6 +371,12 @@ export interface CompositeResult {
   from: string
   width: number
   height: number
+  sourceWidth?: number
+  sourceHeight?: number
+  fit?: CompositeFit
+  anchor?: CropAnchor
+  split?: CompositeSplitLayout
+  baseBox?: CropBox
   layers: CompositeLayerPlan[]
   warnings?: string[]
   durationMs: number
@@ -767,10 +809,20 @@ export interface RenderMetadata {
   /** Present on composited files: base + placed layer images with optional masks/feather. */
   composite?: {
     from: string
+    /** Final output dimensions when resized/split from the base source size. */
+    width?: number
+    height?: number
+    fit?: CompositeFit
+    anchor?: CropAnchor
+    split?: CompositeSplitLayout
+    baseBox?: { x: number; y: number; width: number; height: number }
     layers: Array<{
       image: string
       box: { x: number; y: number; width: number; height: number }
       mask?: string
+      clipMask?: string
+      fit?: CompositeFit
+      anchor?: CropAnchor
       flip?: CompositeFlip
       rotate?: number
       feather: number
@@ -6176,8 +6228,11 @@ export async function crop(
 
 export interface CompositePlanLayerInput {
   image: string
-  box: CropBox
+  box?: CropBox
   mask?: string
+  clipMask?: string
+  fit?: CompositeFit | "none"
+  anchor?: CropAnchor
   flip?: CompositeFlip | "none"
   rotate?: number
   feather?: number
@@ -6185,17 +6240,102 @@ export interface CompositePlanLayerInput {
   imageHeight: number
   maskWidth?: number
   maskHeight?: number
+  clipMaskWidth?: number
+  clipMaskHeight?: number
+}
+
+/** Resolve final composite output dimensions from base size + optional width/height. */
+export function compositeOutputSize(
+  baseWidth: number,
+  baseHeight: number,
+  width?: number,
+  height?: number,
+): { width: number; height: number } {
+  if (!(baseWidth > 0 && baseHeight > 0)) {
+    throw new Error(`Invalid base size ${baseWidth}x${baseHeight}.`)
+  }
+  const check = (label: string, value: number | undefined): number | undefined => {
+    if (value === undefined) return undefined
+    const rounded = Math.round(Number(value))
+    if (!Number.isFinite(rounded) || rounded < 1 || rounded > 8192) {
+      throw new Error(`${label} must be between 1 and 8192 pixels.`)
+    }
+    return rounded
+  }
+  const requestedWidth = check("width", width)
+  const requestedHeight = check("height", height)
+  let outWidth = baseWidth
+  let outHeight = baseHeight
+  if (requestedWidth !== undefined && requestedHeight !== undefined) {
+    outWidth = requestedWidth
+    outHeight = requestedHeight
+  } else if (requestedWidth !== undefined) {
+    outWidth = requestedWidth
+    outHeight = Math.max(1, Math.round((requestedWidth * baseHeight) / baseWidth))
+  } else if (requestedHeight !== undefined) {
+    outHeight = requestedHeight
+    outWidth = Math.max(1, Math.round((requestedHeight * baseWidth) / baseHeight))
+  }
+  if (outWidth > 8192 || outHeight > 8192) {
+    throw new Error(`Output size ${outWidth}x${outHeight} exceeds 8192 pixels.`)
+  }
+  return { width: outWidth, height: outHeight }
+}
+
+/** Compute first/second section boxes for the two-image split helper. */
+export function compositeSplitLayout(
+  canvasWidth: number,
+  canvasHeight: number,
+  direction?: CompositeSplit | "none",
+  ratio?: number,
+): CompositeSplitLayout | undefined {
+  if (direction === undefined || direction === "none") return undefined
+  if (direction !== "vertical" && direction !== "horizontal") {
+    throw new Error('split must be "vertical" (top/bottom) or "horizontal" (left/right).')
+  }
+  if (!(canvasWidth > 0 && canvasHeight > 0)) {
+    throw new Error(`Invalid canvas size ${canvasWidth}x${canvasHeight}.`)
+  }
+  const raw = ratio === undefined ? 0.5 : Number(ratio)
+  if (!Number.isFinite(raw) || raw < 0.05 || raw > 0.95) {
+    throw new Error("split_ratio must be between 0.05 and 0.95.")
+  }
+  const roundedRatio = Math.round(raw * 1000) / 1000
+  if (direction === "vertical") {
+    const firstHeight = Math.max(1, Math.min(canvasHeight - 1, Math.round(canvasHeight * roundedRatio)))
+    if (firstHeight <= 0 || firstHeight >= canvasHeight) {
+      throw new Error("split_ratio leaves an empty split section.")
+    }
+    return {
+      direction,
+      ratio: roundedRatio,
+      firstBox: { x: 0, y: 0, width: canvasWidth, height: firstHeight },
+      secondBox: { x: 0, y: firstHeight, width: canvasWidth, height: canvasHeight - firstHeight },
+    }
+  }
+  const firstWidth = Math.max(1, Math.min(canvasWidth - 1, Math.round(canvasWidth * roundedRatio)))
+  if (firstWidth <= 0 || firstWidth >= canvasWidth) {
+    throw new Error("split_ratio leaves an empty split section.")
+  }
+  return {
+    direction,
+    ratio: roundedRatio,
+    firstBox: { x: 0, y: 0, width: firstWidth, height: canvasHeight },
+    secondBox: { x: firstWidth, y: 0, width: canvasWidth - firstWidth, height: canvasHeight },
+  }
 }
 
 /**
- * Validate placed-layer composite geometry against the base image: boxes must
- * be positive and fit inside the base, feather must be 0–256, and a mask must
- * match its layer image's source size.
+ * Validate placed-layer composite geometry against the output canvas: boxes
+ * must be positive and fit inside the canvas, feather must be 0–256, masks must
+ * match the layer source size and clip masks must match the canvas size.
+ * When split is set, a single layer fills the second half automatically.
  */
 export function compositeGeometry(
   baseWidth: number,
   baseHeight: number,
   layers: CompositePlanLayerInput[],
+  options?: { split?: CompositeSplit | "none"; splitRatio?: number },
 ): CompositeLayerPlan[] {
   if (!(baseWidth > 0 && baseHeight > 0)) {
     throw new Error(`Invalid base size ${baseWidth}x${baseHeight}.`)
@@ -6203,15 +6343,22 @@ export function compositeGeometry(
   if (!Array.isArray(layers) || layers.length === 0) {
     throw new Error("composite needs at least one layer.")
   }
+  const split = compositeSplitLayout(baseWidth, baseHeight, options?.split, options?.splitRatio)
+  if (split && layers.length !== 1) {
+    throw new Error(
+      "split is a two-image helper: from is the first image and layers must contain exactly one second image.",
+    )
+  }
   return layers.map((layer, index) => {
     const label = `layer ${index + 1}`
     if (!layer || typeof layer !== "object") {
       throw new Error(`${label} must be an object.`)
     }
-    if (!layer.box || typeof layer.box !== "object") {
-      throw new Error(`${label} needs a box {x, y, width, height}.`)
+    const layerBox = split ? split.secondBox : layer.box
+    if (!layerBox || typeof layerBox !== "object") {
+      throw new Error(`${label} needs a box {x, y, width, height} (or use split).`)
     }
-    const raw = layer.box
+    const raw = layerBox
     if (![raw.x, raw.y, raw.width, raw.height].every((value) => Number.isFinite(value))) {
       throw new Error(`${label} box needs numeric x, y, width and height.`)
     }
@@ -6224,9 +6371,18 @@ export function compositeGeometry(
     }
     if (x < 0 || y < 0 || x + width > baseWidth || y + height > baseHeight) {
       throw new Error(
-        `${label} box x=${x}, y=${y}, width=${width}, height=${height} must fit inside the ${baseWidth}x${baseHeight} base.`,
+        `${label} box x=${x}, y=${y}, width=${width}, height=${height} must fit inside the ${baseWidth}x${baseHeight} canvas.`,
       )
     }
+    const rawFit = layer.fit === undefined || layer.fit === "none" ? undefined : String(layer.fit).toLowerCase()
+    if (rawFit !== undefined && !["stretch", "cover", "contain"].includes(rawFit)) {
+      throw new Error(`${label} fit must be stretch, cover, contain or none.`)
+    }
+    const fit = rawFit === "stretch" ? undefined : (rawFit as CompositeFit | undefined)
+    if (layer.anchor !== undefined && !CROP_ANCHORS.has(layer.anchor)) {
+      throw new Error(`${label} anchor "${String(layer.anchor)}" is not supported.`)
+    }
+    const anchor = layer.anchor && layer.anchor !== "center" ? layer.anchor : undefined
     const rawFlip = layer.flip === undefined ? "none" : String(layer.flip).toLowerCase()
     if (!["none", "horizontal", "vertical", "both"].includes(rawFlip)) {
       throw new Error(`${label} flip must be none, horizontal, vertical or both.`)
@@ -6255,16 +6411,34 @@ export function compositeGeometry(
         )
       }
     }
+    if (layer.clipMask) {
+      if (
+        !(layer.clipMaskWidth && layer.clipMaskHeight && layer.clipMaskWidth > 0 && layer.clipMaskHeight > 0)
+      ) {
+        throw new Error(`${label} clip mask is not a valid PNG.`)
+      }
+      if (layer.clipMaskWidth !== baseWidth || layer.clipMaskHeight !== baseHeight) {
+        throw new Error(
+          `${label} clip mask is ${layer.clipMaskWidth}x${layer.clipMaskHeight} but the output canvas is ${baseWidth}x${baseHeight}; clip_mask must match the output canvas size.`,
+        )
+      }
+    }
     return {
       image: layer.image,
       box: { x, y, width, height },
       ...(layer.mask ? { mask: layer.mask } : {}),
+      ...(layer.clipMask ? { clipMask: layer.clipMask } : {}),
+      ...(fit ? { fit } : {}),
+      ...(anchor ? { anchor } : {}),
       ...(flip ? { flip } : {}),
       ...(rotate ? { rotate } : {}),
       feather: Math.round(rawFeather),
       imageWidth: layer.imageWidth,
       imageHeight: layer.imageHeight,
       ...(layer.mask ? { maskWidth: layer.maskWidth, maskHeight: layer.maskHeight } : {}),
+      ...(layer.clipMask
+        ? { clipMaskWidth: layer.clipMaskWidth, clipMaskHeight: layer.clipMaskHeight }
+        : {}),
     }
   })
 }
@@ -6408,14 +6582,29 @@ export function subjectTilePlan(
 
 const COMPOSITE_SCRIPT = `
 import sys, json
-from PIL import Image, ImageFilter
+from PIL import Image, ImageFilter, ImageChops
 base_path, dst_path, layers_json = sys.argv[1:4]
 layers = json.loads(layers_json)
+config = json.loads(sys.argv[4]) if len(sys.argv) > 4 else {}
 base = Image.open(base_path)
 has_alpha = base.mode in ("RGBA", "LA") or (base.mode == "P" and "transparency" in base.info)
-canvas = base.convert("RGBA")
 Resampling = getattr(Image, "Resampling", Image)
 Transpose = getattr(Image, "Transpose", Image)
+
+def anchor_offsets(extra_w, extra_h, anchor):
+    if "left" in anchor:
+        ax = 0
+    elif "right" in anchor:
+        ax = extra_w
+    else:
+        ax = int(round(extra_w / 2))
+    if "top" in anchor:
+        ay = 0
+    elif "bottom" in anchor:
+        ay = extra_h
+    else:
+        ay = int(round(extra_h / 2))
+    return ax, ay
 
 def transform_pair(im, mask, flip, rotate):
     if flip in ("horizontal", "both"):
@@ -6439,6 +6628,54 @@ def transform_pair(im, mask, flip, rotate):
                 mask = mask.rotate(-deg, expand=True, resample=Resampling.BICUBIC, fillcolor=0)
     return im, mask
 
+def fit_pair(im, mask, w, h, fit, anchor):
+    """Return (image, mask, offset_x, offset_y) so image fits inside a w x h box."""
+    fit = fit or "stretch"
+    anchor = anchor or "center"
+    sw, sh = im.size
+    if fit == "stretch":
+        if im.size != (w, h):
+            im = im.resize((w, h), Resampling.LANCZOS)
+            if mask is not None:
+                mask = mask.resize((w, h), Resampling.LANCZOS)
+        return im, mask, 0, 0
+    if fit == "cover":
+        scale = max(w / max(1, sw), h / max(1, sh))
+        nw = max(w, int(round(sw * scale)))
+        nh = max(h, int(round(sh * scale)))
+        if (nw, nh) != im.size:
+            im = im.resize((nw, nh), Resampling.LANCZOS)
+            if mask is not None:
+                mask = mask.resize((nw, nh), Resampling.LANCZOS)
+        ox, oy = anchor_offsets(nw - w, nh - h, anchor)
+        if ox != 0 or oy != 0 or (nw, nh) != (w, h):
+            im = im.crop((ox, oy, ox + w, oy + h))
+            if mask is not None:
+                mask = mask.crop((ox, oy, ox + w, oy + h))
+        return im, mask, 0, 0
+    # contain
+    scale = min(w / max(1, sw), h / max(1, sh))
+    nw = max(1, min(w, int(round(sw * scale))))
+    nh = max(1, min(h, int(round(sh * scale))))
+    if (nw, nh) != im.size:
+        im = im.resize((nw, nh), Resampling.LANCZOS)
+        if mask is not None:
+            mask = mask.resize((nw, nh), Resampling.LANCZOS)
+    ox, oy = anchor_offsets(w - nw, h - nh, anchor)
+    return im, mask, ox, oy
+
+canvas_cfg = config.get("canvas", {})
+base_cfg = config.get("base", {})
+canvas_w = int(canvas_cfg.get("width") or base.size[0])
+canvas_h = int(canvas_cfg.get("height") or base.size[1])
+base_box = base_cfg.get("box") or {"x": 0, "y": 0, "width": canvas_w, "height": canvas_h}
+bx, by, bw, bh = (int(base_box[k]) for k in ("x", "y", "width", "height"))
+base_fit = base_cfg.get("fit") or "stretch"
+base_anchor = base_cfg.get("anchor") or "center"
+base_im, _, base_ox, base_oy = fit_pair(base.convert("RGBA"), None, bw, bh, base_fit, base_anchor)
+canvas = Image.new("RGBA", (canvas_w, canvas_h), (0, 0, 0, 0))
+canvas.alpha_composite(base_im, dest=(bx + base_ox, by + base_oy))
+
 warnings = []
 for index, layer in enumerate(layers, 1):
     box = layer["box"]
@@ -6458,16 +6695,40 @@ for index, layer in enumerate(layers, 1):
                 % (index, coverage * 100)
             )
     im, mask = transform_pair(im, mask, layer.get("flip"), float(layer.get("rotate", 0) or 0))
-    if im.size != (w, h):
-        im = im.resize((w, h), Resampling.LANCZOS)
-    if mask is not None:
-        if mask.size != (w, h):
-            mask = mask.resize((w, h), Resampling.LANCZOS)
-        feather = float(layer.get("feather", 0) or 0)
-        if feather > 0:
-            mask = mask.filter(ImageFilter.GaussianBlur(feather))
-        im.putalpha(mask)
-    canvas.alpha_composite(im, dest=(x, y))
+    fit = layer.get("fit") or "stretch"
+    anchor = layer.get("anchor") or "center"
+    fitted_im, fitted_mask, ox, oy = fit_pair(im, mask, w, h, fit, anchor)
+
+    clip = None
+    clip_path = layer.get("clipMask")
+    if clip_path:
+        clip = Image.open(clip_path).convert("L")
+        if clip.size != (canvas_w, canvas_h):
+            raise SystemExit(
+                "layer %d clip mask is %dx%d but the output canvas is %dx%d"
+                % (index, clip.size[0], clip.size[1], canvas_w, canvas_h)
+            )
+        clip = clip.crop((x, y, x + w, y + h))
+
+    alpha = Image.new("L", (w, h), 0)
+    if fitted_mask is not None:
+        alpha.paste(fitted_mask, (ox, oy))
+    else:
+        alpha.paste(fitted_im.getchannel("A"), (ox, oy))
+    if clip is not None:
+        alpha = ImageChops.multiply(alpha, clip)
+    feather = float(layer.get("feather", 0) or 0)
+    if (fitted_mask is not None or clip is not None or ox != 0 or oy != 0) and feather > 0:
+        alpha = alpha.filter(ImageFilter.GaussianBlur(feather))
+
+    if fitted_mask is not None or clip is not None or ox != 0 or oy != 0:
+        boxed_im = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        boxed_im.alpha_composite(fitted_im, dest=(ox, oy))
+        boxed_im.putalpha(alpha)
+    else:
+        boxed_im = fitted_im
+    canvas.alpha_composite(boxed_im, dest=(x, y))
+
 out = canvas if has_alpha else canvas.convert("RGB")
 out.save(dst_path)
 print(json.dumps({"width": canvas.size[0], "height": canvas.size[1], "warnings": warnings}))
@@ -6475,9 +6736,11 @@ print(json.dumps({"width": canvas.size[0], "height": canvas.size[1], "warnings":
 
 /**
  * Composite placed layer images onto a base image locally with PIL (no model
- * or server). Each layer is scaled to its destination box and alpha-composited
- * using its optional subject mask (same source size as the layer image) with
- * optional Gaussian feather; the base dimensions are preserved.
+ * or server). Each layer is scaled to its destination box (stretch/cover/contain
+ * with anchor) and alpha-composited using its optional subject mask and/or
+ * canvas-sized destination clip mask with optional Gaussian feather. Optional
+ * width/height define the final canvas; split is a two-image vertical/horizontal
+ * helper (base = first section, single layer = second section).
  */
 export async function composite(
   cfg: ComfyConfig,
@@ -6491,6 +6754,52 @@ export async function composite(
   if (!Array.isArray(input.layers) || input.layers.length === 0) {
     throw new Error("composite needs at least one layer.")
   }
+  const outputSize = compositeOutputSize(
+    sourceSize.width,
+    sourceSize.height,
+    input.width,
+    input.height,
+  )
+  const splitDirection = input.split && input.split !== "none" ? input.split : undefined
+  if (splitDirection !== undefined && splitDirection !== "vertical" && splitDirection !== "horizontal") {
+    throw new Error('split must be "vertical" (top/bottom) or "horizontal" (left/right).')
+  }
+  const splitLayout = compositeSplitLayout(
+    outputSize.width,
+    outputSize.height,
+    splitDirection,
+    input.splitRatio,
+  )
+  if (splitLayout && input.layers.length !== 1) {
+    throw new Error(
+      "split is a two-image helper: from is the first image and layers must contain exactly one second image.",
+    )
+  }
+  const rawFit = input.fit === undefined || input.fit === "none" ? undefined : String(input.fit).toLowerCase()
+  if (rawFit !== undefined && !["stretch", "cover", "contain"].includes(rawFit)) {
+    throw new Error('fit must be "stretch", "cover" or "contain".')
+  }
+  const defaultFit: CompositeFit = (rawFit as CompositeFit | undefined) ?? (splitLayout ? "cover" : "stretch")
+  if (input.anchor !== undefined && !CROP_ANCHORS.has(input.anchor)) {
+    throw new Error(`Unknown anchor "${String(input.anchor)}".`)
+  }
+  const defaultAnchor: CropAnchor = input.anchor ?? "center"
+
+  let commonClip:
+    | { path: string; width: number; height: number }
+    | undefined
+  if (input.clipMask?.trim()) {
+    const clipPath = resolveImageSource(sessionDir, input.clipMask, "clip mask")
+    const clipSize = pngSize(readFileSync(clipPath))
+    if (!clipSize) throw new Error(`Not a PNG: ${clipPath}`)
+    if (clipSize.width !== outputSize.width || clipSize.height !== outputSize.height) {
+      throw new Error(
+        `Top-level clip mask is ${clipSize.width}x${clipSize.height} but the output canvas is ${outputSize.width}x${outputSize.height}; clip_mask must match the output canvas size.`,
+      )
+    }
+    commonClip = { path: clipPath, width: clipSize.width, height: clipSize.height }
+  }
+
   const resolvedLayers: CompositePlanLayerInput[] = input.layers.map((layer, index) => {
     const label = `layer ${index + 1}`
     if (!layer || typeof layer !== "object") throw new Error(`${label} must be an object.`)
@@ -6505,19 +6814,46 @@ export async function composite(
       maskSize = pngSize(readFileSync(maskPath))
       if (!maskSize) throw new Error(`Not a PNG: ${maskPath}`)
     }
+    let clip: { path: string; width: number; height: number } | undefined = commonClip
+    if (layer.clipMask?.trim()) {
+      const clipPath = resolveImageSource(sessionDir, layer.clipMask, "clip mask")
+      const clipSize = pngSize(readFileSync(clipPath))
+      if (!clipSize) throw new Error(`Not a PNG: ${clipPath}`)
+      if (clipSize.width !== outputSize.width || clipSize.height !== outputSize.height) {
+        throw new Error(
+          `${label} clip mask is ${clipSize.width}x${clipSize.height} but the output canvas is ${outputSize.width}x${outputSize.height}; clip_mask must match the output canvas size.`,
+        )
+      }
+      clip = { path: clipPath, width: clipSize.width, height: clipSize.height }
+    }
+    const layerFit =
+      layer.fit && layer.fit !== "none"
+        ? String(layer.fit).toLowerCase()
+        : defaultFit
+    const layerAnchor = layer.anchor ?? defaultAnchor
     return {
       image: imagePath,
-      box: layer.box,
+      ...(splitLayout ? {} : { box: layer.box }),
       ...(maskPath ? { mask: maskPath } : {}),
+      ...(clip ? { clipMask: clip.path } : {}),
+      fit: layerFit as CompositeFit,
+      anchor: layerAnchor,
       ...(layer.flip ? { flip: layer.flip } : {}),
       ...(layer.rotate !== undefined ? { rotate: layer.rotate } : {}),
       feather: layer.feather,
       imageWidth: imageSize.width,
       imageHeight: imageSize.height,
       ...(maskSize ? { maskWidth: maskSize.width, maskHeight: maskSize.height } : {}),
+      ...(clip ? { clipMaskWidth: clip.width, clipMaskHeight: clip.height } : {}),
     }
   })
-  const plan = compositeGeometry(sourceSize.width, sourceSize.height, resolvedLayers)
+  const plan = compositeGeometry(outputSize.width, outputSize.height, resolvedLayers, {
+    split: splitLayout?.direction,
+    splitRatio: input.splitRatio,
+  })
+  const baseBox: CropBox = splitLayout
+    ? splitLayout.firstBox
+    : { x: 0, y: 0, width: outputSize.width, height: outputSize.height }
 
   const stem = basename(sourcePath).replace(/\.png$/i, "")
   const target = input.path
@@ -6528,7 +6864,11 @@ export async function composite(
   const finalPath = extname(target) ? target : `${target}.png`
   const inputs = [
     sourcePath,
-    ...plan.flatMap((layer) => [layer.image, ...(layer.mask ? [layer.mask] : [])]),
+    ...plan.flatMap((layer) => [
+      layer.image,
+      ...(layer.mask ? [layer.mask] : []),
+      ...(layer.clipMask ? [layer.clipMask] : []),
+    ]),
   ]
   if (inputs.some((path) => resolve(path) === resolve(finalPath))) {
     throw new Error("Composite output would overwrite an input image; pass a different path.")
@@ -6538,30 +6878,50 @@ export async function composite(
   const scriptLayers = plan.map((layer) => ({
     image: layer.image,
     ...(layer.mask ? { mask: layer.mask } : {}),
+    ...(layer.clipMask ? { clipMask: layer.clipMask } : {}),
     box: layer.box,
+    ...(layer.fit ? { fit: layer.fit } : {}),
+    ...(layer.anchor ? { anchor: layer.anchor } : {}),
     ...(layer.flip ? { flip: layer.flip } : {}),
     ...(layer.rotate !== undefined ? { rotate: layer.rotate } : {}),
     feather: layer.feather,
   }))
+  const scriptConfig = {
+    canvas: { width: outputSize.width, height: outputSize.height },
+    base: { box: baseBox, fit: defaultFit, anchor: defaultAnchor },
+    ...(splitLayout ? { split: splitLayout } : {}),
+  }
   let warnings: string[] = []
   try {
     const stdout = execFileSync(
       cfg.python,
-      ["-c", COMPOSITE_SCRIPT, sourcePath, finalPath, JSON.stringify(scriptLayers)],
+      [
+        "-c",
+        COMPOSITE_SCRIPT,
+        sourcePath,
+        finalPath,
+        JSON.stringify(scriptLayers),
+        JSON.stringify(scriptConfig),
+      ],
       { encoding: "utf8", timeout: 120_000 },
     )
     try {
       const parsed = JSON.parse(stdout.trim()) as { warnings?: unknown }
       if (Array.isArray(parsed.warnings)) warnings = parsed.warnings.map(String)
     } catch {
-      // Output is saved; only the mask coverage warning is unavailable.
+      // Output is saved; only mask coverage warnings are unavailable.
     }
   } catch (error) {
     throw new Error(`Composite failed (${cfg.python} + PIL): ${(error as Error).message}`)
   }
 
-  const outSize = pngSize(readFileSync(finalPath)) ?? sourceSize
+  const outSize = pngSize(readFileSync(finalPath)) ?? outputSize
   const sourceMeta = readRenderInfo(sourcePath)
+  const outputRequested =
+    input.width !== undefined ||
+    input.height !== undefined ||
+    outSize.width !== sourceSize.width ||
+    outSize.height !== sourceSize.height
   const metadata: RenderMetadata = {
     version: 1,
     createdAt: Date.now(),
@@ -6581,10 +6941,20 @@ export async function composite(
     kind: "composite",
     composite: {
       from: sourcePath,
+      ...(outputRequested ? { width: outSize.width, height: outSize.height } : {}),
+      ...(defaultFit !== "stretch" ? { fit: defaultFit } : {}),
+      ...(defaultAnchor !== "center" ? { anchor: defaultAnchor } : {}),
+      ...(splitLayout ? { split: splitLayout } : {}),
+      ...(splitLayout || defaultFit !== "stretch" || defaultAnchor !== "center"
+        ? { baseBox }
+        : {}),
       layers: plan.map((layer) => ({
         image: layer.image,
         box: layer.box,
         ...(layer.mask ? { mask: layer.mask } : {}),
+        ...(layer.clipMask ? { clipMask: layer.clipMask } : {}),
+        ...(layer.fit ? { fit: layer.fit } : {}),
+        ...(layer.anchor ? { anchor: layer.anchor } : {}),
         ...(layer.flip ? { flip: layer.flip } : {}),
         ...(layer.rotate !== undefined ? { rotate: layer.rotate } : {}),
         feather: layer.feather,
@@ -6599,6 +6969,12 @@ export async function composite(
     from: sourcePath,
     width: outSize.width,
     height: outSize.height,
+    sourceWidth: sourceSize.width,
+    sourceHeight: sourceSize.height,
+    fit: defaultFit,
+    anchor: defaultAnchor,
+    ...(splitLayout ? { split: splitLayout } : {}),
+    baseBox,
     layers: plan,
     ...(warnings.length ? { warnings } : {}),
     durationMs: Date.now() - started,

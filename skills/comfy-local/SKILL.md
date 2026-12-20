@@ -29,7 +29,7 @@ below the best hosted ones but cost nothing after setup.
 | `comfy_pixelate` | True pixel art: logical grid + palette + nearest-neighbour; no model load. |
 | `comfy_posterize` | Full-resolution colour bands: levels/palette + optional dither/edges; no model load. |
 | `comfy_crop` | Local crop/scale for poster/flyer framing: box or aspect+anchor, optional output size. |
-| `comfy_composite` | Local PIL placed/masked layer compositor: scale each layer to a destination box, alpha-composite with optional subject mask and Gaussian feather; preserves base size; no model load. |
+| `comfy_composite` | Local PIL layer compositor: placed boxes, optional final `width`/`height`, `fit` (`stretch`/`cover`/`contain`) + `anchor`, subject masks, canvas-sized destination `clip_mask`, `flip`/`rotate`/feather, and two-image `split` (`vertical`/`horizontal`) helper; no model load. |
 | `comfy_subject_tile` | Subject-tile fallback stage 1: compute target mask bounds + model-safe tile size, generate standalone subject candidates (default 3) with inline previews; no compositing. |
 | `comfy_insert_subject` | Subject-tile fallback stage 2: auto-segment the chosen tile's subject (or validate supplied `subject_mask`), refuse >85% coverage, then composite only the masked subject into the target box with `composite.insert` metadata. |
 | `comfy_mask` | Local PIL **coordinate** mask drawer (does NOT detect objects): boxes/ellipses/polygons, add/subtract, base, union, invert/grow/feather, plus labeled coordinate-grid preview (`grid: true`); only for exact known pixel coords/refinement. |
@@ -126,11 +126,15 @@ below the best hosted ones but cost nothing after setup.
   base + chosen tile/mask with new `box`/`flip`/`rotate` — never composite over
   the flattened result.
 - **Placed/masked layers:** never merge/composite images with Python/PIL
-  scripts — use `comfy_composite({ from, layers: [{ image, box: {x,y,width,height}, mask?, feather? }], path? })`.
-  Boxes are in base pixels and must fit inside the base; a mask must be the same
-  source size as its layer image (white shows the layer, black hides it). Do a
-  requested composite step, report the path, and stop unless more layers were
-  requested; never auto-chain unrelated edits.
+  scripts — use `comfy_composite({ from, layers: [{ image, box?, mask?, clip_mask?, fit?, anchor?, flip?, rotate?, feather? }], width?, height?, fit?, anchor?, split?, split_ratio?, clip_mask?, path? })`.
+  Boxes are in output-canvas pixels and must fit inside the canvas; a mask must
+  be the same source size as its layer image (white shows the layer, black hides
+  it); a destination `clip_mask` must match the output canvas size. Use `split:
+  "vertical"|"horizontal"` for a two-image top/bottom or left/right split
+  (`from` = first image, exactly one layer = second image, boxes auto, default
+  cover) and `width`/`height` for a final output size. Do a requested composite
+  step, report the path, and stop unless more layers were requested; never
+  auto-chain unrelated edits.
 - **Checking an existing image:** locate it with
   `comfy_list({ query: "<filename or prompt fragment>" })` or
   `comfy_metadata({ file: "<exact path or bare filename>" })`. If a path isn't
@@ -407,29 +411,38 @@ local crop/scale helper for posters and flyers: exact `box` or aspect ratio (`4:
 then optional output width/height (one side preserves crop ratio; both resize
 exactly). No model/server; `kind: "crop"` is refused by `replay_from`.
 
-`comfy_composite({ from, layers: [{image, box:{x,y,width,height}, mask?, flip?, rotate?, feather?}], path? })`
+`comfy_composite({ from, layers: [{image, box?, mask?, clip_mask?, fit?, anchor?, flip?, rotate?, feather?}], width?, height?, fit?, anchor?, split?, split_ratio?, clip_mask?, path? })`
 places one or more layer images onto a base image locally in PIL (no model or
-server). Each layer can be mirrored (`flip`: `horizontal`/`vertical`/`both`) and
-rotated clockwise (`rotate` degrees) before scaling (Lanczos) to its destination
-`box` in base pixels, then alpha-composited in paint order using its optional
-same-source-size white-on-black `mask` (white shows the layer; omit to use the
-layer's own alpha/full opacity), with optional Gaussian `feather` (0–256 px) on
-the mask edge to soften seams. The base dimensions are preserved and pixels
-outside the layers stay untouched. Use it for masked subject-tile insertion
-(e.g. paste a 450×180 subject + its mask at the verified mask bounds box) and
-split-image merges; never use Python/PIL merge scripts. For subject tiles,
-generate `count: 3` candidate tiles with `comfy_generate`, show previews and let
-the user pick before masking/compositing. Use `flip: "horizontal"` to fix a
-reversed subject instead of regenerating; move/resize by changing `box`; to
-revise an existing composite use `comfy_metadata` to recover `composite.from`
-and layer paths and re-run from the original base — never composite on the
-flattened result. Validation errors for out-of-base boxes, size-mismatched
-masks, bad flip/rotate or feather outside 0–256; output defaults to
+server). Each layer is mirrored (`flip`: `horizontal`/`vertical`/`both`) and/or
+rotated clockwise (`rotate`), then fit (`fit`: `stretch` default, `cover` crop
+to fill, or `contain` letterbox; anchored by `anchor`: center/top/bottom/left/
+right/combinations) into its destination `box` in output-canvas pixels, and
+alpha-composited in paint order using its optional same-source-size
+white-on-black subject `mask` and/or canvas-sized destination `clip_mask` (white
+shows/allows, black hides), with optional Gaussian `feather` (0–256 px). Top-
+level `width`/`height` set an optional final canvas (one side preserves base
+aspect); the base is fit to it (or to the first split section) using
+`fit`/`anchor`. `split: "vertical"` (top/bottom) or `"horizontal"`
+(left/right) is a two-image helper: `from` is the first image, `layers` must
+contain exactly one second image, boxes are auto-computed, `split_ratio` sets
+the first share (default 0.5), and split defaults to cover-fit. Use it for
+masked subject-tile insertion (e.g. paste a 450×180 subject + its mask at the
+verified mask bounds box), seamless vertical/horizontal split diptychs, and
+resized/clipped composites; never use Python/PIL merge scripts. For subject
+tiles, generate `count: 3` candidate tiles with `comfy_generate`, show previews
+and let the user pick before masking/compositing. Use `flip: "horizontal"` to
+fix a reversed subject instead of regenerating; move/resize by changing `box`;
+to revise an existing composite use `comfy_metadata` to recover
+`composite.from`/layers/split and re-run from the original base — never
+composite on the flattened result. Validation errors for out-of-canvas boxes,
+size-mismatched masks or clip masks, bad fit/anchor/flip/rotate, split with
+wrong layer count, or feather outside 0–256; output defaults to
 `<base-stem>-composite.png` next to the base. Metadata is `kind: "composite"`
-(base + layer paths, boxes, masks, flips, rotations, feather), label
-`COMPOSITE` in `comfy_list`, refused by `replay_from`. Phase 1 supports
-placed/masked layers; split convenience modes, cover-fit and destination clip
-masks remain planned (#42).
+(base, output size, fit/anchor, split boxes, layer paths, boxes, masks, clip
+masks, flips, rotations, feather), label `COMPOSITE` in `comfy_list`, refused
+by `replay_from`. Placed/masked layers, final sizing, cover/contain + anchor,
+destination clip masks and split helpers are implemented (#42); optional
+multi-layer tone/section checks remain unbuilt.
 
 `comfy_subject_tile({ from, mask?, prompt, model?, style?, steps?, seed?, count?, negative_prompt?, path? })`
 is stage 1 of the subject-tile fallback (#43): it reads the verified target mask
@@ -757,11 +770,10 @@ pass (small-subject faces lose their eyes at the 2048 cap; the SDXL inpaint
 checkpoint #1 is now available), a reference-based face/head swap tool
 (`comfy_faceswap`, planned #36, not built yet; face-only default with a
 face+hair option), reference-image-guided masked replacement/insertion
-(planned #38), two-image composite (`comfy_composite`: Phase 1 placed/masked
-layer compositor implemented 2026-12-19 — layer images scaled into destination
-boxes, optional subject masks/feather/flip/rotate, base size preserved,
-metadata/replay handling; split convenience modes, cover-fit/anchor and
-destination clip masks remain planned #42), subject-tile masked insertion fallback (`comfy_subject_tile` +
+(planned #38), two-image composite (`comfy_composite`: phases 1+2 implemented — placed
+boxes/layers, optional final width/height, cover/contain + anchor, destination
+clip masks, vertical/horizontal split helper, masks/feather/flip/rotate,
+metadata/replay handling; optional tone/section checks unbuilt), subject-tile masked insertion fallback (`comfy_subject_tile` +
 `comfy_insert_subject`, implemented #43: after a failed masked edit, compute
 mask bounds + model-safe tile size, generate 3 standalone candidates and wait
 for user choice, auto-segment the chosen tile with `comfy_segment`, then
