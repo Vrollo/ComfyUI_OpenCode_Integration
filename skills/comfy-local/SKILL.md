@@ -59,6 +59,13 @@ nothing after setup.
   call `comfy_show({ file: "<path or filename>" })`; it returns the image inline
   in chat. Do not say you can't display images, open a browser tab, or only
   print the path.
+- **Grid requests:** when the user asks for "the grid", a coordinate grid, a
+  composition grid/guide, or "show me a grid, I want to add masks", call
+  `comfy_mask({ from: "<image path or bare filename>", grid: true, grid_spacing: 100 })`
+  (use the requested spacing when given, e.g. `320`). Never call `comfy_show`
+  for a grid request, never ask a clarifying question instead, and never say
+  there is no grid tool — it returns the labeled coordinate grid preview
+  inline.
 - **Starting the server:** call `comfy_start_server` — never `comfy_generate`
   with a throwaway test prompt just to boot ComfyUI.
 - **Localized edits to an existing image:** when the user asks to add, remove,
@@ -73,19 +80,27 @@ nothing after setup.
   `comfy_remove` for prompt-free removal; describe only the masked replacement
   content and refine the mask if the result drifts. Do not silently generate a
   new whole image or invent a new seed/prompt for the entire scene.
-- **Subject-tile fallback (no repeated masked edits):** if a masked `comfy_edit`
-  for adding a subject shows no clear recognizable subject — plain
-  water/paper/background, empty texture, only a thin line, or a blob/artifact —
-  or the user says the subject is missing/wrong, STOP immediately: do NOT retry
-  `comfy_edit` with another prompt/strength/model/seed. Switch directly to the
-  subject-tile fallback:
+- **Subject-tile fallback (no repeated masked edits):** a masked `comfy_edit`
+  for adding/replacing a subject gets ONE attempt only. If it shows no clear
+  recognizable subject — plain water/paper/background, empty texture, only a
+  thin line, or a blob/artifact — OR the user corrects/rejects the result in ANY
+  way (too large/small, spills outside the mask, floating in the air, wrong
+  position/placement/style/object, doesn't fit, missing, or any other
+  dissatisfaction), that is a FAILED masked edit. STOP immediately: do NOT retry
+  `comfy_edit` with another prompt/strength/model/seed, and do NOT call
+  `comfy_remove` to clean it up/undo it. Do not "try a different approach
+  first". The plugin injects a correction lock and blocks `comfy_edit` and
+  `comfy_remove` for that request; treat the block as the instruction to switch
+  tools. Switch directly to the subject-tile fallback:
   1. Call `comfy_subject_tile({ from: base, mask: verifiedMask, prompt: "<one
      centered subject + source style/medium words + simple background>",
      count: 3 })`. It computes the target box from the verified mask bounds and
      generates 3 standalone tile candidates at a model-safe size matching the
      mask aspect (min side 256, multiples of 16) without modifying the base.
-  2. Show all candidate previews and wait for the user to choose a tile/seed
-     (or request another seed) before any segmentation/compositing.
+  2. All 3 previews are already returned inline by the tool — do NOT call
+     `comfy_show` for each candidate. Summarize them and wait for the user to
+     choose a tile/seed (or request another seed) before any
+     segmentation/compositing.
   3. After the user chooses, call `comfy_insert_subject({ from: base, tile:
      chosenPath, subject: "<short label>" })` to auto-segment the subject on the
      tile with `comfy_segment` (SAM3.1; pass `engine: "grounding-sam2"` if
@@ -422,8 +437,11 @@ generates standalone subject candidates on the local GPU (default `count: 3`,
 inline previews). `model` defaults to the base render's model; write a prompt
 with one centered subject, the source's concrete style/medium words, and simple
 background context. It does NOT modify/composite the base; tiles save under
-`<base-dir>/subject-tiles/` as `<timestamp>-<base-slug>-subject[-NN].png`. Stop
-after showing the previews and wait for the user to pick a tile/seed.
+`<base-dir>/subject-tiles/` as `<timestamp>-<base-slug>-subject[-NN].png`. All
+previews are returned inline — do not call `comfy_show` for each candidate; stop
+and wait for the user to pick a tile/seed. After a masked edit is corrected, the
+plugin's correction lock also blocks `comfy_edit`/`comfy_remove` and redirects
+here.
 
 `comfy_insert_subject({ from, tile, subject, mask?, subject_mask?, engine?, threshold?, refine_iterations?, flip?, rotate?, feather?, path?, auto_start? })`
 is stage 2: it auto-segments `subject` on the chosen tile with `comfy_segment`
@@ -646,16 +664,20 @@ Wired but not yet enabled: MiniMax H3 (files on disk, no graph).
   a subject inside an existing mask, always use `comfy_edit` with that mask
   path on the source image — never `comfy_generate` (no mask support; it
   redraws the whole scene) and never `comfy_reference`.**
-- **Failed masked edit fallback (#43 implemented):** if one `comfy_edit` attempt
-  leaves a mask as empty water/background or an obvious blob (or the user says
-  the subject is missing/wrong), stop retrying seeds, do NOT retry `comfy_edit`,
-  and switch to the subject-tile pipeline: `comfy_subject_tile` computes the
-  mask bounds + model-safe tile size and generates 3 standalone candidate tiles
-  (inline previews, base untouched); show them and wait for the user to choose a
-  tile/seed; then `comfy_insert_subject` segments the chosen tile's subject with
-  `comfy_segment` (refusing empty/>85% masks) and composites only the masked
-  subject into the target box with `composite.insert` metadata. Do not auto-run
-  stage 1 or stage 2 without the user's approval/choice.
+- **Failed masked edit fallback (#43 implemented):** a masked add/replace
+  `comfy_edit` gets ONE attempt. If it leaves a mask as empty water/background
+  or an obvious blob, OR the user corrects/rejects it in ANY way (too
+  large/small, outside the mask, floating, wrong style/position/object, missing,
+  any dissatisfaction), stop retrying and do NOT call `comfy_edit` again or
+  `comfy_remove` to clean it up — the correction lock blocks both. Switch to the
+  subject-tile pipeline: `comfy_subject_tile` computes the mask bounds +
+  model-safe tile size and generates 3 standalone candidate tiles (inline
+  previews, base untouched); wait for the user to choose a tile/seed (no
+  per-candidate `comfy_show` calls); then `comfy_insert_subject` segments the
+  chosen tile's subject with `comfy_segment` (refusing empty/>85% masks) and
+  composites only the masked subject into the target box with
+  `composite.insert` metadata. Do not auto-run stage 1 or stage 2 without the
+  user's approval/choice.
 - **Style fidelity on edits:** read the source metadata (`comfy_metadata`) and
   name its actual medium/style in the replacement prompt. Never rely on "same
   style" alone; FLUX3 falls back to photorealism unless style words are present.

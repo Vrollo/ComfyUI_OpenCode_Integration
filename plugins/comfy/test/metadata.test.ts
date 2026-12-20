@@ -27,6 +27,7 @@ import {
   cropGeometry,
   describeStylePacks,
   detectRawComfyApiAttempt,
+  explicitRemovalRequestText,
   findConventionalMask,
   fitSize,
   formatTimestamp,
@@ -53,6 +54,8 @@ import {
   styleWarnings,
   injectPngText,
   insertSubject,
+  isMaskedEditCorrectionText,
+  latestUserMessageText,
   listRenders,
   mergeReplayInput,
   maskShapeWarnings,
@@ -736,6 +739,53 @@ test("detectRawComfyApiAttempt blocks raw ComfyUI HTTP attempts but not normal c
     detectRawComfyApiAttempt("curl http://127.0.0.1:9000/prompt", "http://127.0.0.1:9000") ?? "",
     /Blocked raw ComfyUI API usage/,
   )
+})
+
+test("masked-edit correction detection catches subject complaints and ignores new requests", () => {
+  for (const message of [
+    "No, the cruiseship is too large and falls outside of the mask. It should fit in on the mask and sit on the horizon. It is now floating in the air",
+    "the ship is wrong, it's outside the masked area",
+    "too small and missing the hull",
+    "That doesn't fit — it's a blob/artifact on the water",
+    "it should sit on the horizon instead",
+    "still floating in the air",
+  ]) {
+    assert.equal(isMaskedEditCorrectionText(message), true, message)
+  }
+  for (const message of [
+    "add a cruise ship on the horizon in the masked area using the same style of the image",
+    "move the mask down with 160 px",
+    "show me the grid",
+    "pixelate the image",
+    "upscale it 2x",
+  ]) {
+    assert.equal(isMaskedEditCorrectionText(message), false, message)
+  }
+  assert.equal(explicitRemovalRequestText("No, remove the cruise ship instead"), true)
+  assert.equal(
+    explicitRemovalRequestText("No, the cruiseship is too large and floating in the air"),
+    false,
+  )
+})
+
+test("latestUserMessageText reads string content and typed text parts", () => {
+  assert.equal(
+    latestUserMessageText([
+      { role: "assistant", content: "previous" },
+      { role: "user", content: "first" },
+      { role: "assistant", content: [{ type: "text", text: "reply" }] },
+      {
+        role: "user",
+        content: [
+          { type: "text", text: "No, the ship is too large" },
+          { type: "media", data: "..." },
+        ],
+      },
+    ]),
+    "No, the ship is too large",
+  )
+  assert.equal(latestUserMessageText([{ role: "assistant", content: "only" }]), undefined)
+  assert.equal(latestUserMessageText("not an array"), undefined)
 })
 
 test("segment rejects missing hints and conflicting boxes before starting a server", async () => {

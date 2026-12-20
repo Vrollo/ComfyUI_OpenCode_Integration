@@ -210,7 +210,17 @@ The plugin registers OpenCode hooks that keep weak/local models on the
   on a tool error call `comfy_status`/`search` and retry the documented tool;
   do only explicitly requested steps — a mask create/move/show request
   authorizes only `comfy_mask`, not `comfy_edit`/`comfy_remove`/`comfy_generate`;
-  honor holds and don't auto-retry or auto-vary without being asked.
+  honor holds and don't auto-retry or auto-vary without being asked. It also
+  states the grid rule (`comfy_mask({ grid: true })`) and the one-attempt
+  masked edit rule.
+- **Masked-edit correction lock:** after a masked `comfy_edit`, the plugin
+  remembers its result. If the next user message corrects/rejects that result
+  (too large/small, outside mask, floating, missing, wrong style/position,
+  blob, etc.), it injects a `MASKED_EDIT_FALLBACK_LOCK` system directive and
+  actually blocks `comfy_edit` and `comfy_remove` for that request, telling the
+  model to call `comfy_subject_tile` with the original base/mask instead. A new
+  user request or calling subject-tile/insert/composite/generate clears the
+  lock. Plain `comfy_remove` targets like `"object"` are rejected as too vague.
 - If a local model still forgets tools in a very long chat, start a fresh
   session or compact history and give an explicit tool instruction.
 
@@ -268,21 +278,37 @@ When the user asks to show/view/display an image, locate it with
 filename>" })` so it appears inline in chat. Do not claim you cannot display
 images, open a browser tab, or only print the path.
 
+When the user asks for a grid / coordinate grid / composition grid (for example
+"show me the grid", "show me a grid, I want to add masks", "composition
+guide"), call `comfy_mask({ from: "<image path or bare filename>", grid: true,
+grid_spacing: 100 })` (use the requested spacing when given, e.g. `320`). Never
+call `comfy_show` for a grid request, never ask a clarification question
+instead, and never say there is no grid tool — `comfy_mask` returns the labeled
+coordinate grid preview inline.
+
 When the user asks to start or boot the server, call `comfy_start_server` — do
 NOT call `comfy_generate` with a test prompt as a connectivity check.
 
-If a masked `comfy_edit` for adding a subject leaves the masked area without a
-clear recognizable subject (plain water/paper/background, empty texture, only a
-thin line, or a blob/artifact) — or the user says the subject is missing/wrong —
-STOP immediately: do NOT retry `comfy_edit` with another prompt, strength,
-model or seed. Switch directly to the subject-tile fallback:
+A masked `comfy_edit` for adding/replacing a subject gets ONE attempt only. If
+the result lacks a clear recognizable subject (plain water/paper/background,
+empty texture, a thin line, a blob/artifact), OR the user corrects/rejects it in
+ANY way — too large or too small, spills outside the mask, floating in the air,
+wrong position/placement/style/object, doesn't fit, missing, or any other
+dissatisfaction — that is a FAILED masked edit. STOP immediately: do NOT retry
+`comfy_edit` with another prompt, strength, model or seed, and do NOT call
+`comfy_remove` to clean it up or undo it. Do not "try a different approach
+first". The plugin blocks `comfy_edit`/`comfy_remove` after such a correction;
+treat that block as your instruction to switch tools. Switch directly to the
+subject-tile fallback:
 1. Call `comfy_subject_tile({ from: base, mask: verifiedMask, prompt: "<one
    centered subject + source style/medium words + simple background>", count:
    3 })`. It computes the target box from the verified mask bounds and
    generates 3 standalone tile candidates at a model-safe size matching the
    mask aspect (min side 256, multiples of 16) without modifying the base.
-2. Show all candidate previews and wait for the user to choose a tile/seed (or
-   ask for a different seed) before any segmentation/compositing.
+2. All 3 candidate previews are already returned inline by the tool — do NOT
+   call `comfy_show` for each candidate. Summarize them and wait for the user
+   to choose a tile/seed (or ask for a different seed) before any
+   segmentation/compositing.
 3. After the user chooses, call `comfy_insert_subject({ from: base, tile:
    chosenPath, subject: "<short label>" })`. It auto-segments the subject on
    the chosen tile with `comfy_segment` (SAM3.1; pass `engine: "grounding-sam2"`
@@ -352,8 +378,11 @@ For masks:
   over the flattened result.
 
 For edits/removal:
-- `comfy_remove` is prompt-free removal: prefer `target: "object"` or a
-  verified mask; optional `model: "flux3"`.
+- `comfy_remove` is prompt-free removal: prefer a specific named `target`
+  (e.g. `target: "beach ball"`) or a verified mask; optional `model: "flux3"`.
+  Never pass a generic `target: "object"`/`"thing"` (rejected), and never use
+  `comfy_remove` to clean up a failed or rejected masked `comfy_edit` result —
+  switch to the subject-tile fallback instead.
 - `comfy_edit` requires a new positive prompt and a mask for adding/replacing
   content; a masked new-prompt edit defaults to strength 0.9. Pass an explicit
   `model: "flux3"` or `"sdxl-inpaint"` (not the source default), and pass the

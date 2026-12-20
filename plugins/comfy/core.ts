@@ -1094,6 +1094,66 @@ export function detectRawComfyApiAttempt(
 /** Where the default output directory came from. */
 export type OutputSource = "project-local" | "project" | "env" | "default"
 
+/**
+ * Extract the newest user message text from an OpenCode session context
+ * message list. Supports string content or typed text parts; returns undefined
+ * when the list has no usable user text.
+ */
+export function latestUserMessageText(messages: unknown): string | undefined {
+  if (!Array.isArray(messages)) return undefined
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const message = messages[index] as {
+      role?: unknown
+      content?: unknown
+    }
+    if (!message || message.role !== "user") continue
+    if (typeof message.content === "string" && message.content.trim()) return message.content.trim()
+    if (Array.isArray(message.content)) {
+      const text = message.content
+        .map((part) => {
+          const entry = part as { type?: unknown; text?: unknown }
+          return entry?.type === "text" && typeof entry.text === "string" ? entry.text : ""
+        })
+        .filter(Boolean)
+        .join("\n")
+        .trim()
+      if (text) return text
+    }
+  }
+  return undefined
+}
+
+/**
+ * True when a user follow-up to a masked comfy_edit looks like a correction or
+ * rejection of the result (too big/small, outside mask, floating, missing,
+ * wrong style/position, blob, etc.). Used to lock the request onto the
+ * subject-tile fallback instead of another masked edit.
+ */
+export function isMaskedEditCorrectionText(text: string | undefined): boolean {
+  if (!text) return false
+  const t = text.trim().toLowerCase()
+  if (!t) return false
+  if (/\b(?:no|nope|wrong|incorrect|unhappy|disappointed)\b/.test(t)) return true
+  if (
+    /\b(?:not\s+(?:right|correct|good|what|as\s+asked|fitting|on\s+the|on\s+horizon)|doesn'?t\s+(?:fit|look|work)|does\s+not\s+(?:fit|look|work)|didn'?t\s+work|did\s+not\s+work)\b/.test(
+      t,
+    )
+  ) {
+    return true
+  }
+  if (/\btoo\s+(?:big|large|small|tiny|tall|short|wide|narrow|high|low|far|close|much|many)\b/.test(t)) {
+    return true
+  }
+  return /\b(?:outside|beyond|overflows?|spill(?:s|ing)?|floating|floats?|in\s+the\s+air|missing|empty|blank|blob|artifact|thin\s+line|misfit|misplaced|looks?\s+off|keeps?\s+\w+|still\s+\w+|should\s+(?:fit|sit|be)|try\s+again|retry|instead|smaller|larger|bigger|fix\s+(?:it|the)|undo|start\s+over)\b/.test(
+    t,
+  )
+}
+
+/** True when the user explicitly asked to remove/delete/erase something. */
+export function explicitRemovalRequestText(text: string | undefined): boolean {
+  return Boolean(text && /\b(?:remove|delete|erase|clear|get\s+rid\s+of)\b/i.test(text))
+}
+
 export interface OutputConfig {
   dir: string
   source: OutputSource

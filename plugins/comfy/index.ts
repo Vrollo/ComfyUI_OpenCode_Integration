@@ -39,11 +39,14 @@ import {
   detectRawComfyApiAttempt,
   describeConfig,
   edit,
+  explicitRemovalRequestText,
   formatTimestamp,
   generate,
   getQueueSummary,
   insertSubject,
+  isMaskedEditCorrectionText,
   isRunning,
+  latestUserMessageText,
   listRenders,
   loadConfig,
   pixelate,
@@ -268,13 +271,69 @@ function parseMaskBoxes(raw: unknown): CropBox[] | undefined {
   })
 }
 
+
+interface MaskedEditRecord {
+  source: string
+  resultPath: string
+  maskPath?: string
+  /** Latest user message observed when the edit executed (identifies the triggering turn). */
+  userText?: string
+}
+interface ForcedFallback extends MaskedEditRecord {
+  /** User correction message that locked this request onto subject-tile fallback. */
+  userText: string
+}
+interface ActionState {
+  observedUserText?: string
+  lastMutation?: { kind: string; at: number; maskedEdit?: MaskedEditRecord }
+  forcedFallback?: ForcedFallback
+}
+/** Shared across plugin setup instances so context hooks and tool executes agree. */
+const actionStates = new Map<string, ActionState>()
+const stateFor = (sessionID: string | undefined): ActionState | undefined => {
+  if (!sessionID) return undefined
+  let state = actionStates.get(sessionID)
+  if (!state) {
+    state = {}
+    actionStates.set(sessionID, state)
+  }
+  return state
+}
+const recordMutation = (
+  context: { sessionID?: string } | undefined,
+  kind: string,
+): ActionState | undefined => {
+  const state = stateFor(context?.sessionID)
+  if (state) {
+    state.lastMutation = { kind, at: Date.now() }
+    state.forcedFallback = undefined
+  }
+  return state
+}
+const forcedFallbackText = (forced: ForcedFallback): string => {
+  const maskArg = forced.maskPath ? `, mask: ${JSON.stringify(forced.maskPath)}` : ""
+  return (
+    `MASKED_EDIT_FALLBACK_LOCK: The previous masked comfy_edit result (${forced.resultPath}) was corrected or rejected by the user. ` +
+    "This is a failed masked subject edit: DO NOT call comfy_edit again and DO NOT call comfy_remove to clean it up — those calls are blocked for this request. " +
+    `Switch immediately to the subject-tile fallback: call await tools.comfy_subject_tile({ from: ${JSON.stringify(forced.source)}${maskArg}, prompt: "<one centered subject + source concrete style/medium words + simple background>", count: 3 }), ` +
+    "wait for the user to choose one of the 3 candidate previews (or ask for another seed), then call await tools.comfy_insert_subject({ from: base, tile: chosenPath, subject: \"<short label>\" })."
+  )
+}
+const forcedFallbackError = (forced: ForcedFallback): string => {
+  const maskArg = forced.maskPath ? `, mask: ${JSON.stringify(forced.maskPath)}` : ""
+  return (
+    "BLOCKED: The previous masked comfy_edit result was corrected/rejected by the user, so another comfy_edit (or comfy_remove cleanup) is not allowed. " +
+    `Do NOT retry comfy_edit or call comfy_remove. Call comfy_subject_tile({ from: ${JSON.stringify(forced.source)}${maskArg}, prompt: "<one centered subject + source style/medium words + simple background>", count: 3 }) now, present the 3 inline candidate previews, and wait for the user to choose a tile/seed before comfy_insert_subject.`
+  )
+}
+
 export default Plugin.define({
   id: "comfy-local",
   async setup(ctx) {
     const cfg = loadConfig()
     const sessionDir = ctx.location.directory
     const guardrailText =
-      "ComfyUI plugin rule: use only the comfy_* plugin tools (comfy_generate, comfy_edit, comfy_remove, comfy_reference, comfy_upscale, comfy_pixelate, comfy_posterize, comfy_crop, comfy_composite, comfy_subject_tile, comfy_insert_subject, comfy_mask, comfy_segment, comfy_list, comfy_metadata, comfy_show, comfy_status, comfy_start_server, comfy_stop_server). Never call ComfyUI's HTTP API directly: no curl/Python/requests/fetch to its local port, no hand-built workflow JSON, no manual model-path searches, and no launching ComfyUI yourself. The plugin starts ComfyUI and builds valid graphs. In Code Mode write plain JavaScript only — no Python, import, require or fs; call await tools.comfy_*({...}) directly. Every comfy_* tool takes its source image as `from` (not file/images/source); comfy_mask takes `shapes: [{type:'box', x, y, width, height}]` (not boxes), width/height must be positive, and strength is at most 0.95. Mask coordinates: (0,0) is the top-left corner; x increases right, y increases DOWN. Move a mask down N px by adding N to y; up subtracts N from y; right adds N to x; left subtracts N from x, keeping width/height unchanged. Convert two corners x1,y1 to x2,y2 into x=x1, y=y1, width=x2-x1, height=y2-y1, keep shapes inside the image, and report the resulting x/y pixel bounds. When the user says 'from A, B, C, D' or 'create a mask from 100, 225, 550, 375', those four numbers are ABSOLUTE corner coordinates (left, top, right, bottom): use x=A, y=B, width=C-A, height=D-B — only treat the last two as width/height when the user explicitly says width/height. NEVER call comfy_generate or comfy_reference to add/replace content in a masked area: comfy_generate has no mask and redraws the whole image. When a mask exists or the user asks to add a subject in the masked area, call comfy_edit with from=the source render, mask=<mask path>, a new positive prompt, explicit model flux3 or sdxl-inpaint, strength 0.9, steps 30, and one seed. For masked edits of stylized or illustrated sources, read comfy_metadata and repeat the source's concrete style/medium words in the replacement prompt; FLUX3 drifts photorealistic without them, so add negative_prompt 'photorealistic, photograph, 3D render, realistic' for illustrated sources. Omit path (pass a short slug) so renders/edits/masks save in the project output dir; only use /tmp/opencode paths when the user asks for scratch files, and pass the mask path explicitly if you created it at a custom path. Do only explicitly requested steps and stop: a request to create, move, adjust or show a mask authorizes only comfy_mask — do NOT call comfy_edit/comfy_remove/comfy_generate until the user confirms or explicitly asks; honor holds like 'do not edit yet', and never auto-retry or auto-vary strength/model/seed without being asked. When the user asks to show/view an image, locate it (comfy_list query/glob) and call comfy_show({ file: '<path or filename>' }) so it is returned inline in chat — do NOT say you cannot display images, open a browser tab, or only print its path. When the user asks to start/boot the server, call comfy_start_server — NEVER call comfy_generate with a test prompt just to start it. Never merge/composite images with Python/PIL scripts — use comfy_composite for placed/masked layers. If a masked comfy_edit for adding a subject leaves the masked area without a clear recognizable subject (plain water/paper/background, empty texture, only a thin line, or blob/artifact), or the user says the subject is missing/wrong, STOP immediately: do NOT retry comfy_edit with another prompt/strength/model/seed and switch directly to the subject-tile fallback: call comfy_subject_tile({ from: base, mask: verifiedMask, prompt: '<one centered subject + source style/medium words + simple background>', count: 3 }) — it computes the target box from the verified mask bounds and generates 3 standalone candidate tiles at a model-safe size matching the mask aspect (min side 256, multiples of 16) without touching the base; show all previews and wait for the user to choose a tile/seed (or ask for another seed) before any segmentation/compositing. Then call comfy_insert_subject({ from: base, tile: chosenPath, subject: '<short label>' }) which segments the subject on the chosen tile with comfy_segment (SAM3.1; use engine: 'grounding-sam2' if needed), refuses masks covering >85% of the tile (do NOT invert or hand-draw polygons — re-run comfy_segment with a clearer prompt/bbox/positive point or refine only with comfy_mask base subtract), and composites only the masked subject into the verified target box with feather 2 and insert metadata; alternatively do those steps manually with comfy_segment + comfy_composite({ from: base, layers: [{ image: tile, mask: subjectMask, box: targetBox, feather: 2 }] }). Comfy_composite scales tile+mask to the box, so never crop the tile or paste the white background. Use comfy_composite layer flip ('horizontal' to fix facing direction) or rotate instead of regenerating for orientation fixes; moving/resizing is a box change; to tweak an earlier composite read comfy_metadata (composite.from/layers) and re-run from the original base + chosen tile/mask with new box/flip/rotate — never composite over the flattened result. If a comfy_* call errors, call comfy_status or search({ query: 'comfy_*' }) and use the documented tool again instead of pivoting to raw HTTP or Python."
+      "ComfyUI plugin rule: use only the comfy_* plugin tools (comfy_generate, comfy_edit, comfy_remove, comfy_reference, comfy_upscale, comfy_pixelate, comfy_posterize, comfy_crop, comfy_composite, comfy_subject_tile, comfy_insert_subject, comfy_mask, comfy_segment, comfy_list, comfy_metadata, comfy_show, comfy_status, comfy_start_server, comfy_stop_server). Never call ComfyUI's HTTP API directly: no curl/Python/requests/fetch to its local port, no hand-built workflow JSON, no manual model-path searches, and no launching ComfyUI yourself. The plugin starts ComfyUI and builds valid graphs. In Code Mode write plain JavaScript only — no Python, import, require or fs; call await tools.comfy_*({...}) directly. Every comfy_* tool takes its source image as `from` (not file/images/source); comfy_mask takes `shapes: [{type:'box', x, y, width, height}]` (not boxes), width/height must be positive, and strength is at most 0.95. Mask coordinates: (0,0) is the top-left corner; x increases right, y increases DOWN. Move a mask down N px by adding N to y; up subtracts N from y; right adds N to x; left subtracts N from x, keeping width/height unchanged. Convert two corners x1,y1 to x2,y2 into x=x1, y=y1, width=x2-x1, height=y2-y1, keep shapes inside the image, and report the resulting x/y pixel bounds. When the user says 'from A, B, C, D' or 'create a mask from 100, 225, 550, 375', those four numbers are ABSOLUTE corner coordinates (left, top, right, bottom): use x=A, y=B, width=C-A, height=D-B — only treat the last two as width/height when the user explicitly says width/height. NEVER call comfy_generate or comfy_reference to add/replace content in a masked area: comfy_generate has no mask and redraws the whole image. When a mask exists or the user asks to add a subject in the masked area, call comfy_edit with from=the source render, mask=<mask path>, a new positive prompt, explicit model flux3 or sdxl-inpaint, strength 0.9, steps 30, and one seed. For masked edits of stylized or illustrated sources, read comfy_metadata and repeat the source's concrete style/medium words in the replacement prompt; FLUX3 drifts photorealistic without them, so add negative_prompt 'photorealistic, photograph, 3D render, realistic' for illustrated sources. Omit path (pass a short slug) so renders/edits/masks save in the project output dir; only use /tmp/opencode paths when the user asks for scratch files, and pass the mask path explicitly if you created it at a custom path. Do only explicitly requested steps and stop: a request to create, move, adjust or show a mask authorizes only comfy_mask — do NOT call comfy_edit/comfy_remove/comfy_generate until the user confirms or explicitly asks; honor holds like 'do not edit yet', and never auto-retry or auto-vary strength/model/seed without being asked. When the user asks to show/view an image, locate it (comfy_list query/glob) and call comfy_show({ file: '<path or filename>' }) so it is returned inline in chat — do NOT say you cannot display images, open a browser tab, or only print its path. When the user asks for a grid / coordinate grid / composition grid (e.g. 'show me the grid' or 'show me a grid, I want to add masks'), call comfy_mask({ from: '<image path or bare filename>', grid: true, grid_spacing: 100 }) — do NOT call comfy_show, do NOT ask a clarification question, and do NOT say there is no grid tool; the labeled coordinate grid preview is returned inline (use the requested spacing, e.g. 320). When the user asks to start/boot the server, call comfy_start_server — NEVER call comfy_generate with a test prompt just to start it. Never merge/composite images with Python/PIL scripts — use comfy_composite for placed/masked layers. A masked comfy_edit for adding/replacing a subject gets ONE attempt only. If the result lacks a clear recognizable subject (plain water/paper/background, empty texture, thin line, blob/artifact), OR the user corrects/rejects it in ANY way (too large or too small, spills outside the mask, floating in the air, wrong position/placement/style/object, doesn't fit, missing, or any other dissatisfaction), that is a FAILED masked edit: STOP immediately and switch to the subject-tile fallback. It is FORBIDDEN to call comfy_edit a second time on that edit or to call comfy_remove to clean it up/undo it, even with a smaller/medium-sized prompt, different strength/model/seed, or a new mask. Do not "try a different approach first". Call comfy_subject_tile({ from: base, mask: verifiedMask, prompt: '<one centered subject + source style/medium words + simple background>', count: 3 }) — it computes the target box from the verified mask bounds and generates 3 standalone candidate tiles at a model-safe size matching the mask aspect (min side 256, multiples of 16) without touching the base; all 3 previews are returned inline, so do NOT call comfy_show for each candidate; present them and wait for the user to choose a tile/seed (or ask for another seed) before any segmentation/compositing. Then call comfy_insert_subject({ from: base, tile: chosenPath, subject: '<short label>' }) which segments the subject on the chosen tile with comfy_segment (SAM3.1; use engine: 'grounding-sam2' if needed), refuses masks covering >85% of the tile (do NOT invert or hand-draw polygons — re-run comfy_segment with a clearer prompt/bbox/positive point or refine only with comfy_mask base subtract), and composites only the masked subject into the verified target box with feather 2 and insert metadata; alternatively do those steps manually with comfy_segment + comfy_composite({ from: base, layers: [{ image: tile, mask: subjectMask, box: targetBox, feather: 2 }] }). Comfy_composite scales tile+mask to the box, so never crop the tile or paste the white background. Use comfy_composite layer flip ('horizontal' to fix facing direction) or rotate instead of regenerating for orientation fixes; moving/resizing is a box change; to tweak an earlier composite read comfy_metadata (composite.from/layers) and re-run from the original base + chosen tile/mask with new box/flip/rotate — never composite over the flattened result. If a comfy_* call errors, call comfy_status or search({ query: 'comfy_*' }) and use the documented tool again instead of pivoting to raw HTTP or Python."
     const ctxHooks = ctx as unknown as {
       shell?: { hook?: (name: string, callback: (event: { command?: string }) => Promise<void> | void) => Promise<unknown> }
       tool?: {
@@ -313,11 +372,39 @@ export default Plugin.define({
     }
     if (ctxHooks.session?.hook) {
       await ctxHooks.session.hook("context", (event) => {
-        if (!Array.isArray(event.system)) return
-        if (event.system.some((part) => typeof part?.text === "string" && part.text.includes("ComfyUI plugin rule:"))) {
-          return
+        const eventInfo = event as typeof event & { sessionID?: string; messages?: unknown }
+        const sessionID = typeof eventInfo.sessionID === "string" ? eventInfo.sessionID : undefined
+        const userText = latestUserMessageText(eventInfo.messages)
+        const state = stateFor(sessionID)
+        if (state) {
+          if (userText !== undefined) {
+            state.observedUserText = userText
+            if (state.forcedFallback && state.forcedFallback.userText !== userText) {
+              state.forcedFallback = undefined
+            }
+            const last = state.lastMutation
+            if (
+              last?.kind === "edit" &&
+              last.maskedEdit &&
+              last.maskedEdit.userText !== undefined &&
+              last.maskedEdit.userText !== userText &&
+              Date.now() - last.at < 24 * 60 * 60_000 &&
+              isMaskedEditCorrectionText(userText)
+            ) {
+              state.forcedFallback = { ...last.maskedEdit, userText }
+            }
+          }
         }
-        event.system.push({ type: "text", text: guardrailText })
+        if (!Array.isArray(event.system)) return
+        if (!event.system.some((part) => typeof part?.text === "string" && part.text.includes("ComfyUI plugin rule:"))) {
+          event.system.push({ type: "text", text: guardrailText })
+        }
+        if (
+          state?.forcedFallback &&
+          !event.system.some((part) => typeof part?.text === "string" && part.text.includes("MASKED_EDIT_FALLBACK_LOCK:"))
+        ) {
+          event.system.push({ type: "text", text: forcedFallbackText(state.forcedFallback) })
+        }
       })
     }
     const models = describeConfig(cfg, sessionDir)
@@ -368,6 +455,7 @@ export default Plugin.define({
             },
             (status) => context.progress({ status }),
           )
+          recordMutation(context as { sessionID?: string }, "generate")
 
           const first = results[0]
           const seconds = (first.durationMs / 1000).toFixed(1)
@@ -612,6 +700,7 @@ export default Plugin.define({
             }
           }
 
+          recordMutation(context as { sessionID?: string }, "reference")
           const first = results[0]
           const seconds = (first.durationMs / 1000).toFixed(1)
           const head =
@@ -1288,7 +1377,7 @@ export default Plugin.define({
       editor.add({
         name: "comfy_edit",
         description:
-          "Edit an existing render with img2img: re-draw it at a chosen strength, optionally only inside a mask. This is the ONLY tool for 'add/replace a subject in the masked area' requests — never use comfy_generate or comfy_reference for masked additions (comfy_generate has no mask and redraws the whole image). Only call this when the user explicitly asked to edit/apply an edit or confirmed the mask; creating, moving, adjusting or previewing a mask authorizes comfy_mask only, and a hold like 'don't use comfy_edit yet' must be respected until the user releases it. Stop after the requested edit and report unless more attempts were explicitly asked for; do not auto-retry or switch strength/model/seed on your own. If a masked subject-add result shows no clear subject, only a thin line/artifact, or looks empty, or the user says the subject is missing, do NOT retry comfy_edit — switch immediately to standalone subject-tile generation + subject mask + comfy_composite. Prompt, model and seed default to the source when omitted — e.g. omitting model uses the source's model (not flux3), and omitting prompt reuses the source prompt (which may describe the object you want to remove). Strength defaults to 0.35 for a polish/same-prompt edit, but a masked edit with a new prompt defaults to 0.9 (strong denoise) unless you pass an explicit strength (use 0.85–0.95 for adding/replacing/removing an object in a mask). To ADD or replace an object inside a mask, pass a new positive prompt describing the object + placement/lighting and a mask; pass an explicit model: 'flux3' or 'sdxl-inpaint' rather than relying on the source default. Always pass the mask path explicitly if you created it at a custom path, and verify the result line doesn't say 'Mask: none'. For illustrated/stylized sources, read comfy_metadata and repeat the source's concrete style/medium words in the new prompt; FLUX3 masked edits drift photorealistic when style is omitted, so add negative_prompt e.g. 'photorealistic, photograph, 3D render, realistic'. For object removal without FLUX3, prefer comfy_remove; to remove with FLUX3 you MUST pass model: 'flux3', a new positive prompt describing the clean background, steps 30, and one seed per call (no count/batch). Use a mask (PNG or mask_boxes) to restrict changes. For larger masked changes, model sdxl-inpaint uses the dedicated SDXL inpainting checkpoint and requires a mask. On SDXL, control_image adds a ControlNet guide. Omit path (or use a short slug) to save in the project output directory; pass path only when you intentionally want another location.",
+          "Edit an existing render with img2img: re-draw it at a chosen strength, optionally only inside a mask. This is the ONLY tool for 'add/replace a subject in the masked area' requests — never use comfy_generate or comfy_reference for masked additions (comfy_generate has no mask and redraws the whole image). Only call this when the user explicitly asked to edit/apply an edit or confirmed the mask; creating, moving, adjusting or previewing a mask authorizes comfy_mask only, and a hold like 'don't use comfy_edit yet' must be respected until the user releases it. Stop after the requested edit and report unless more attempts were explicitly asked for; do not auto-retry or switch strength/model/seed on your own. A masked add/replace edit gets ONE attempt only: if the result lacks a clear recognizable subject OR the user corrects/rejects it in ANY way (too large or too small, spills outside the mask, floating in the air, wrong position/placement/style/object, doesn't fit, missing, blob/artifact, or any dissatisfaction), that is a FAILED masked edit — do NOT call comfy_edit again and do NOT call comfy_remove to clean it up (both are blocked for that correction). Switch immediately to comfy_subject_tile({ from: base, mask: verifiedMask, prompt: '<one centered subject + source style/medium words + simple background>', count: 3 }), present its 3 inline candidate previews and wait for user choice, then comfy_insert_subject({ from: base, tile: chosenPath, subject: '<short label>' }). Prompt, model and seed default to the source when omitted — e.g. omitting model uses the source's model (not flux3), and omitting prompt reuses the source prompt (which may describe the object you want to remove). Strength defaults to 0.35 for a polish/same-prompt edit, but a masked edit with a new prompt defaults to 0.9 (strong denoise) unless you pass an explicit strength (use 0.85–0.95 for adding/replacing/removing an object in a mask). To ADD or replace an object inside a mask, pass a new positive prompt describing the object + placement/lighting and a mask; pass an explicit model: 'flux3' or 'sdxl-inpaint' rather than relying on the source default. Always pass the mask path explicitly if you created it at a custom path, and verify the result line doesn't say 'Mask: none'. For illustrated/stylized sources, read comfy_metadata and repeat the source's concrete style/medium words in the new prompt; FLUX3 masked edits drift photorealistic when style is omitted, so add negative_prompt e.g. 'photorealistic, photograph, 3D render, realistic'. For object removal without FLUX3, prefer comfy_remove; to remove with FLUX3 you MUST pass model: 'flux3', a new positive prompt describing the clean background, steps 30, and one seed per call (no count/batch). Use a mask (PNG or mask_boxes) to restrict changes. For larger masked changes, model sdxl-inpaint uses the dedicated SDXL inpainting checkpoint and requires a mask. On SDXL, control_image adds a ControlNet guide. Omit path (or use a short slug) to save in the project output directory; pass path only when you intentionally want another location.",
         input: {
           type: "object",
           properties: {
@@ -1459,6 +1548,8 @@ export default Plugin.define({
         options: { codemode: true },
         execute: async (raw, context) => {
           const input = raw as Record<string, unknown>
+          const editState = stateFor((context as { sessionID?: string }).sessionID)
+          if (editState?.forcedFallback) throw new Error(forcedFallbackError(editState.forcedFallback))
           const box = input.mask_box as Record<string, unknown> | undefined
           const maskBoxes = parseMaskBoxes(input.mask_boxes)
           const result = await edit(
@@ -1507,6 +1598,25 @@ export default Plugin.define({
             (status) => context.progress({ status }),
           )
 
+          const editMaskPath = result.mask?.kind === "file" ? result.mask.path : undefined
+          if (editState) {
+            if (result.masked) {
+              editState.lastMutation = {
+                kind: "edit",
+                at: Date.now(),
+                maskedEdit: {
+                  source: result.from,
+                  resultPath: result.path,
+                  ...(editMaskPath ? { maskPath: editMaskPath } : {}),
+                  userText: editState.observedUserText ?? "",
+                },
+              }
+              editState.forcedFallback = undefined
+            } else {
+              editState.lastMutation = { kind: "edit", at: Date.now() }
+              editState.forcedFallback = undefined
+            }
+          }
           const seconds = (result.durationMs / 1000).toFixed(1)
           const seedNote = result.seedFrom ? ` (reused from ${result.seedFrom})` : ""
           const lines = [
@@ -1542,6 +1652,12 @@ export default Plugin.define({
               "Warning: strength 0.35 is polish only. For adding or replacing content (especially inside a mask), call comfy_edit again with strength: 0.9 (0.85–0.95).",
             )
           }
+          if (result.masked) {
+            const fallbackMaskArg = editMaskPath ? `, mask: ${JSON.stringify(editMaskPath)}` : ""
+            lines.push(
+              `IMPORTANT: If the user says this masked edit is wrong in ANY way (too large/small, outside the mask, floating/misplaced, wrong style/position, missing, blob, or any correction), do NOT call comfy_edit again and do NOT call comfy_remove to clean it up — both are blocked. Switch immediately to the subject-tile fallback: call comfy_subject_tile({ from: ${JSON.stringify(result.from)}${fallbackMaskArg}, prompt: "<one centered subject + source style/medium words + simple background>", count: 3 }), present the 3 inline previews and wait for the user to choose a candidate before comfy_insert_subject.`,
+            )
+          }
           return imageResult(lines.join("\n"), [result.path])
         },
       })
@@ -1549,7 +1665,7 @@ export default Plugin.define({
       editor.add({
         name: "comfy_remove",
         description:
-          "Remove an object from an existing image without writing a prompt. Only call this when the user explicitly asked to remove/apply the removal or confirmed the mask; creating, moving, adjusting or previewing a mask authorizes comfy_mask only. Stop after the requested removal and report unless more candidates/attempts were explicitly asked for. Easiest: pass target: 'beach ball' — the tool auto-segments it with SAM3.1, also auto-unions a nearby cast-shadow pass ('<target> shadow'), writes/overwrites the sibling mask + overlay, and then removes it; no comfy_mask or manual coordinates needed. Alternatively pass a verified mask/mask_box/mask_boxes or rely on an existing sibling <stem>_mask.png. Defaults: count 3 candidate fills, model sdxl-inpaint, strength 0.95, mask_grow 12, mask_feather 4, built-in removal prompt/negatives. Pass model: 'flux3' for FLUX 3 masked removal with the same built-in prompt. Always required: a mask or target. Outputs labelled REMOVE.",
+          "Remove an object from an existing image without writing a prompt. Only call this when the user explicitly asked to remove/apply the removal or confirmed the mask; creating, moving, adjusting or previewing a mask authorizes comfy_mask only. Stop after the requested removal and report unless more candidates/attempts were explicitly asked for. Easiest: pass target: 'beach ball' — the tool auto-segments it with SAM3.1, also auto-unions a nearby cast-shadow pass ('<target> shadow'), writes/overwrites the sibling mask + overlay, and then removes it; no comfy_mask or manual coordinates needed. Alternatively pass a verified mask/mask_box/mask_boxes or rely on an existing sibling <stem>_mask.png. Defaults: count 3 candidate fills, model sdxl-inpaint, strength 0.95, mask_grow 12, mask_feather 4, built-in removal prompt/negatives. Pass model: 'flux3' for FLUX 3 masked removal with the same built-in prompt. Always required: a mask or target (target must name the object explicitly, e.g. 'beach ball' — generic 'object' is rejected). NEVER use comfy_remove to clean up/undo a failed or rejected masked comfy_edit result or a wrong subject-tile composite; if a masked edit result is corrected, switch immediately to comfy_subject_tile. Outputs labelled REMOVE.",
         input: {
           type: "object",
           properties: {
@@ -1680,11 +1796,23 @@ export default Plugin.define({
         options: { codemode: true },
         execute: async (raw, context) => {
           const input = raw as Record<string, unknown>
+          const removeState = stateFor((context as { sessionID?: string }).sessionID)
+          if (
+            removeState?.forcedFallback &&
+            !explicitRemovalRequestText(removeState.forcedFallback.userText)
+          ) {
+            throw new Error(forcedFallbackError(removeState.forcedFallback))
+          }
           const box = input.mask_box as Record<string, unknown> | undefined
           const maskBoxes = parseMaskBoxes(input.mask_boxes)
           const target = input.target ? String(input.target).trim() : undefined
           if (target && (input.mask || box || maskBoxes?.length)) {
             throw new Error("Pass either target or mask/mask_box/mask_boxes, not both.")
+          }
+          if (target && /^(?:object|thing|item|subject|something|element|area|region)$/i.test(target)) {
+            throw new Error(
+              `comfy_remove target "${target}" is too vague to segment. Name the object explicitly (e.g. "beach ball"), pass a verified mask/mask_box, or if you are trying to clean up a failed masked comfy_edit result, do NOT use comfy_remove — call comfy_subject_tile instead.`,
+            )
           }
           let autoSegment:
             | {
@@ -1805,6 +1933,7 @@ export default Plugin.define({
             (status) => context.progress({ status }),
           )
 
+          recordMutation(context as { sessionID?: string }, "remove")
           const first = results[0]
           const seconds = (results.reduce((sum, r) => sum + r.durationMs, 0) / 1000).toFixed(1)
           const head =
@@ -2249,6 +2378,7 @@ export default Plugin.define({
             layers,
             path: input.path ? String(input.path) : undefined,
           })
+          recordMutation(context as { sessionID?: string }, "composite")
           const seconds = (result.durationMs / 1000).toFixed(1)
           const lines = [
             `Composited ${result.layers.length} layer(s) onto ${result.width}x${result.height} in ${seconds}s.`,
@@ -2277,7 +2407,7 @@ export default Plugin.define({
       editor.add({
         name: "comfy_subject_tile",
         description:
-          "Stage 1 of the subject-tile fallback (#43). Given the original base image and a verified target mask (defaults to the conventional sibling mask), compute the mask bounds (target box) and a model-safe standalone tile size matching the mask aspect (multiples of 16, min side 256, max long side 2048), then generate standalone subject candidate tiles on the local GPU WITHOUT compositing or modifying the base. Use this after a masked comfy_edit for adding a subject fails (empty water/paper, blob, thin line) or when the user says the subject is missing/wrong — do NOT retry comfy_edit. Pass prompt describing ONE centered subject, the source's concrete style/medium words from comfy_metadata, and a simple background context; model defaults to the source render's model. Default count is 3 candidates. Returns target box, tile size, mask coverage, candidate paths/seeds, and inline previews of all candidates. STOP after showing them and wait for the user to choose a tile/seed (or ask for another seed); only after the user chooses, call comfy_insert_subject({ from: base, tile: chosenPath, subject: '<short label>' }). Tiles save under <base-dir>/subject-tiles/ by default (pass path to override).",
+          "Stage 1 of the subject-tile fallback (#43). Given the original base image and a verified target mask (defaults to the conventional sibling mask), compute the mask bounds (target box) and a model-safe standalone tile size matching the mask aspect (multiples of 16, min side 256, max long side 2048), then generate standalone subject candidate tiles on the local GPU WITHOUT compositing or modifying the base. Use this after a masked comfy_edit for adding/replacing a subject fails or is corrected in ANY way (empty water/paper, blob, thin line, too large/small, spills outside the mask, floating, wrong position/style, missing, or any user dissatisfaction) — do NOT retry comfy_edit and do NOT call comfy_remove. Pass prompt describing ONE centered subject, the source's concrete style/medium words from comfy_metadata, and a simple background context; model defaults to the source render's model. Default count is 3 candidates. Returns target box, tile size, mask coverage, candidate paths/seeds, and all candidate previews inline. All 3 previews are already attached inline — do NOT call comfy_show for each candidate; summarize them and STOP waiting for the user to choose a tile/seed (or ask for another seed). Only after the user chooses, call comfy_insert_subject({ from: base, tile: chosenPath, subject: '<short label>' }). Tiles save under <base-dir>/subject-tiles/ by default (pass path to override).",
         input: {
           type: "object",
           properties: {
@@ -2361,6 +2491,7 @@ export default Plugin.define({
             },
             (status) => context.progress({ status }),
           )
+          recordMutation(context as { sessionID?: string }, "subject_tile")
           const seconds = (result.durationMs / 1000).toFixed(1)
           const bounds = result.bounds
           const lines = [
@@ -2372,7 +2503,7 @@ export default Plugin.define({
               (tile, index) =>
                 `  ${index + 1}. ${tile.path} | seed ${tile.seed} | ${tile.model} | ${tile.width}x${tile.height} | ${tile.steps} steps`,
             ),
-            "All candidate previews are returned above.",
+            "All candidate previews are already returned inline above — do NOT call comfy_show for each candidate; summarize them and wait.",
             `Next: STOP and wait for the user to choose a tile/seed (or ask for another seed). Do not composite or retry comfy_edit yet. After the user chooses, call comfy_insert_subject({ from: ${JSON.stringify(result.from)}, tile: "<chosen path>", subject: "<short label>" }).`,
           ]
           for (const warning of result.warnings ?? []) lines.push(`Warning: ${warning}`)
@@ -2487,6 +2618,7 @@ export default Plugin.define({
             },
             (status) => context.progress({ status }),
           )
+          recordMutation(context as { sessionID?: string }, "insert")
           const seconds = (result.durationMs / 1000).toFixed(1)
           const bounds = result.targetBox
           const layer = result.layers[0]
