@@ -748,7 +748,9 @@ model recommendations:
 
 Read it when the user asks about enhancements, per-project output directories,
 licences, or which models to add next. Top planned items: an SDXL
-IP-Adapter/PhotoMaker identity path, Z-Image ControlNets, a face/detail
+IP-Adapter/PhotoMaker identity path, Z-Image ControlNets, opt-in direct
+subject-tile insertion that can skip the first masked `comfy_edit` attempt
+(planned #44; default remains one attempt then fallback), a face/detail
 pass (small-subject faces lose their eyes at the 2048 cap; the SDXL inpaint
 checkpoint #1 is now available), a reference-based face/head swap tool
 (`comfy_faceswap`, planned #36, not built yet; face-only default with a
