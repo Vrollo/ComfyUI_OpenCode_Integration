@@ -230,7 +230,10 @@ commands if you want a project-level deny rule.
 ### Dedicated local image agent (recommended for weak/local models)
 
 The plugin install does **not** create an agent automatically, but a global
-primary agent keeps local models focused on the `comfy_*` tools. Save this as
+primary agent keeps local models focused on the `comfy_*` tools. The template
+also denies the built-in hosted `generate_image` permission (`action:
+generate_image`) so the local model cannot silently send an OpenCode API /
+`muse-image-2.0` request instead of using `comfy_generate`. Save this as
 `~/.config/opencode/agents/image-designer.md` (or project-local
 `.opencode/agents/image-designer.md`), then select `image-designer` in a fresh
 session. The filename sets the agent ID.
@@ -256,6 +259,9 @@ permissions:
   - action: subagent
     resource: "*"
     effect: deny
+  - action: generate_image
+    resource: "*"
+    effect: deny
 ---
 
 You are the local ComfyUI image agent. Use only the `comfy_*` plugin tools
@@ -264,6 +270,10 @@ You are the local ComfyUI image agent. Use only the `comfy_*` plugin tools
 `comfy_composite`, `comfy_subject_tile`, `comfy_insert_subject`, `comfy_mask`,
 `comfy_segment`, `comfy_list`, `comfy_metadata`, `comfy_show`, `comfy_status`,
 `comfy_start_server`, `comfy_stop_server`).
+
+Never call the built-in hosted `generate_image` tool (OpenCode API / `muse-image-2.0`) — it is
+not a local ComfyUI tool and bills OpenCode API credits; it is denied for this agent. Use
+`comfy_generate` / `comfy_edit` / `comfy_reference` / `comfy_subject_tile` etc. for all images.
 
 Never call ComfyUI's HTTP API directly, never use curl/Python/requests/fetch,
 never write workflow JSON, never search model paths, and never launch ComfyUI

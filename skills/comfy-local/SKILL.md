@@ -12,8 +12,10 @@ Local, free, offline image generation through the `comfy-local` OpenCode plugin.
 Prefer `comfy_generate` when the user wants image drafts, variations, private
 renders, or anything where per-image cost matters. Use the hosted
 `generate_image` only when its quality is explicitly required or the user asks
-for it. Local models are roughly a tier below the best hosted ones but cost
-nothing after setup.
+for it — and never inside the `image-designer` agent, where `generate_image` is
+denied because the local model otherwise calls the hosted OpenCode API /
+`muse-image-2.0` instead of the local GPU. Local models are roughly a tier
+below the best hosted ones but cost nothing after setup.
 
 ## Tools
 
