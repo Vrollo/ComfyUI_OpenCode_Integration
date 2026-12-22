@@ -24,7 +24,9 @@ plugins/comfy/            the plugin (installed to ~/.config/opencode/plugins/co
 └── README.md             reference: verified timings, options, limitations, roadmap
 skills/comfy-local/
 └── SKILL.md              discoverability for agents (installed under ~/.config/opencode/skills)
-install.sh                copies or symlinks both trees into the OpenCode config dir
+agents/
+└── image-designer.md     optional ComfyUI-only primary agent (installed under ~/.config/opencode/agents)
+install.sh                copies or symlinks the plugin, skill and agent into the OpenCode config dir
 comfy.json.example        optional config file (comfy.json)
 ```
 
@@ -71,9 +73,11 @@ cd ComfyUI_OpenCode_Integration
 ```
 
 `install.sh` copies by default — keep that mode unless you are actively editing
-the plugin, in which case `--link` makes the installed trees symlinks to this
-repo. Existing plugin/skill directories are moved to
-`~/.config/opencode/.backups/<timestamp>/` instead of being deleted.
+the plugin, in which case `--link` makes the installed files symlinks to this
+repo. Existing plugin/skill directories or the optional image agent are moved to
+`~/.config/opencode/.backups/<timestamp>/` instead of being deleted. The
+`image-designer` agent is provided for convenience but is never selected
+automatically; switch to it yourself when you want ComfyUI-only image work.
 
 Restart the service once after installing a new plugin directory:
 
@@ -95,9 +99,10 @@ automatically.
 
   ```powershell
   $dst = "$env:USERPROFILE\.config\opencode"
-  New-Item -ItemType Directory -Force "$dst\plugins","$dst\skills" | Out-Null
+  New-Item -ItemType Directory -Force "$dst\plugins","$dst\skills","$dst\agents" | Out-Null
   Copy-Item -Recurse -Force plugins\comfy "$dst\plugins\comfy"
   Copy-Item -Recurse -Force skills\comfy-local "$dst\skills\comfy-local"
+  Copy-Item -Force agents\image-designer.md "$dst\agents\image-designer.md"
   ```
 
   Then restart OpenCode (`opencode service restart`). `OPENCODE_CONFIG_DIR` or

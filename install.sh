@@ -1,5 +1,6 @@
 #!/usr/bin/env sh
-# Install the comfy-local OpenCode plugin and skill into an OpenCode config dir.
+# Install the comfy-local OpenCode plugin, skill and optional image agent into
+# an OpenCode config dir.
 #
 #   ./install.sh            copy files into ~/.config/opencode
 #   ./install.sh --link     symlink instead (edits here take effect immediately)
@@ -53,9 +54,21 @@ install_tree() { # <source> <target>
   fi
 }
 
-mkdir -p "$DEST/plugins" "$DEST/skills"
+install_file() { # <source> <target>
+  backup "$2"
+  if [ "$LINK" -eq 1 ]; then
+    ln -s "$1" "$2"
+    echo "linked     $2 -> $1"
+  else
+    cp "$1" "$2"
+    echo "copied     $1 -> $2"
+  fi
+}
+
+mkdir -p "$DEST/plugins" "$DEST/skills" "$DEST/agents"
 install_tree "$SRC/plugins/comfy" "$DEST/plugins/comfy"
 install_tree "$SRC/skills/comfy-local" "$DEST/skills/comfy-local"
+install_file "$SRC/agents/image-designer.md" "$DEST/agents/image-designer.md"
 
 echo
 

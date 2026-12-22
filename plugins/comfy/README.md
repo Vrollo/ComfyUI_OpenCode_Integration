@@ -227,16 +227,19 @@ The plugin registers OpenCode hooks that keep weak/local models on the
 These are defense-in-depth; OpenCode permissions can also restrict `shell`
 commands if you want a project-level deny rule.
 
-### Dedicated local image agent (recommended for weak/local models)
+### Dedicated local image agent (optional; recommended for weak/local models)
 
-The plugin install does **not** create an agent automatically, but a global
-primary agent keeps local models focused on the `comfy_*` tools. The template
-also denies the built-in hosted `generate_image` permission (`action:
+`./install.sh` installs an optional global primary agent at
+`~/.config/opencode/agents/image-designer.md` (repo source:
+`agents/image-designer.md`). It keeps local models focused on the `comfy_*`
+tools and also denies the built-in hosted `generate_image` permission (`action:
 generate_image`) so the local model cannot silently send an OpenCode API /
-`muse-image-2.0` request instead of using `comfy_generate`. Save this as
-`~/.config/opencode/agents/image-designer.md` (or project-local
-`.opencode/agents/image-designer.md`), then select `image-designer` in a fresh
-session. The filename sets the agent ID.
+`muse-image-2.0` request instead of using `comfy_generate`.
+
+The plugin does **not** switch agents automatically; selecting it is up to you.
+Choose `image-designer` when you want ComfyUI-only image work (for example in a
+fresh session). For project-local use, copy the file to
+`.opencode/agents/image-designer.md`; the filename sets the agent ID.
 
 ```md
 ---
@@ -283,9 +286,9 @@ If a `comfy_*` tool returns an error, read the error, call `comfy_status` or
 `search({ query: "comfy_..." })` for the correct signature, and retry the
 documented tool. Do not pivot to shell/Python/raw HTTP.
 
-When the user asks to show/view/display an image, locate it with
-`comfy_list({ query })` or glob and call `comfy_show({ file: "<path or
-filename>" })` so it appears inline in chat. Do not claim you cannot display
+When the user asks to show/view/display an image, locate it (`comfy_list` query
+or glob if outside the session output dir) and call `comfy_show({ file: "<path
+or filename>" })` so it appears inline in chat. Do not claim you cannot display
 images, open a browser tab, or only print the path.
 
 When the user asks for a grid / coordinate grid / composition grid (for example
@@ -296,8 +299,8 @@ call `comfy_show` for a grid request, never ask a clarification question
 instead, and never say there is no grid tool — `comfy_mask` returns the labeled
 coordinate grid preview inline.
 
-When the user asks to start or boot the server, call `comfy_start_server` — do
-NOT call `comfy_generate` with a test prompt as a connectivity check.
+When asked to start/boot the server, call `comfy_start_server` — never call
+`comfy_generate` with a throwaway test prompt as a connectivity check.
 
 A masked `comfy_edit` for adding/replacing a subject gets ONE attempt only. If
 the result lacks a clear recognizable subject (plain water/paper/background,
@@ -370,10 +373,10 @@ For masks:
   `(x2,y2)` with `width=x2-x1`, `height=y2-y1` — never pass a right/bottom edge
   as width/height. **"From A, B, C, D" / "from 100, 225, 550, 375" means
   absolute corners `(A,B)`–`(C,D)`**: `x=A, y=B, width=C-A, height=D-B`, not
-  `x,y,width,height`, unless the user explicitly says width/height. To move a mask down N px add N to `y`; up subtracts N from
-  `y`; right adds to `x`; left subtracts from `x`, keeping size unchanged.
-  Stay inside the image bounds and report the resulting `x=left..right,
-  y=top..bottom` bounds; a shape past the bottom does not mean the image grew.
+  `x,y,width,height`, unless the user explicitly says width/height. To move a
+  mask down N px add N to `y`; up subtracts N from `y`; right adds to `x`; left
+  subtracts from `x`, keeping size unchanged. Stay inside image bounds and
+  report the resulting `x=left..right, y=top..bottom` bounds.
 - Combine separate masks with `comfy_mask({ union: [...] })`, not Python.
 - Avoid guessing pixel coordinates; inspect the overlay and refine.
 - **Composite placed/masked subject layers with `comfy_composite`**, never with
@@ -438,7 +441,9 @@ what worked.
 
 The agent body becomes its system prompt; permissions deny shell/edit/web/subagent
 tools for that agent only. Plugin hooks remain a second layer of defense. Config
-changes reload live without a service restart.
+changes reload live without a service restart. Sessions run under another agent
+keep their other image generation tools available; switch to `image-designer`
+only when you want ComfyUI-only image work.
 
 ## Usage
 
