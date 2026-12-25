@@ -275,14 +275,21 @@ export interface CropResult {
 export type CompositeFlip = "horizontal" | "vertical" | "both"
 export type CompositeFit = "stretch" | "cover" | "contain"
 export type CompositeSplit = "vertical" | "horizontal"
+export type CompositeBlendCurve = "linear" | "smooth"
 
 export interface CompositeSplitLayout {
   /** vertical = top/bottom halves; horizontal = left/right halves. */
   direction: CompositeSplit
   /** Share of the canvas given to the base image (first section); default 0.5. */
   ratio: number
+  /** Placement boxes after any seam-blend overlap expansion. */
   firstBox: CropBox
   secondBox: CropBox
+  /** Optional crossfade band width in pixels across the split seam. */
+  blend?: number
+  blendCurve?: CompositeBlendCurve
+  /** Actual overlap band where the second image fades in over the first. */
+  blendBand?: CropBox
 }
 
 export interface CompositeLayerInput {
@@ -340,6 +347,10 @@ export interface CompositeInput {
   split?: CompositeSplit | "none"
   /** Share of the split canvas given to the base/first image (0.05–0.95; default 0.5). */
   splitRatio?: number
+  /** Optional soft crossfade band width in pixels across the split seam (1–1024; default 0 = hard split). */
+  blend?: number
+  /** Crossfade curve for `blend`: "smooth" (default) or "linear". */
+  blendCurve?: CompositeBlendCurve | "none"
   /** Optional destination clip mask applied to all layers unless a layer overrides it (canvas-sized). */
   clipMask?: string
   /** Internal metadata for comfy_insert_subject; not exposed on comfy_composite. */
@@ -6288,6 +6299,8 @@ export function compositeSplitLayout(
   canvasHeight: number,
   direction?: CompositeSplit | "none",
   ratio?: number,
+  blend?: number,
+  blendCurve?: CompositeBlendCurve | "none",
 ): CompositeSplitLayout | undefined {
   if (direction === undefined || direction === "none") return undefined
   if (direction !== "vertical" && direction !== "horizontal") {
@@ -6301,27 +6314,68 @@ export function compositeSplitLayout(
     throw new Error("split_ratio must be between 0.05 and 0.95.")
   }
   const roundedRatio = Math.round(raw * 1000) / 1000
+  const rawBlend = blend === undefined ? 0 : Number(blend)
+  if (!Number.isFinite(rawBlend) || rawBlend < 0 || rawBlend > 1024) {
+    throw new Error("blend must be between 0 and 1024 pixels.")
+  }
+  const blendPx = Math.round(rawBlend)
+  const curve: CompositeBlendCurve =
+    blendCurve === undefined || blendCurve === "none"
+      ? "smooth"
+      : blendCurve === "linear" || blendCurve === "smooth"
+        ? blendCurve
+        : (() => {
+            throw new Error('blend_curve must be "smooth" or "linear".')
+          })()
   if (direction === "vertical") {
-    const firstHeight = Math.max(1, Math.min(canvasHeight - 1, Math.round(canvasHeight * roundedRatio)))
-    if (firstHeight <= 0 || firstHeight >= canvasHeight) {
-      throw new Error("split_ratio leaves an empty split section.")
+    const seam = Math.max(1, Math.min(canvasHeight - 1, Math.round(canvasHeight * roundedRatio)))
+    if (blendPx >= canvasHeight) {
+      throw new Error(`blend ${blendPx}px must be smaller than the ${canvasHeight}px canvas height.`)
     }
+    if (blendPx <= 0) {
+      return {
+        direction,
+        ratio: roundedRatio,
+        firstBox: { x: 0, y: 0, width: canvasWidth, height: seam },
+        secondBox: { x: 0, y: seam, width: canvasWidth, height: canvasHeight - seam },
+      }
+    }
+    const bandStart = Math.max(0, seam - Math.floor(blendPx / 2))
+    const bandEnd = Math.min(canvasHeight, bandStart + blendPx)
+    const band = { x: 0, y: bandStart, width: canvasWidth, height: bandEnd - bandStart }
     return {
       direction,
       ratio: roundedRatio,
-      firstBox: { x: 0, y: 0, width: canvasWidth, height: firstHeight },
-      secondBox: { x: 0, y: firstHeight, width: canvasWidth, height: canvasHeight - firstHeight },
+      firstBox: { x: 0, y: 0, width: canvasWidth, height: bandEnd },
+      secondBox: { x: 0, y: bandStart, width: canvasWidth, height: canvasHeight - bandStart },
+      blend: blendPx,
+      blendCurve: curve,
+      blendBand: band,
     }
   }
-  const firstWidth = Math.max(1, Math.min(canvasWidth - 1, Math.round(canvasWidth * roundedRatio)))
-  if (firstWidth <= 0 || firstWidth >= canvasWidth) {
-    throw new Error("split_ratio leaves an empty split section.")
+  const seamX = Math.max(1, Math.min(canvasWidth - 1, Math.round(canvasWidth * roundedRatio)))
+  if (blendPx >= canvasWidth) {
+    throw new Error(`blend ${blendPx}px must be smaller than the ${canvasWidth}px canvas width.`)
   }
+  if (blendPx <= 0) {
+    return {
+      direction,
+      ratio: roundedRatio,
+      firstBox: { x: 0, y: 0, width: seamX, height: canvasHeight },
+      secondBox: { x: seamX, y: 0, width: canvasWidth - seamX, height: canvasHeight },
+    }
+  }
+  const bandStart = Math.max(0, seamX - Math.floor(blendPx / 2))
+  const bandEnd = Math.min(canvasWidth, bandStart + blendPx)
+  const band = { x: bandStart, y: 0, width: bandEnd - bandStart, height: canvasHeight }
   return {
     direction,
     ratio: roundedRatio,
-    firstBox: { x: 0, y: 0, width: firstWidth, height: canvasHeight },
-    secondBox: { x: firstWidth, y: 0, width: canvasWidth - firstWidth, height: canvasHeight },
+    firstBox: { x: 0, y: 0, width: bandEnd, height: canvasHeight },
+    secondBox: { x: bandStart, y: 0, width: canvasWidth - bandStart, height: canvasHeight },
+    blend: blendPx,
+    blendCurve: curve,
+    blendBand: band,
   }
 }
 
@@ -6335,7 +6389,12 @@ export function compositeGeometry(
   baseWidth: number,
   baseHeight: number,
   layers: CompositePlanLayerInput[],
-  options?: { split?: CompositeSplit | "none"; splitRatio?: number },
+  options?: {
+    split?: CompositeSplit | "none"
+    splitRatio?: number
+    blend?: number
+    blendCurve?: CompositeBlendCurve | "none"
+  },
 ): CompositeLayerPlan[] {
   if (!(baseWidth > 0 && baseHeight > 0)) {
     throw new Error(`Invalid base size ${baseWidth}x${baseHeight}.`)
@@ -6343,7 +6402,14 @@ export function compositeGeometry(
   if (!Array.isArray(layers) || layers.length === 0) {
     throw new Error("composite needs at least one layer.")
   }
-  const split = compositeSplitLayout(baseWidth, baseHeight, options?.split, options?.splitRatio)
+  const split = compositeSplitLayout(
+    baseWidth,
+    baseHeight,
+    options?.split,
+    options?.splitRatio,
+    options?.blend,
+    options?.blendCurve,
+  )
   if (split && layers.length !== 1) {
     throw new Error(
       "split is a two-image helper: from is the first image and layers must contain exactly one second image.",
@@ -6582,7 +6648,7 @@ export function subjectTilePlan(
 
 const COMPOSITE_SCRIPT = `
 import sys, json
-from PIL import Image, ImageFilter, ImageChops
+from PIL import Image, ImageFilter, ImageChops, ImageDraw
 base_path, dst_path, layers_json = sys.argv[1:4]
 layers = json.loads(layers_json)
 config = json.loads(sys.argv[4]) if len(sys.argv) > 4 else {}
@@ -6664,6 +6730,32 @@ def fit_pair(im, mask, w, h, fit, anchor):
     ox, oy = anchor_offsets(w - nw, h - nh, anchor)
     return im, mask, ox, oy
 
+def make_fade_mask(w, h, fade):
+    axis = fade.get("axis", "y")
+    length = int(fade.get("length") or 0)
+    curve = fade.get("curve") or "smooth"
+    if length <= 0:
+        return None
+    mask = Image.new("L", (w, h), 255)
+    draw = ImageDraw.Draw(mask)
+    limit = min(length, h if axis == "y" else w)
+    if limit <= 1:
+        if axis == "y":
+            draw.line([(0, 0), (w - 1, 0)], fill=0)
+        else:
+            draw.line([(0, 0), (0, h - 1)], fill=0)
+        return mask
+    for i in range(limit):
+        t = i / (limit - 1)
+        if curve == "smooth":
+            t = t * t * (3 - 2 * t)
+        value = int(round(255 * t))
+        if axis == "y":
+            draw.line([(0, i), (w - 1, i)], fill=value)
+        else:
+            draw.line([(i, 0), (i, h - 1)], fill=value)
+    return mask
+
 canvas_cfg = config.get("canvas", {})
 base_cfg = config.get("base", {})
 canvas_w = int(canvas_cfg.get("width") or base.size[0])
@@ -6717,11 +6809,27 @@ for index, layer in enumerate(layers, 1):
         alpha.paste(fitted_im.getchannel("A"), (ox, oy))
     if clip is not None:
         alpha = ImageChops.multiply(alpha, clip)
+    fade = layer.get("fadeIn")
+    fade_mask = make_fade_mask(w, h, fade) if fade else None
+    if fade_mask is not None:
+        alpha = ImageChops.multiply(alpha, fade_mask)
     feather = float(layer.get("feather", 0) or 0)
-    if (fitted_mask is not None or clip is not None or ox != 0 or oy != 0) and feather > 0:
+    if (
+        fitted_mask is not None
+        or clip is not None
+        or fade_mask is not None
+        or ox != 0
+        or oy != 0
+    ) and feather > 0:
         alpha = alpha.filter(ImageFilter.GaussianBlur(feather))
 
-    if fitted_mask is not None or clip is not None or ox != 0 or oy != 0:
+    if (
+        fitted_mask is not None
+        or clip is not None
+        or fade_mask is not None
+        or ox != 0
+        or oy != 0
+    ):
         boxed_im = Image.new("RGBA", (w, h), (0, 0, 0, 0))
         boxed_im.alpha_composite(fitted_im, dest=(ox, oy))
         boxed_im.putalpha(alpha)
@@ -6764,11 +6872,17 @@ export async function composite(
   if (splitDirection !== undefined && splitDirection !== "vertical" && splitDirection !== "horizontal") {
     throw new Error('split must be "vertical" (top/bottom) or "horizontal" (left/right).')
   }
+  const hasBlend = input.blend !== undefined && Number(input.blend) > 0
+  if (hasBlend && !splitDirection) {
+    throw new Error("blend (seam crossfade) requires split vertical or horizontal.")
+  }
   const splitLayout = compositeSplitLayout(
     outputSize.width,
     outputSize.height,
     splitDirection,
     input.splitRatio,
+    input.blend,
+    input.blendCurve,
   )
   if (splitLayout && input.layers.length !== 1) {
     throw new Error(
@@ -6850,6 +6964,8 @@ export async function composite(
   const plan = compositeGeometry(outputSize.width, outputSize.height, resolvedLayers, {
     split: splitLayout?.direction,
     splitRatio: input.splitRatio,
+    blend: input.blend,
+    blendCurve: input.blendCurve,
   })
   const baseBox: CropBox = splitLayout
     ? splitLayout.firstBox
@@ -6875,7 +6991,18 @@ export async function composite(
   }
   await mkdir(dirname(finalPath), { recursive: true })
 
-  const scriptLayers = plan.map((layer) => ({
+  const splitFade =
+    splitLayout?.blend && splitLayout.blendBand
+      ? {
+          axis: splitLayout.direction === "vertical" ? "y" : "x",
+          length:
+            splitLayout.direction === "vertical"
+              ? splitLayout.blendBand.height
+              : splitLayout.blendBand.width,
+          curve: splitLayout.blendCurve ?? "smooth",
+        }
+      : undefined
+  const scriptLayers = plan.map((layer, index) => ({
     image: layer.image,
     ...(layer.mask ? { mask: layer.mask } : {}),
     ...(layer.clipMask ? { clipMask: layer.clipMask } : {}),
@@ -6885,6 +7012,7 @@ export async function composite(
     ...(layer.flip ? { flip: layer.flip } : {}),
     ...(layer.rotate !== undefined ? { rotate: layer.rotate } : {}),
     feather: layer.feather,
+    ...(splitFade && index === 0 ? { fadeIn: splitFade } : {}),
   }))
   const scriptConfig = {
     canvas: { width: outputSize.width, height: outputSize.height },

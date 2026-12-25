@@ -66,6 +66,7 @@ import {
   upscale,
 } from "./core.ts"
 import type {
+  CompositeBlendCurve,
   CompositeFit,
   CompositeSplit,
   CropAnchor,
@@ -2282,7 +2283,7 @@ export default Plugin.define({
       editor.add({
         name: "comfy_composite",
         description:
-          "Composite one or more placed layer images onto a base image locally with PIL (no model or server). Each layer is placed into a destination box {x,y,width,height} in output-canvas pixels, optionally mirrored (flip: horizontal/vertical/both), rotated clockwise (`rotate` degrees), and fit with `fit`: stretch (default), cover (crop to fill) or contain (letterbox) plus `anchor` (center/top/bottom/left/right/combinations before scaling; then alpha-composited using its optional same-source-size white-on-black subject `mask` and/or canvas-sized destination `clip_mask` (white allows, black hides) with optional Gaussian `feather`. Optional top-level `width`/`height` set the final output canvas (one side preserves base aspect) and fit/anchor the base to it; otherwise base dimensions are preserved. `split: 'vertical'` (top/bottom) or `'horizontal'` (left/right) is a two-image split helper: `from` is the first image, `layers` must contain exactly one image for the second section, boxes are auto-computed, `split_ratio` sets the first section share (default 0.5), and split defaults to cover-fit. Use flip: 'horizontal' to fix a subject facing the wrong way instead of regenerating; moving/resizing is a box change. To tweak an earlier composite, read its metadata (composite.from/layers/split) and re-run from the ORIGINAL base + layer images with new settings — do not composite over the flattened result. Never merge images with Python/PIL scripts. Derive box from verified mask bounds (x=100..549, y=235..414 -> x=100, y=235, width=450, height=180); clip_mask must match the output canvas size. Warns if a layer mask covers >90% of the layer image. Writes kind 'composite' metadata (base, layers, boxes, masks, clip masks, fits/anchors, flips, rotations, feather, output size and split layout), labels it COMPOSITE in comfy_list, and refuses replay_from. Returns the saved PNG path/content.",
+          "Composite one or more placed layer images onto a base image locally with PIL (no model or server). Each layer is placed into a destination box {x,y,width,height} in output-canvas pixels, optionally mirrored (flip: horizontal/vertical/both), rotated clockwise (`rotate` degrees), and fit with `fit`: stretch (default), cover (crop to fill) or contain (letterbox) plus `anchor` (center/top/bottom/left/right/combinations before scaling; then alpha-composited using its optional same-source-size white-on-black subject `mask` and/or canvas-sized destination `clip_mask` (white allows, black hides) with optional Gaussian `feather`. Optional top-level `width`/`height` set the final output canvas (one side preserves base aspect) and fit/anchor the base to it; otherwise base dimensions are preserved. `split: 'vertical'` (top/bottom) or `'horizontal'` (left/right) is a two-image split helper: `from` is the first image, `layers` must contain exactly one image for the second section, boxes are auto-computed, `split_ratio` sets the first section share (default 0.5), and split defaults to cover-fit. Optional `blend` (pixels, e.g. 64) adds a smooth crossfade overlap band centered on the split seam so two styles transition softly instead of a hard cut; choose `blend_curve`: 'smooth' (default) or 'linear'. Use flip: 'horizontal' to fix a subject facing the wrong way instead of regenerating; moving/resizing is a box change. To tweak an earlier composite, read its metadata (composite.from/layers/split) and re-run from the ORIGINAL base + layer images with new settings — do not composite over the flattened result. Never merge images with Python/PIL scripts. Derive box from verified mask bounds (x=100..549, y=235..414 -> x=100, y=235, width=450, height=180); clip_mask must match the output canvas size. Warns if a layer mask covers >90% of the layer image. Writes kind 'composite' metadata (base, layers, boxes, masks, clip masks, fits/anchors, flips, rotations, feather, output size and split layout), labels it COMPOSITE in comfy_list, and refuses replay_from. Returns the saved PNG path/content.",
         input: {
           type: "object",
           properties: {
@@ -2339,6 +2340,19 @@ export default Plugin.define({
               maximum: 0.95,
               description:
                 "Share of the split canvas allocated to the base/first section (top for vertical, left for horizontal). Default 0.5; e.g. 0.6 gives the top/left image 60%.",
+            },
+            blend: {
+              type: "integer",
+              minimum: 1,
+              maximum: 1024,
+              description:
+                "Optional soft crossfade band width in pixels across the split seam (requires split). The base/first image extends past the seam and the second image fades in over it with a gradient alpha across the band; omitted/0 = hard split. Useful for a gentle transition between illustration and photoreal styles.",
+            },
+            blend_curve: {
+              type: "string",
+              enum: ["smooth", "linear"],
+              description:
+                "Crossfade curve for blend: 'smooth' (default, S-curve) or 'linear'.",
             },
             clip_mask: {
               type: "string",
@@ -2481,6 +2495,10 @@ export default Plugin.define({
             anchor: input.anchor ? (String(input.anchor) as CropAnchor) : undefined,
             split: splitMode,
             splitRatio: typeof input.split_ratio === "number" ? input.split_ratio : undefined,
+            blend: typeof input.blend === "number" ? input.blend : undefined,
+            blendCurve: input.blend_curve
+              ? (String(input.blend_curve) as CompositeBlendCurve)
+              : undefined,
             clipMask: input.clip_mask ? String(input.clip_mask) : undefined,
             path: input.path ? String(input.path) : undefined,
           })
@@ -2494,8 +2512,11 @@ export default Plugin.define({
           const lines = [header, `Base: ${result.from}`]
           if (result.split) {
             const s = result.split
+            const blendNote = s.blend
+              ? ` | blend ${s.blend}px ${s.blendCurve ?? "smooth"}${s.blendBand ? ` (band x=${s.blendBand.x}, y=${s.blendBand.y}, ${s.blendBand.width}x${s.blendBand.height})` : ""}`
+              : ""
             lines.push(
-              `Split: ${s.direction} | ratio ${s.ratio} | first x=${s.firstBox.x}, y=${s.firstBox.y}, ${s.firstBox.width}x${s.firstBox.height} | second x=${s.secondBox.x}, y=${s.secondBox.y}, ${s.secondBox.width}x${s.secondBox.height}`,
+              `Split: ${s.direction} | ratio ${s.ratio}${blendNote} | first x=${s.firstBox.x}, y=${s.firstBox.y}, ${s.firstBox.width}x${s.firstBox.height} | second x=${s.secondBox.x}, y=${s.secondBox.y}, ${s.secondBox.width}x${s.secondBox.height}`,
             )
           }
           if (result.fit && result.fit !== "stretch") {

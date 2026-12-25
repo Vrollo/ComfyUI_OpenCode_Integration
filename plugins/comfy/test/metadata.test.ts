@@ -1986,10 +1986,30 @@ test("compositeOutputSize and compositeSplitLayout resolve final canvas geometry
     firstBox: { x: 0, y: 0, width: 350, height: 500 },
     secondBox: { x: 350, y: 0, width: 650, height: 500 },
   })
+  assert.deepEqual(compositeSplitLayout(1920, 432, "vertical", 0.5, 64), {
+    direction: "vertical",
+    ratio: 0.5,
+    firstBox: { x: 0, y: 0, width: 1920, height: 248 },
+    secondBox: { x: 0, y: 184, width: 1920, height: 248 },
+    blend: 64,
+    blendCurve: "smooth",
+    blendBand: { x: 0, y: 184, width: 1920, height: 64 },
+  })
+  assert.deepEqual(compositeSplitLayout(1920, 432, "horizontal", 0.5, 40, "linear"), {
+    direction: "horizontal",
+    ratio: 0.5,
+    firstBox: { x: 0, y: 0, width: 980, height: 432 },
+    secondBox: { x: 940, y: 0, width: 980, height: 432 },
+    blend: 40,
+    blendCurve: "linear",
+    blendBand: { x: 940, y: 0, width: 40, height: 432 },
+  })
   assert.equal(compositeSplitLayout(1000, 500, "none"), undefined)
   assert.throws(() => compositeSplitLayout(100, 100, "diagonal" as any), /vertical.*horizontal/)
   assert.throws(() => compositeSplitLayout(100, 100, "vertical", 0.01), /split_ratio/)
   assert.throws(() => compositeSplitLayout(100, 100, "vertical", 0.99), /split_ratio/)
+  assert.throws(() => compositeSplitLayout(100, 100, "vertical", 0.5, 100), /blend 100px must be smaller/)
+  assert.throws(() => compositeSplitLayout(100, 100, "vertical", 0.5, 10, "zigzag" as any), /blend_curve/)
 })
 
 test("compositeGeometry supports split boxes, fit/anchor and destination clip masks", () => {
@@ -2010,6 +2030,14 @@ test("compositeGeometry supports split boxes, fit/anchor and destination clip ma
   assert.deepEqual(split[0].box, { x: 0, y: 384, width: 1920, height: 384 })
   assert.equal(split[0].fit, "contain")
   assert.equal(split[0].anchor, "bottom-right")
+
+  const blended = compositeGeometry(
+    1920,
+    432,
+    [{ image: "bottom.png", imageWidth: 1920, imageHeight: 256 }],
+    { split: "vertical", splitRatio: 0.5, blend: 64 },
+  )
+  assert.deepEqual(blended[0].box, { x: 0, y: 184, width: 1920, height: 248 })
 
   const covered = compositeGeometry(1920, 768, [
     {
@@ -2201,6 +2229,33 @@ test("composite passes canvas/split/base config and records metadata", async () 
     assert.deepEqual(calls[1].config.base.box, { x: 0, y: 0, width: 960, height: 384 })
     assert.equal(calls[1].layers[0].anchor, "bottom-right")
     assert.equal(calls[1].layers[0].clipMask, join(session, "small-clip.png"))
+
+    const blended = await composite(cfg, session, {
+      from: "top.png",
+      layers: [{ image: "bottom.png" }],
+      split: "vertical",
+      width: 1920,
+      height: 432,
+      blend: 64,
+      path: "blended.png",
+    })
+    assert.deepEqual(blended.split, {
+      direction: "vertical",
+      ratio: 0.5,
+      firstBox: { x: 0, y: 0, width: 1920, height: 248 },
+      secondBox: { x: 0, y: 184, width: 1920, height: 248 },
+      blend: 64,
+      blendCurve: "smooth",
+      blendBand: { x: 0, y: 184, width: 1920, height: 64 },
+    })
+    assert.deepEqual(blended.layers[0].box, { x: 0, y: 184, width: 1920, height: 248 })
+    const blendedMeta = readRenderInfo(blended.path)?.composite
+    assert.equal(blendedMeta?.split?.blend, 64)
+    assert.deepEqual(blendedMeta?.split?.blendBand, { x: 0, y: 184, width: 1920, height: 64 })
+    calls = JSON.parse(readFileSync(callsFile, "utf8"))
+    assert.equal(calls.length, 3)
+    assert.deepEqual(calls[2].layers[0].fadeIn, { axis: "y", length: 64, curve: "smooth" })
+    assert.deepEqual(calls[2].config.base.box, { x: 0, y: 0, width: 1920, height: 248 })
 
     await assert.rejects(
       () =>
