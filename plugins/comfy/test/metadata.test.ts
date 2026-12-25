@@ -14,6 +14,7 @@ import {
   applyNegativePreset,
   applyStyle,
   candidateHomes,
+  classifyImageTurnGuard,
   clearModelCatalog,
   composite,
   compositeGeometry,
@@ -55,6 +56,7 @@ import {
   slugFromFilenameStem,
   slugifyPrompt,
   styleWarnings,
+  imageTurnActionAllowance,
   injectPngText,
   insertSubject,
   isMaskedEditCorrectionText,
@@ -768,6 +770,47 @@ test("masked-edit correction detection catches subject complaints and ignores ne
   assert.equal(
     explicitRemovalRequestText("No, the cruiseship is too large and floating in the air"),
     false,
+  )
+})
+
+test("proposal turn guard defaults to show-only and limits auto-chaining", () => {
+  assert.equal(
+    classifyImageTurnGuard(
+      "show me the exact comfy_generate tool call for prompt: TOP HALF of a banner",
+    ),
+    "show-only",
+  )
+  assert.equal(
+    classifyImageTurnGuard(
+      "Generate ONLY the top half now and stop; use local comfy_generate with exactly these arguments",
+    ),
+    null,
+  )
+  assert.equal(
+    classifyImageTurnGuard(
+      "Show me the exact comfy_composite({...}) call first and do not run the final composite yet. Then call comfy_composite with preview: true using exactly: comfy_composite({ preview: true })",
+    ),
+    "preview-only",
+  )
+  assert.equal(classifyImageTurnGuard("yes"), null)
+  assert.equal(classifyImageTurnGuard("composite the 2 halves"), null)
+
+  assert.equal(imageTurnActionAllowance("yes"), 1)
+  assert.equal(
+    imageTurnActionAllowance(
+      "Generate ONLY the top half now and stop; do not generate bottom or composite.",
+    ),
+    1,
+  )
+  assert.equal(
+    imageTurnActionAllowance(
+      "Generate top with comfy_generate and then composite with comfy_composite",
+    ),
+    2,
+  )
+  assert.equal(
+    imageTurnActionAllowance("Generate both halves and then composite them"),
+    2,
   )
 })
 

@@ -31,6 +31,7 @@ import {
   ASPECTS,
   NEGATIVE_PRESETS,
   STYLES,
+  classifyImageTurnGuard,
   clearModelCatalog,
   composite,
   createGrid,
@@ -43,6 +44,7 @@ import {
   formatTimestamp,
   generate,
   getQueueSummary,
+  imageTurnActionAllowance,
   insertSubject,
   isMaskedEditCorrectionText,
   isRunning,
@@ -296,6 +298,10 @@ interface ActionState {
   observedUserText?: string
   lastMutation?: { kind: string; at: number; maskedEdit?: MaskedEditRecord }
   forcedFallback?: ForcedFallback
+  turnKey?: string
+  guardMode?: "show-only" | "preview-only" | null
+  allowedActions?: number
+  turnActions?: Array<{ tool: string; at: number }>
 }
 /** Shared across plugin setup instances so context hooks and tool executes agree. */
 const actionStates = new Map<string, ActionState>()
@@ -334,6 +340,44 @@ const forcedFallbackError = (forced: ForcedFallback): string => {
     "BLOCKED: The previous masked comfy_edit result was corrected/rejected by the user, so another comfy_edit (or comfy_remove cleanup) is not allowed. " +
     `Do NOT retry comfy_edit or call comfy_remove. Call comfy_subject_tile({ from: ${JSON.stringify(forced.source)}${maskArg}, prompt: "<one centered subject + source style/medium words + simple background>", count: 3 }) now, present the 3 inline candidate previews, and wait for the user to choose a tile/seed before comfy_insert_subject.`
   )
+}
+
+function guardImageTool(
+  context: { sessionID?: string } | undefined,
+  tool: string,
+  options: { preview?: boolean } = {},
+): void {
+  const state = stateFor(context?.sessionID)
+  if (!state) return
+  if (state.guardMode === "show-only") {
+    throw new Error(
+      `BLOCKED: The user asked you to show the exact ${tool} tool call and stop. Present the call in a code block with all arguments and wait for explicit confirmation; do not execute any image tool in this turn.`,
+    )
+  }
+  if (state.guardMode === "preview-only") {
+    if (!(tool === "comfy_composite" && options.preview === true)) {
+      throw new Error(
+        `BLOCKED: This turn is preview-only. Do not execute ${tool}; only comfy_composite({..., preview: true}) is allowed after showing the proposed call. Show the previews and wait for user approval before the final call.`,
+      )
+    }
+  }
+  const actions = state.turnActions ?? []
+  const allowed = state.allowedActions ?? 1
+  if (actions.length >= allowed) {
+    const previous = actions.map((entry) => entry.tool).join(", ")
+    throw new Error(
+      `BLOCKED: One requested image step per user message. This turn already ran ${previous}. Stop now and wait for the user's next instruction; do not auto-chain ${tool}. If the user wants another step, show the proposed ${tool} call and wait for their confirmation.`,
+    )
+  }
+}
+function recordImageAction(
+  context: { sessionID?: string } | undefined,
+  tool: string,
+): void {
+  const state = stateFor(context?.sessionID)
+  if (!state) return
+  if (!state.turnActions) state.turnActions = []
+  state.turnActions.push({ tool, at: Date.now() })
 }
 
 export default Plugin.define({
@@ -384,9 +428,28 @@ export default Plugin.define({
         const eventInfo = event as typeof event & { sessionID?: string; messages?: unknown }
         const sessionID = typeof eventInfo.sessionID === "string" ? eventInfo.sessionID : undefined
         const userText = latestUserMessageText(eventInfo.messages)
+        const rawMessages = Array.isArray(eventInfo.messages) ? eventInfo.messages : []
+        let latestUserIndex = -1
+        let latestUserId = ""
+        for (let index = rawMessages.length - 1; index >= 0; index--) {
+          const message = rawMessages[index] as { role?: unknown; id?: unknown }
+          if (message?.role === "user") {
+            latestUserIndex = index
+            latestUserId = typeof message.id === "string" ? message.id : ""
+            break
+          }
+        }
+        const turnKey =
+          userText !== undefined ? `${latestUserIndex}|${latestUserId}|${userText}` : undefined
         const state = stateFor(sessionID)
         if (state) {
           if (userText !== undefined) {
+            if (turnKey && state.turnKey !== turnKey) {
+              state.turnKey = turnKey
+              state.turnActions = []
+              state.guardMode = classifyImageTurnGuard(userText)
+              state.allowedActions = imageTurnActionAllowance(userText)
+            }
             state.observedUserText = userText
             if (state.forcedFallback && state.forcedFallback.userText !== userText) {
               state.forcedFallback = undefined
@@ -414,6 +477,18 @@ export default Plugin.define({
         ) {
           event.system.push({ type: "text", text: forcedFallbackText(state.forcedFallback) })
         }
+        if (state?.guardMode === "show-only" && !event.system.some((part) => typeof part?.text === "string" && part.text.includes("SHOW_ONLY_TURN:"))) {
+          event.system.push({
+            type: "text",
+            text: "SHOW_ONLY_TURN: The user asked to SEE/PROPOSE the comfy_* tool call. Reply with the exact complete tool call (plain code block, not executed) and STOP. Do not call comfy_generate/comfy_composite/comfy_edit/comfy_remove/comfy_reference/comfy_subject_tile/comfy_insert_subject/comfy_mask/comfy_segment/comfy_upscale/comfy_crop/comfy_pixelate/comfy_posterize in this turn; tool execution is blocked. Wait for explicit confirmation.",
+          })
+        }
+        if (state?.guardMode === "preview-only" && !event.system.some((part) => typeof part?.text === "string" && part.text.includes("PREVIEW_ONLY_TURN:"))) {
+          event.system.push({
+            type: "text",
+            text: "PREVIEW_ONLY_TURN: The user allowed only a dry-run preview this turn. Show the proposed comfy_composite call, then you may call comfy_composite with preview: true only; never write the final composite or run any other image tool in this turn. Wait for approval.",
+          })
+        }
       })
     }
     const models = describeConfig(cfg, sessionDir)
@@ -429,6 +504,7 @@ export default Plugin.define({
         options: { codemode: true },
         execute: async (raw, context) => {
           const input = raw as Record<string, unknown>
+          guardImageTool(context as { sessionID?: string }, "comfy_generate")
           const results = await generate(
             cfg,
             sessionDir,
@@ -465,6 +541,7 @@ export default Plugin.define({
             (status) => context.progress({ status }),
           )
           recordMutation(context as { sessionID?: string }, "generate")
+          recordImageAction(context as { sessionID?: string }, "comfy_generate")
 
           const first = results[0]
           const seconds = (first.durationMs / 1000).toFixed(1)
@@ -624,6 +701,7 @@ export default Plugin.define({
         options: { codemode: true },
         execute: async (raw, context) => {
           const input = raw as Record<string, unknown>
+          guardImageTool(context as { sessionID?: string }, "comfy_reference")
           const reference = Array.isArray(input.reference)
             ? input.reference.map((path) => String(path))
             : []
@@ -710,6 +788,7 @@ export default Plugin.define({
           }
 
           recordMutation(context as { sessionID?: string }, "reference")
+          recordImageAction(context as { sessionID?: string }, "comfy_reference")
           const first = results[0]
           const seconds = (first.durationMs / 1000).toFixed(1)
           const head =
@@ -946,6 +1025,7 @@ export default Plugin.define({
         options: { codemode: true },
         execute: async (raw, context) => {
           const input = raw as Record<string, unknown>
+          guardImageTool(context as { sessionID?: string }, "comfy_mask")
           const rawShapes = input.shapes ?? input.shape
           const shapes =
             rawShapes === undefined
@@ -968,6 +1048,7 @@ export default Plugin.define({
               from: String(input.from ?? ""),
               spacing: gridSpacing,
             })
+            recordImageAction(context as { sessionID?: string }, "comfy_mask")
             const seconds = (grid.durationMs / 1000).toFixed(2)
             return imageResult(
               [
@@ -995,6 +1076,7 @@ export default Plugin.define({
                 spacing: gridSpacing,
               })
             : undefined
+          recordImageAction(context as { sessionID?: string }, "comfy_mask")
           const seconds = (result.durationMs / 1000).toFixed(2)
           const lines = [
             `Created mask ${result.width}x${result.height} at ${result.path} (${result.maskPixels} white px, ${result.shapes} shape(s), invert ${result.invert}, grow ${result.grow}, feather ${result.feather}) in ${seconds}s.`,
@@ -1146,6 +1228,7 @@ export default Plugin.define({
         options: { codemode: true },
         execute: async (raw, context) => {
           const input = raw as Record<string, unknown>
+          guardImageTool(context as { sessionID?: string }, "comfy_segment")
           const bboxRaw = input.bbox as Record<string, unknown> | undefined
           const result = await segment(
             cfg,
@@ -1187,6 +1270,7 @@ export default Plugin.define({
             },
             (status) => context.progress({ status }),
           )
+          recordImageAction(context as { sessionID?: string }, "comfy_segment")
           const seconds = (result.durationMs / 1000).toFixed(1)
           const first = result.masks[0]
           const grounding = result.engine === "grounding-sam2"
@@ -1559,6 +1643,7 @@ export default Plugin.define({
           const input = raw as Record<string, unknown>
           const editState = stateFor((context as { sessionID?: string }).sessionID)
           if (editState?.forcedFallback) throw new Error(forcedFallbackError(editState.forcedFallback))
+          guardImageTool(context as { sessionID?: string }, "comfy_edit")
           const box = input.mask_box as Record<string, unknown> | undefined
           const maskBoxes = parseMaskBoxes(input.mask_boxes)
           const result = await edit(
@@ -1607,6 +1692,7 @@ export default Plugin.define({
             (status) => context.progress({ status }),
           )
 
+          recordImageAction(context as { sessionID?: string }, "comfy_edit")
           const editMaskPath = result.mask?.kind === "file" ? result.mask.path : undefined
           if (editState) {
             if (result.masked) {
@@ -1812,6 +1898,7 @@ export default Plugin.define({
           ) {
             throw new Error(forcedFallbackError(removeState.forcedFallback))
           }
+          guardImageTool(context as { sessionID?: string }, "comfy_remove")
           const box = input.mask_box as Record<string, unknown> | undefined
           const maskBoxes = parseMaskBoxes(input.mask_boxes)
           const target = input.target ? String(input.target).trim() : undefined
@@ -1943,6 +2030,7 @@ export default Plugin.define({
           )
 
           recordMutation(context as { sessionID?: string }, "remove")
+          recordImageAction(context as { sessionID?: string }, "comfy_remove")
           const first = results[0]
           const seconds = (results.reduce((sum, r) => sum + r.durationMs, 0) / 1000).toFixed(1)
           const head =
@@ -2023,6 +2111,7 @@ export default Plugin.define({
         options: { codemode: true },
         execute: async (raw, context) => {
           const input = raw as Record<string, unknown>
+          guardImageTool(context as { sessionID?: string }, "comfy_upscale")
           const result = await upscale(
             cfg,
             sessionDir,
@@ -2035,6 +2124,7 @@ export default Plugin.define({
             },
             (status) => context.progress({ status }),
           )
+          recordImageAction(context as { sessionID?: string }, "comfy_upscale")
 
           const seconds = (result.durationMs / 1000).toFixed(1)
           const lines = [
@@ -2094,8 +2184,9 @@ export default Plugin.define({
           additionalProperties: false,
         },
         options: { codemode: true },
-        execute: async (raw) => {
+        execute: async (raw, context) => {
           const input = raw as Record<string, unknown>
+          guardImageTool(context as { sessionID?: string }, "comfy_pixelate")
           const result = await pixelate(cfg, sessionDir, {
             from: String(input.from ?? ""),
             size: typeof input.size === "number" ? input.size : undefined,
@@ -2104,6 +2195,7 @@ export default Plugin.define({
             dither: input.dither === true,
             path: input.path ? String(input.path) : undefined,
           })
+          recordImageAction(context as { sessionID?: string }, "comfy_pixelate")
           const seconds = (result.durationMs / 1000).toFixed(1)
           return imageResult(
             [
@@ -2159,8 +2251,9 @@ export default Plugin.define({
           additionalProperties: false,
         },
         options: { codemode: true },
-        execute: async (raw) => {
+        execute: async (raw, context) => {
           const input = raw as Record<string, unknown>
+          guardImageTool(context as { sessionID?: string }, "comfy_posterize")
           const result = await posterize(cfg, sessionDir, {
             from: String(input.from ?? ""),
             levels: typeof input.levels === "number" ? input.levels : undefined,
@@ -2169,6 +2262,7 @@ export default Plugin.define({
             preserveEdges: input.preserve_edges === true,
             path: input.path ? String(input.path) : undefined,
           })
+          recordImageAction(context as { sessionID?: string }, "comfy_posterize")
           const seconds = (result.durationMs / 1000).toFixed(1)
           const mode = result.colors > 0 ? `${result.colors} colours` : `${result.levels} levels/channel`
           return imageResult(
@@ -2249,8 +2343,9 @@ export default Plugin.define({
           additionalProperties: false,
         },
         options: { codemode: true },
-        execute: async (raw) => {
+        execute: async (raw, context) => {
           const input = raw as Record<string, unknown>
+          guardImageTool(context as { sessionID?: string }, "comfy_crop")
           const box = input.box && typeof input.box === "object" ? (input.box as Record<string, unknown>) : undefined
           const result = await crop(cfg, sessionDir, {
             from: String(input.from ?? ""),
@@ -2268,6 +2363,7 @@ export default Plugin.define({
             height: typeof input.height === "number" ? input.height : undefined,
             path: input.path ? String(input.path) : undefined,
           })
+          recordImageAction(context as { sessionID?: string }, "comfy_crop")
           const seconds = (result.durationMs / 1000).toFixed(1)
           return imageResult(
             [
@@ -2447,7 +2543,7 @@ export default Plugin.define({
             preview: {
               type: "boolean",
               description:
-                "Dry-run preview mode. If true, does not write the final path; writes <path-stem>-preview.png plus per-input section previews (<path-stem>-preview-base.png, <path-stem>-preview-layer-N.png) showing exactly how each image is fitted/cropped into its box after split/ratio/fit/anchor, and returns all preview images inline. Use before committing a split/blend layout so the user can inspect and tune it.",
+                "Dry-run preview mode. If true, does not write the final path; writes <path-stem>-preview.png (composite preview) plus per-input visibility overlays <path-stem>-preview-base.png and <path-stem>-preview-layer-N.png drawn on each source image (unchanged pixels = fully visible, amber = blend/fade zone, red = cropped or hidden) for the chosen split/ratio/fit/anchor/blend, and returns all preview images inline. Use before committing a split/blend layout so the user can inspect and tune it.",
             },
           },
           required: ["from", "layers"],
@@ -2456,6 +2552,9 @@ export default Plugin.define({
         options: { codemode: true },
         execute: async (raw, context) => {
           const input = raw as Record<string, unknown>
+          guardImageTool(context as { sessionID?: string }, "comfy_composite", {
+            preview: input.preview === true,
+          })
           const splitMode = input.split ? (String(input.split) as CompositeSplit) : undefined
           const rawLayers = Array.isArray(input.layers)
             ? (input.layers as Array<Record<string, unknown>>)
@@ -2508,6 +2607,7 @@ export default Plugin.define({
             preview: input.preview === true,
             path: input.path ? String(input.path) : undefined,
           })
+          recordImageAction(context as { sessionID?: string }, "comfy_composite")
           if (!result.preview) recordMutation(context as { sessionID?: string }, "composite")
           const seconds = (result.durationMs / 1000).toFixed(1)
           const header = result.preview
@@ -2555,10 +2655,10 @@ export default Plugin.define({
             lines.push(`Composite preview: ${result.path}`)
             for (const p of result.previews ?? []) {
               lines.push(
-                `${p.role === "base" ? "Base/first section preview" : `Layer ${p.index} section preview`}: ${p.path} (box x=${p.box.x}, y=${p.box.y}, ${p.box.width}x${p.box.height})`,
+                `${p.role === "base" ? "Base/first source visibility overlay" : `Layer ${p.index} source visibility overlay`}: ${p.path} (source ${p.width}x${p.height}; placed box x=${p.box.x}, y=${p.box.y}, ${p.box.width}x${p.box.height})`,
               )
             }
-            lines.push("Previews show each source fitted/cropped into its composite area (blend/mask alpha not applied to section previews; the composite preview shows the final blend). Wait for the user to confirm before running comfy_composite again without preview.")
+            lines.push("Overlay legend on the source images: unchanged pixels = fully visible; amber = blend/fade zone; red = cropped/hidden. The composite preview shows the final blend result. The planned final path was NOT written — wait for user approval before running comfy_composite again without preview.")
             return imageResult(lines.join("\n"), [result.path, ...(result.previews ?? []).map((p) => p.path)])
           }
           lines.push(`Saved to: ${result.path}`)
@@ -2634,6 +2734,7 @@ export default Plugin.define({
         options: { codemode: true },
         execute: async (raw, context) => {
           const input = raw as Record<string, unknown>
+          guardImageTool(context as { sessionID?: string }, "comfy_subject_tile")
           const result = await subjectTile(
             cfg,
             sessionDir,
@@ -2654,6 +2755,7 @@ export default Plugin.define({
             (status) => context.progress({ status }),
           )
           recordMutation(context as { sessionID?: string }, "subject_tile")
+          recordImageAction(context as { sessionID?: string }, "comfy_subject_tile")
           const seconds = (result.durationMs / 1000).toFixed(1)
           const bounds = result.bounds
           const lines = [
@@ -2757,6 +2859,7 @@ export default Plugin.define({
         options: { codemode: true },
         execute: async (raw, context) => {
           const input = raw as Record<string, unknown>
+          guardImageTool(context as { sessionID?: string }, "comfy_insert_subject")
           const result = await insertSubject(
             cfg,
             sessionDir,
@@ -2781,6 +2884,7 @@ export default Plugin.define({
             (status) => context.progress({ status }),
           )
           recordMutation(context as { sessionID?: string }, "insert")
+          recordImageAction(context as { sessionID?: string }, "comfy_insert_subject")
           const seconds = (result.durationMs / 1000).toFixed(1)
           const bounds = result.targetBox
           const layer = result.layers[0]

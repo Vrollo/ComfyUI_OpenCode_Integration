@@ -1228,6 +1228,69 @@ export function isMaskedEditCorrectionText(text: string | undefined): boolean {
   )
 }
 
+export type ImageTurnGuardMode = "show-only" | "preview-only" | null
+
+/** Image-producing/mutating plugin tools that must not auto-chain in one turn. */
+export const IMAGE_ACTION_TOOLS = [
+  "comfy_generate",
+  "comfy_composite",
+  "comfy_edit",
+  "comfy_remove",
+  "comfy_reference",
+  "comfy_upscale",
+  "comfy_pixelate",
+  "comfy_posterize",
+  "comfy_crop",
+  "comfy_mask",
+  "comfy_segment",
+  "comfy_subject_tile",
+  "comfy_insert_subject",
+] as const
+
+/**
+ * Classify a user turn that asks to see/propose a comfy_* tool call. By default
+ * such a turn is show-only; an explicit "Then call ... preview: true" allows
+ * only a preview dry run.
+ */
+export function classifyImageTurnGuard(text: string | undefined): ImageTurnGuardMode {
+  if (!text) return null
+  const t = text.toLowerCase()
+  if (!/\bcomfy_[a-z_]+\b/.test(t)) return null
+  const showVerb = /\b(?:show|display|print|write|draft|give|propose)\b/.test(t)
+  const within = /\b(?:show|display|print|write|draft|give|propose)\b[\s\S]{0,120}\bcomfy_[a-z_]+\b/.test(t)
+  const callWord = /\b(?:tool\s+call|call|command|arguments|args|invocation)\b/.test(t)
+  if (!(showVerb && (within || callWord))) return null
+  const hasPreview = /\bpreview\s*[:=]\s*true\b/.test(t)
+  const thenCall = /\bthen\s+(?:call|run|execute|use)\b|\b(?:run|execute)\s+the\s+preview\b/.test(t)
+  if (hasPreview && thenCall) return "preview-only"
+  const forbidden =
+    /\b(?:do\s+not\s+(?:run|execute|generate|composite|call)|don['’]t\s+(?:run|execute|generate|composite|call)|wait\s+for\s+(?:my|the\s+user)|stop|only\s+show|just\s+show|show\s+only)\b/.test(t) ||
+    /\bdo\s+not\s+run\b|\bdon['’]t\s+run\b/.test(t)
+  const explicitRun = /\b(?:go\s+ahead|run\s+it|execute\s+it|please\s+(?:run|execute)|approved[, :]|do\s+it|proceed)\b/.test(t)
+  if (forbidden || !explicitRun) return "show-only"
+  return null
+}
+
+/** How many image actions a single user message explicitly asks for (default 1). */
+export function imageTurnActionAllowance(text: string | undefined): number {
+  if (!text) return 1
+  const t = text.toLowerCase()
+  const mentioned = new Set<string>()
+  for (const tool of IMAGE_ACTION_TOOLS) {
+    if (new RegExp(`\\b${tool}\\b`, "g").test(t)) mentioned.add(tool)
+  }
+  let allowance = Math.max(1, mentioned.size)
+  if (
+    /\b(?:generate|create|make)\b[\s\S]{0,80}\b(?:both|two\s+(?:halves|images|banners|views)|top.{0,24}bottom|all\s+(?:halves|steps|images))\b/.test(
+      t,
+    ) ||
+    /\b(?:then|and)\s+(?:composite|split|merge|combine|insert)\b/.test(t)
+  ) {
+    allowance = Math.max(allowance, 2)
+  }
+  return Math.min(allowance, 6)
+}
+
 /** True when the user explicitly asked to remove/delete/erase something. */
 export function explicitRemovalRequestText(text: string | undefined): boolean {
   return Boolean(text && /\b(?:remove|delete|erase|clear|get\s+rid\s+of)\b/i.test(text))
@@ -6772,6 +6835,71 @@ def make_fade_mask(w, h, fade):
             draw.line([(i, 0), (i, h - 1)], fill=value)
     return mask
 
+def draw_visibility_overlay(im, path, box_w, box_h, fit, anchor, fade_rect):
+    sw, sh = im.size
+    fit = fit or "stretch"
+    anchor = anchor or "center"
+    if fit == "stretch":
+        vx0, vy0, vx1, vy1 = 0.0, 0.0, float(sw), float(sh)
+        def map_rect(r):
+            return (
+                r["x"] / box_w * sw,
+                r["y"] / box_h * sh,
+                (r["x"] + r["width"]) / box_w * sw,
+                (r["y"] + r["height"]) / box_h * sh,
+            )
+    elif fit == "cover":
+        scale = max(box_w / max(1, sw), box_h / max(1, sh))
+        nw = max(box_w, int(round(sw * scale)))
+        nh = max(box_h, int(round(sh * scale)))
+        ox, oy = anchor_offsets(nw - box_w, nh - box_h, anchor)
+        vx0 = ox * sw / nw
+        vy0 = oy * sh / nh
+        vx1 = (ox + box_w) * sw / nw
+        vy1 = (oy + box_h) * sh / nh
+        def map_rect(r):
+            return (
+                (ox + r["x"]) * sw / nw,
+                (oy + r["y"]) * sh / nh,
+                (ox + r["x"] + r["width"]) * sw / nw,
+                (oy + r["y"] + r["height"]) * sh / nh,
+            )
+    else:
+        scale = min(box_w / max(1, sw), box_h / max(1, sh))
+        nw = max(1, min(box_w, int(round(sw * scale))))
+        nh = max(1, min(box_h, int(round(sh * scale))))
+        ox, oy = anchor_offsets(box_w - nw, box_h - nh, anchor)
+        vx0, vy0, vx1, vy1 = 0.0, 0.0, float(sw), float(sh)
+        def map_rect(r):
+            return (
+                (r["x"] - ox) * sw / nw,
+                (r["y"] - oy) * sh / nh,
+                (r["x"] + r["width"] - ox) * sw / nw,
+                (r["y"] + r["height"] - oy) * sh / nh,
+            )
+    overlay = Image.new("RGBA", (sw, sh), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
+    red = (255, 0, 0, 115)
+    amber = (255, 190, 0, 125)
+    if vx0 > 0.5:
+        draw.rectangle([0, 0, min(sw, vx0), sh], fill=red)
+    if vx1 < sw - 0.5:
+        draw.rectangle([max(0, vx1), 0, sw, sh], fill=red)
+    if vy0 > 0.5:
+        draw.rectangle([0, 0, sw, min(sh, vy0)], fill=red)
+    if vy1 < sh - 0.5:
+        draw.rectangle([0, max(0, vy1), sw, sh], fill=red)
+    if fade_rect and fade_rect["width"] > 0 and fade_rect["height"] > 0:
+        px0, py0, px1, py1 = map_rect(fade_rect)
+        px0 = max(vx0, min(vx1, px0))
+        px1 = max(vx0, min(vx1, px1))
+        py0 = max(vy0, min(vy1, py0))
+        py1 = max(vy0, min(vy1, py1))
+        if px1 - px0 > 0.5 and py1 - py0 > 0.5:
+            draw.rectangle([px0, py0, px1, py1], fill=amber)
+    out = Image.alpha_composite(im.convert("RGBA"), overlay)
+    out.convert("RGB").save(path)
+
 canvas_cfg = config.get("canvas", {})
 base_cfg = config.get("base", {})
 canvas_w = int(canvas_cfg.get("width") or base.size[0])
@@ -6784,9 +6912,22 @@ base_im, _, base_ox, base_oy = fit_pair(base.convert("RGBA"), None, bw, bh, base
 preview_cfg = config.get("previews") or {}
 base_preview_path = preview_cfg.get("base")
 if base_preview_path:
-    base_preview = Image.new("RGBA", (bw, bh), (0, 0, 0, 0))
-    base_preview.alpha_composite(base_im, dest=(base_ox, base_oy))
-    base_preview.save(base_preview_path)
+    split_cfg = config.get("split") or {}
+    band = split_cfg.get("blendBand")
+    base_fade_rect = None
+    if band:
+        ix0 = max(bx, int(band["x"]))
+        iy0 = max(by, int(band["y"]))
+        ix1 = min(bx + bw, int(band["x"]) + int(band["width"]))
+        iy1 = min(by + bh, int(band["y"]) + int(band["height"]))
+        if ix1 > ix0 and iy1 > iy0:
+            base_fade_rect = {
+                "x": ix0 - bx,
+                "y": iy0 - by,
+                "width": ix1 - ix0,
+                "height": iy1 - iy0,
+            }
+    draw_visibility_overlay(base, base_preview_path, bw, bh, base_fit, base_anchor, base_fade_rect)
 canvas = Image.new("RGBA", (canvas_w, canvas_h), (0, 0, 0, 0))
 canvas.alpha_composite(base_im, dest=(bx + base_ox, by + base_oy))
 
@@ -6811,12 +6952,19 @@ for index, layer in enumerate(layers, 1):
     im, mask = transform_pair(im, mask, layer.get("flip"), float(layer.get("rotate", 0) or 0))
     fit = layer.get("fit") or "stretch"
     anchor = layer.get("anchor") or "center"
-    fitted_im, fitted_mask, ox, oy = fit_pair(im, mask, w, h, fit, anchor)
     layer_preview_paths = preview_cfg.get("layers") or []
     if index - 1 < len(layer_preview_paths) and layer_preview_paths[index - 1]:
-        geom = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-        geom.alpha_composite(fitted_im, dest=(ox, oy))
-        geom.save(layer_preview_paths[index - 1])
+        fade_cfg = layer.get("fadeIn")
+        layer_fade_rect = None
+        if fade_cfg:
+            length = int(fade_cfg.get("length") or 0)
+            if length > 0:
+                if fade_cfg.get("axis", "y") == "y":
+                    layer_fade_rect = {"x": 0, "y": 0, "width": w, "height": min(h, length)}
+                else:
+                    layer_fade_rect = {"x": 0, "y": 0, "width": min(w, length), "height": h}
+        draw_visibility_overlay(im, layer_preview_paths[index - 1], w, h, fit, anchor, layer_fade_rect)
+    fitted_im, fitted_mask, ox, oy = fit_pair(im, mask, w, h, fit, anchor)
 
     clip = None
     clip_path = layer.get("clipMask")
@@ -7091,8 +7239,8 @@ export async function composite(
                 role: "base" as const,
                 path: basePreviewPath,
                 box: baseBox,
-                width: baseBox.width,
-                height: baseBox.height,
+                width: sourceSize.width,
+                height: sourceSize.height,
               },
             ]
           : []),
@@ -7101,8 +7249,8 @@ export async function composite(
           index: index + 1,
           path: layerPreviewPaths[index],
           box: layer.box,
-          width: layer.box.width,
-          height: layer.box.height,
+          width: layer.imageWidth,
+          height: layer.imageHeight,
         })),
       ]
     : []
