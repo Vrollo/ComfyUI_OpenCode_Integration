@@ -220,7 +220,10 @@ The plugin registers OpenCode hooks that keep weak/local models on the
   honor holds and don't auto-retry or auto-vary without being asked. It also
   states the grid rule (`comfy_mask({ grid: true })`) and the one-attempt
   masked edit rule.
-- **Preview-before-run workflow + runtime guard:** the guardrail asks local
+- **Preview-before-run workflow + runtime guard:** per-user-turn guard state
+  is reset by the `session.prompt` hook (not by mid-turn context refreshes or
+  compaction), so a preview turn does not get misclassified as show-only after
+  auto-compaction.  the guardrail asks local
   models to show the exact proposed `comfy_generate({...})` / `comfy_composite({...})`
   call before executing and never auto-chain composite after generation. The
   plugin also enforces this at runtime: a user turn that says "show me the exact
@@ -384,7 +387,12 @@ enforces this at runtime:
 show-only requests block execution, preview-only requests block everything except
 `preview: true`, and one user message allows only one requested image step by
 default. Previews overlay each source image directly: unchanged = visible,
-amber = blend/fade, red = cropped/hidden.
+amber = blend/fade, red = cropped/hidden. A short reply to your proposed call —
+"yes", "go", "run it", "preview it", "confirm for preview" — is explicit
+approval: execute that exact call ("preview it" -> same call with
+`preview: true`) and do not reply with only the same code block again. When
+calling `preview: true`, keep `path` as the intended final filename; preview
+files get `-preview` suffixes automatically.
 
 Do only the step the user asked for, then stop. A request to create, adjust,
 move or show a mask authorizes only `comfy_mask` — after returning the overlay,
