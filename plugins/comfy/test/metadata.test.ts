@@ -2142,6 +2142,10 @@ test("composite passes canvas/split/base config and records metadata", async () 
         "const calls = fs.existsSync(" + JSON.stringify(callsFile) + ") ? JSON.parse(fs.readFileSync(" + JSON.stringify(callsFile) + ", 'utf8')) : [];",
         "calls.push(payload);",
         "fs.writeFileSync(" + JSON.stringify(callsFile) + ", JSON.stringify(calls));",
+        "if (payload.config.previews) {",
+        "  if (payload.config.previews.base) fs.copyFileSync(args[2], payload.config.previews.base);",
+        "  (payload.config.previews.layers || []).forEach((p, i) => { if (p && payload.layers[i]) fs.copyFileSync(payload.layers[i].image, p); });",
+        "}",
         "fs.copyFileSync(args[2], args[3]);",
         "const buf = fs.readFileSync(args[3]);",
         "buf.writeUInt32BE(payload.config.canvas.width, 16);",
@@ -2256,6 +2260,38 @@ test("composite passes canvas/split/base config and records metadata", async () 
     assert.equal(calls.length, 3)
     assert.deepEqual(calls[2].layers[0].fadeIn, { axis: "y", length: 64, curve: "smooth" })
     assert.deepEqual(calls[2].config.base.box, { x: 0, y: 0, width: 1920, height: 248 })
+
+    const preview = await composite(cfg, session, {
+      from: "top.png",
+      layers: [{ image: "bottom.png" }],
+      split: "vertical",
+      width: 1920,
+      height: 432,
+      blend: 96,
+      path: "planned-final.png",
+      preview: true,
+    })
+    assert.equal(preview.preview, true)
+    assert.equal(preview.path, join(session, "planned-final-preview.png"))
+    assert.equal(preview.plannedPath, join(session, "planned-final.png"))
+    assert.equal(existsSync(preview.path), true)
+    assert.equal(existsSync(preview.plannedPath as string), false)
+    assert.equal(existsSync(`${preview.path}.json`), false)
+    assert.equal(preview.previews?.length, 2)
+    assert.equal(preview.previews?.[0].role, "base")
+    assert.equal(preview.previews?.[0].path, join(session, "planned-final-preview-base.png"))
+    assert.deepEqual(preview.previews?.[0].box, { x: 0, y: 0, width: 1920, height: 264 })
+    assert.equal(preview.previews?.[1].role, "layer")
+    assert.equal(preview.previews?.[1].path, join(session, "planned-final-preview-layer-1.png"))
+    assert.deepEqual(preview.previews?.[1].box, { x: 0, y: 168, width: 1920, height: 264 })
+    assert.equal(existsSync(preview.previews![0].path), true)
+    assert.equal(existsSync(preview.previews![1].path), true)
+    calls = JSON.parse(readFileSync(callsFile, "utf8"))
+    assert.equal(calls.length, 4)
+    assert.deepEqual(calls[3].config.previews, {
+      base: join(session, "planned-final-preview-base.png"),
+      layers: [join(session, "planned-final-preview-layer-1.png")],
+    })
 
     await assert.rejects(
       () =>

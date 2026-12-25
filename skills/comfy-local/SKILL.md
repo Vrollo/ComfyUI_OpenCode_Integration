@@ -56,6 +56,7 @@ below the best hosted ones but cost nothing after setup.
   Re-read the tool signature with `search`, call `comfy_status`, or report the
   exact tool error. The plugin registers hooks that block shell/Code Mode
   commands targeting the ComfyUI API and injects this rule into each request.
+- **Propose then confirm:** before running `comfy_generate` or `comfy_composite` on a new request, show the exact complete tool call with all arguments in a code block and wait for the user's explicit confirmation; never auto-chain `comfy_composite` after generation. For compositing/split/blend tuning, call `comfy_composite({ ..., preview: true })` first — it returns a `-preview.png` composite preview plus `-preview-base.png` / `-preview-layer-N.png` section previews inline without writing the final path — then wait before the final call.
 - **Showing an image:** when the user asks to show/view/display an image, locate
   it (`comfy_list({ query })` or glob if outside the session output dir) and
   call `comfy_show({ file: "<path or filename>" })`; it returns the image inline
@@ -430,7 +431,11 @@ the first share (default 0.5), and split defaults to cover-fit. Add `blend`
 (pixels, e.g. 64) and `blend_curve: "smooth"|"linear"` to create a soft
 crossfade overlap band at the split seam so two separate images/styles
 transition smoothly instead of a hard cut; `blend` requires `split`. `feather`
-only blurs a mask/clip edge, not an unmasked rectangular layer. Use it for
+only blurs a mask/clip edge, not an unmasked rectangular layer. Add
+`preview: true` for a dry-run preview: it writes `-preview.png` plus
+`-preview-base.png` and `-preview-layer-N.png` section previews (showing what
+part of each input is fitted/cropped into its box), returns them inline, and
+does not write the final path. Use it for
 masked subject-tile insertion (e.g. paste a 450×180 subject + its mask at the
 verified mask bounds box), seamless vertical/horizontal split diptychs, and
 resized/clipped composites; never use Python/PIL merge scripts. For subject
@@ -778,8 +783,8 @@ face+hair option), reference-image-guided masked replacement/insertion
 (planned #38), two-image composite (`comfy_composite`: phases 1+2 implemented — placed
 boxes/layers, optional final width/height, cover/contain + anchor, destination
 clip masks, vertical/horizontal split helper, soft seam `blend` crossfade,
-masks/feather/flip/rotate, metadata/replay handling; optional tone/section
-checks unbuilt), subject-tile masked insertion fallback (`comfy_subject_tile` +
+`preview: true` per-section/composite dry runs, masks/feather/flip/rotate,
+metadata/replay handling; optional tone/section checks unbuilt), subject-tile masked insertion fallback (`comfy_subject_tile` +
 `comfy_insert_subject`, implemented #43: after a failed masked edit, compute
 mask bounds + model-safe tile size, generate 3 standalone candidates and wait
 for user choice, auto-segment the chosen tile with `comfy_segment`, then

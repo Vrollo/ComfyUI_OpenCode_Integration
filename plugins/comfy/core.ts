@@ -355,6 +355,8 @@ export interface CompositeInput {
   clipMask?: string
   /** Internal metadata for comfy_insert_subject; not exposed on comfy_composite. */
   insert?: CompositeInsertInfo
+  /** Dry run: write a composite preview plus per-input box previews; do not write final path. */
+  preview?: boolean
   /** Output path; defaults to <base-dir>/<base-stem>-composite.png. */
   path?: string
 }
@@ -377,6 +379,15 @@ export interface CompositeLayerPlan {
   clipMaskHeight?: number
 }
 
+export interface CompositePreview {
+  role: "base" | "layer"
+  index?: number
+  path: string
+  box: CropBox
+  width: number
+  height: number
+}
+
 export interface CompositeResult {
   path: string
   from: string
@@ -390,6 +401,11 @@ export interface CompositeResult {
   baseBox?: CropBox
   layers: CompositeLayerPlan[]
   warnings?: string[]
+  /** True when this was a dry-run preview; path is the composite preview file. */
+  preview?: boolean
+  /** Requested final output path that a non-preview run will write. */
+  plannedPath?: string
+  previews?: CompositePreview[]
   durationMs: number
 }
 
@@ -6765,6 +6781,12 @@ bx, by, bw, bh = (int(base_box[k]) for k in ("x", "y", "width", "height"))
 base_fit = base_cfg.get("fit") or "stretch"
 base_anchor = base_cfg.get("anchor") or "center"
 base_im, _, base_ox, base_oy = fit_pair(base.convert("RGBA"), None, bw, bh, base_fit, base_anchor)
+preview_cfg = config.get("previews") or {}
+base_preview_path = preview_cfg.get("base")
+if base_preview_path:
+    base_preview = Image.new("RGBA", (bw, bh), (0, 0, 0, 0))
+    base_preview.alpha_composite(base_im, dest=(base_ox, base_oy))
+    base_preview.save(base_preview_path)
 canvas = Image.new("RGBA", (canvas_w, canvas_h), (0, 0, 0, 0))
 canvas.alpha_composite(base_im, dest=(bx + base_ox, by + base_oy))
 
@@ -6790,6 +6812,11 @@ for index, layer in enumerate(layers, 1):
     fit = layer.get("fit") or "stretch"
     anchor = layer.get("anchor") or "center"
     fitted_im, fitted_mask, ox, oy = fit_pair(im, mask, w, h, fit, anchor)
+    layer_preview_paths = preview_cfg.get("layers") or []
+    if index - 1 < len(layer_preview_paths) and layer_preview_paths[index - 1]:
+        geom = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        geom.alpha_composite(fitted_im, dest=(ox, oy))
+        geom.save(layer_preview_paths[index - 1])
 
     clip = None
     clip_path = layer.get("clipMask")
@@ -6978,6 +7005,17 @@ export async function composite(
       : resolve(sessionDir, input.path)
     : join(dirname(sourcePath), `${stem}-composite.png`)
   const finalPath = extname(target) ? target : `${target}.png`
+  const suffixPath = (path: string, suffix: string) => {
+    const extension = extname(path)
+    return `${path.slice(0, -extension.length)}${suffix}${extension}`
+  }
+  const preview = input.preview === true
+  const previewPath = preview ? suffixPath(finalPath, "-preview") : undefined
+  const basePreviewPath = preview ? suffixPath(finalPath, "-preview-base") : undefined
+  const layerPreviewPaths = preview
+    ? plan.map((_, index) => suffixPath(finalPath, `-preview-layer-${index + 1}`))
+    : []
+  const outputPath = previewPath ?? finalPath
   const inputs = [
     sourcePath,
     ...plan.flatMap((layer) => [
@@ -6986,7 +7024,7 @@ export async function composite(
       ...(layer.clipMask ? [layer.clipMask] : []),
     ]),
   ]
-  if (inputs.some((path) => resolve(path) === resolve(finalPath))) {
+  if (inputs.some((path) => resolve(path) === resolve(outputPath))) {
     throw new Error("Composite output would overwrite an input image; pass a different path.")
   }
   await mkdir(dirname(finalPath), { recursive: true })
@@ -7018,6 +7056,7 @@ export async function composite(
     canvas: { width: outputSize.width, height: outputSize.height },
     base: { box: baseBox, fit: defaultFit, anchor: defaultAnchor },
     ...(splitLayout ? { split: splitLayout } : {}),
+    ...(preview ? { previews: { base: basePreviewPath, layers: layerPreviewPaths } } : {}),
   }
   let warnings: string[] = []
   try {
@@ -7027,7 +7066,7 @@ export async function composite(
         "-c",
         COMPOSITE_SCRIPT,
         sourcePath,
-        finalPath,
+        outputPath,
         JSON.stringify(scriptLayers),
         JSON.stringify(scriptConfig),
       ],
@@ -7043,13 +7082,37 @@ export async function composite(
     throw new Error(`Composite failed (${cfg.python} + PIL): ${(error as Error).message}`)
   }
 
-  const outSize = pngSize(readFileSync(finalPath)) ?? outputSize
+  const outSize = pngSize(readFileSync(outputPath)) ?? outputSize
+  const previews: CompositePreview[] = preview
+    ? [
+        ...(basePreviewPath
+          ? [
+              {
+                role: "base" as const,
+                path: basePreviewPath,
+                box: baseBox,
+                width: baseBox.width,
+                height: baseBox.height,
+              },
+            ]
+          : []),
+        ...plan.map((layer, index) => ({
+          role: "layer" as const,
+          index: index + 1,
+          path: layerPreviewPaths[index],
+          box: layer.box,
+          width: layer.box.width,
+          height: layer.box.height,
+        })),
+      ]
+    : []
   const sourceMeta = readRenderInfo(sourcePath)
   const outputRequested =
     input.width !== undefined ||
     input.height !== undefined ||
     outSize.width !== sourceSize.width ||
     outSize.height !== sourceSize.height
+  if (!preview) {
   const metadata: RenderMetadata = {
     version: 1,
     createdAt: Date.now(),
@@ -7091,9 +7154,10 @@ export async function composite(
     },
   }
   await writeRenderFiles(finalPath, readFileSync(finalPath), metadata)
+  }
 
   return {
-    path: finalPath,
+    path: previewPath ?? finalPath,
     from: sourcePath,
     width: outSize.width,
     height: outSize.height,
@@ -7105,6 +7169,7 @@ export async function composite(
     baseBox,
     layers: plan,
     ...(warnings.length ? { warnings } : {}),
+    ...(preview ? { preview: true, plannedPath: finalPath, previews } : {}),
     durationMs: Date.now() - started,
   }
 }
