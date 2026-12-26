@@ -31,7 +31,10 @@ import {
   cropGeometry,
   describeStylePacks,
   detectRawComfyApiAttempt,
+  explicitInsertRequestText,
   explicitRemovalRequestText,
+  explicitSubjectAdditionRequestText,
+  explicitSubjectTileRequestText,
   findConventionalMask,
   fitSize,
   formatTimestamp,
@@ -79,6 +82,7 @@ import {
   resolveReplaySource,
   resolveSlugConfig,
   resolveSubjectInsertRoute,
+  shortApprovalText,
   resolveSubjectTileMode,
   resolveSize,
   resolveUpscaleSource,
@@ -1009,6 +1013,111 @@ test("proposal turn guard defaults to show-only and limits auto-chaining", () =>
   )
   assert.equal(classifyImageTurnGuard("yes"), null)
   assert.equal(classifyImageTurnGuard("composite the 2 halves"), null)
+
+  // Read-only turns: showing existing output, stopping, complaints, and opinions
+  // must not authorize any image action (including regenerating tiles/inserting).
+  assert.equal(classifyImageTurnGuard("show me the option we initially choose for the kayakker"), "read-only")
+  assert.equal(
+    classifyImageTurnGuard(
+      "the model is still going ahead with steps I am not asking for\nyou should have a masking fall back option",
+    ),
+    "read-only",
+  )
+  assert.equal(classifyImageTurnGuard("stop recreating the tiles I did not ask for"), "read-only")
+  assert.equal(classifyImageTurnGuard("stop inserting, I did not ask for that"), "read-only")
+  assert.equal(classifyImageTurnGuard("wait"), "read-only")
+  assert.equal(classifyImageTurnGuard("what do you think?"), "read-only")
+  assert.equal(classifyImageTurnGuard("which tile looks best?"), "read-only")
+  assert.equal(classifyImageTurnGuard("looks good"), "read-only")
+  assert.equal(
+    classifyImageTurnGuard("The proportions are not correct, which I aware off"),
+    "read-only",
+  )
+  assert.equal(classifyImageTurnGuard("The proportions are not correct, fix it"), null)
+  // Explicit action requests still pass through, including scoped refusals.
+  assert.equal(classifyImageTurnGuard("mask the kayak and the person"), null)
+  assert.equal(classifyImageTurnGuard("now you can insert"), null)
+  assert.equal(classifyImageTurnGuard("generate subject tiles"), null)
+  assert.equal(classifyImageTurnGuard("show me a grid"), null)
+
+  assert.equal(
+    classifyImageTurnGuard(
+      "Show me the exact comfy_composite({...}) call first and do not run the final composite yet. Then call comfy_composite with preview: true using exactly: comfy_composite({ preview: true })",
+    ),
+    "preview-only",
+  )
+
+  // Insertion requires explicit permission, not showing/choosing/masking.
+  assert.equal(shortApprovalText("yes"), true)
+  assert.equal(shortApprovalText("go ahead"), true)
+  assert.equal(shortApprovalText("show me the option"), false)
+  for (const allowed of [
+    "now you can insert",
+    "insert it",
+    "please insert the chosen tile into the landscape",
+    "place the kayaker at x=700, y=400",
+    "add the kayaker to the scene",
+    "apply it",
+    "yes",
+    "go ahead",
+    "confirm for final result",
+    "run it",
+  ]) {
+    assert.equal(explicitInsertRequestText(allowed), true, allowed)
+  }
+  for (const denied of [
+    "show me the option we initially choose for the kayakker",
+    "stop inserting, I did not ask for that",
+    "mask the kayak and the person",
+    "tile 2",
+    "looks good",
+    "what do you think?",
+    "should we insert it?",
+    "The proportions are not correct, which I aware off",
+  ]) {
+    assert.equal(explicitInsertRequestText(denied), false, denied)
+  }
+
+  // Subject-tile generation requires explicit request/approval; showing or masking does not.
+  for (const allowed of [
+    "generate 3 new subject tiles",
+    "regenerate the candidates with the full kayak visible",
+    "try another seed",
+    "use the subject-tile fallback",
+    "try the masking fallback",
+    "try again",
+    "yes",
+    "go ahead",
+  ]) {
+    assert.equal(explicitSubjectTileRequestText(allowed), true, allowed)
+  }
+  for (const denied of [
+    "show me the option we initially choose for the kayakker",
+    "stop recreating the tiles I did not ask for",
+    "mask the kayak and the person",
+    "now you can insert",
+    "tile 2",
+    "should we regenerate new tiles?",
+    "The proportions are not correct, which I aware off",
+  ]) {
+    assert.equal(explicitSubjectTileRequestText(denied), false, denied)
+  }
+
+  // Direct subject-tile mode may start from a plain add/replace subject request,
+  // but not from showing/masking/stopping or headless insertion.
+  for (const allowed of ["add a kayaker in the masked area", "replace the swimmer", "generate a kayaker"]) {
+    assert.equal(explicitSubjectAdditionRequestText(allowed), true, allowed)
+  }
+  for (const denied of [
+    "mask the kayak and the person",
+    "show me the option we initially choose for the kayakker",
+    "now you can insert",
+    "stop recreating the tiles I did not ask for",
+    "The proportions are not correct, which I aware off",
+    "should we add a kayaker?",
+  ]) {
+    assert.equal(explicitSubjectAdditionRequestText(denied), false, denied)
+  }
 
   assert.equal(imageTurnActionAllowance("yes"), 1)
   assert.equal(

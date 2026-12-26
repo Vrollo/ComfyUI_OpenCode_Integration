@@ -101,12 +101,13 @@ below the best hosted ones but cost nothing after setup.
      generates 3 standalone tile candidates at a model-safe size matching the
      mask aspect (min side 256, multiples of 16) without modifying the base.
   2. All 3 previews are already returned inline by the tool — do NOT call
-     `comfy_show` for each candidate. Summarize them and wait for the user to
-     choose a tile/seed (or request another seed) before any
+     `comfy_show` for each candidate. Summarize them and STOP; never regenerate
+     tiles unprompted. Wait for the user to choose a tile/seed (or request
+     another seed) AND explicitly confirm insertion before any
      segmentation/compositing.
-  3. After the user chooses, call `comfy_insert_subject({ from: base, tile:
-     chosenPath, subject: "<short label>" })` to auto-segment the subject on the
-     tile with `comfy_segment` (SAM3.1; pass `engine: "grounding-sam2"` if
+  3. After the user chooses AND explicitly confirms insertion, call
+     `comfy_insert_subject({ from: base, tile: chosenPath, subject: "<short
+     label>" })` to auto-segment the subject on the tile with `comfy_segment` (SAM3.1; pass `engine: "grounding-sam2"` if
      needed), validate coverage, and composite only the masked subject into the
      target box with feather 2 plus `composite.insert` metadata. Manual path:
      `comfy_segment({ from: tile, prompt: "<subject>" })`, inspect the reported
@@ -132,8 +133,8 @@ below the best hosted ones but cost nothing after setup.
   for subject addition/replacement. With a verified target mask, call
   `comfy_subject_tile({ from: base, mask: verifiedMask, prompt: "<one centered
   subject + source style/medium words + simple background>", count: 3, direct:
-  true })` directly, present the 3 inline previews, and wait for the user's
-  tile choice before `comfy_insert_subject` — never bypass the >85% subject
+  true })` directly, present the 3 inline previews, and STOP; wait for the
+  user's tile choice AND explicit confirmation before `comfy_insert_subject` — never bypass the >85% subject
   mask refusal or auto-insert. Under direct config a masked `comfy_edit` is
   refused before any upload/model run with `DIRECT_SUBJECT_TILE` and the exact
   `comfy_subject_tile` call to make; this block is an instruction to switch
@@ -143,6 +144,25 @@ below the best hosted ones but cost nothing after setup.
   under direct config. Unmasked edits (`mask: "none"`) and `comfy_remove` are
   unaffected. `comfy_subject_tile` output/metadata report `mode`/`modeSource`;
   `comfy_insert_subject` records `directSubjectTile: true` for direct tiles.
+- **Read-only / stop turns (important):** when the user only asks to see an
+  existing image/tile/result (e.g. "show me the option we initially chose"),
+  says stop/wait/don't/not yet/I did not ask for this, says they are aware of an
+  issue, or asks an opinion/question, run NO image action tool at all — no
+  generate/edit/mask/segment/subject-tile/insert/composite. Use only read-only
+  `comfy_list`/`comfy_metadata`/`comfy_show` if needed, then answer and STOP.
+  Never regenerate subject tiles or insert on a stop/show/complaint turn. The
+  runtime guard classifies these as `read-only`, blocks every image action
+  tool, and suppresses the masked-edit correction fallback (stop/complaint text
+  never triggers new tiles). Coordinate-grid requests (`comfy_mask({grid:
+  true})`) remain allowed.
+- **Explicit consent for tiles and insertion:** `comfy_subject_tile` needs an
+  explicit request for tiles/candidates/another seed/the fallback (or approval
+  of a proposed call, a masked-edit correction lock, or direct mode with an
+  add/replace-subject request). `comfy_insert_subject` needs an explicit user
+  request to insert/apply/place the chosen tile (or approval of the shown insert
+  call). Showing a tile, choosing "tile 2", masking/segmenting it, or
+  complaining is NOT authorization to insert; after a tile choice, show the
+  proposed insert call or ask for confirmation and wait.
 - **Placed/masked layers:** never merge/composite images with Python/PIL
   scripts — use `comfy_composite({ from, layers: [{ image, box?, mask?, clip_mask?, fit?, anchor?, flip?, rotate?, feather? }], width?, height?, fit?, anchor?, split?, split_ratio?, clip_mask?, path? })`.
   Boxes are in output-canvas pixels and must fit inside the canvas; a mask must
@@ -486,7 +506,8 @@ with one centered subject, the source's concrete style/medium words, and simple
 background context. It does NOT modify/composite the base; tiles save under
 `<base-dir>/subject-tiles/` as `<timestamp>-<base-slug>-subject[-NN].png`. All
 previews are returned inline — do not call `comfy_show` for each candidate; stop
-and wait for the user to pick a tile/seed. `direct: true` marks the opt-in
+and wait for the user to pick a tile/seed (and explicitly confirm insertion
+before `comfy_insert_subject`). `direct: true` marks the opt-in
 #44 flow (no masked edit attempted) and stamps `subjectTile` route metadata on
 the tiles; omit it for fallback-after-edit or configured `subjectTileMode`.
 After a masked edit is corrected, the plugin's correction lock also blocks
@@ -725,12 +746,13 @@ Wired but not yet enabled: MiniMax H3 (files on disk, no graph).
   `comfy_remove` to clean it up — the correction lock blocks both. Switch to the
   subject-tile pipeline: `comfy_subject_tile` computes the mask bounds +
   model-safe tile size and generates 3 standalone candidate tiles (inline
-  previews, base untouched); wait for the user to choose a tile/seed (no
-  per-candidate `comfy_show` calls); then `comfy_insert_subject` segments the
+  previews, base untouched); STOP and wait for the user to choose a tile/seed
+  AND explicitly confirm insertion (no per-candidate `comfy_show` calls, no
+  unprompted tile regeneration); then `comfy_insert_subject` segments the
   chosen tile's subject with `comfy_segment` (refusing empty/>85% masks) and
   composites only the masked subject into the target box with
-  `composite.insert` metadata. Do not auto-run stage 1 or stage 2 without the
-  user's approval/choice.
+  `composite.insert` metadata. Never auto-run stage 1 or stage 2 without the
+  user's explicit request/confirmation.
 - **Style fidelity on edits:** read the source metadata (`comfy_metadata`) and
   name its actual medium/style in the replacement prompt. Never rely on "same
   style" alone; FLUX3 falls back to photorealism unless style words are present.

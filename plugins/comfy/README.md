@@ -223,16 +223,34 @@ The plugin registers OpenCode hooks that keep weak/local models on the
 - **Preview-before-run workflow + runtime guard:** per-user-turn guard state
   is reset by the `session.prompt` hook (not by mid-turn context refreshes or
   compaction), so a preview turn does not get misclassified as show-only after
-  auto-compaction.  the guardrail asks local
-  models to show the exact proposed `comfy_generate({...})` / `comfy_composite({...})`
-  call before executing and never auto-chain composite after generation. The
-  plugin also enforces this at runtime: a user turn that says "show me the exact
-  ... call" (without explicit execution approval) is **show-only** and blocks all
-  image tool execution; an explicit "Then call ... preview: true" turn is
-  **preview-only** and blocks everything except `comfy_composite(..., preview:
-  true)`; and each user message gets a limited image-action budget (default one,
-  derived from explicitly mentioned comfy tool names/phrases) so a second
-  generation/composite in the same turn is blocked with a stop-and-ask error.
+  auto-compaction. The guardrail asks local models to show the exact proposed
+  `comfy_generate({...})` / `comfy_composite({...})` call before executing and
+  never auto-chain composite after generation. The plugin also enforces this at
+  runtime:
+  - a user turn that says "show me the exact ... call" (without explicit
+    execution approval) is **show-only** and blocks all image tool execution;
+  - an explicit "Then call ... preview: true" turn is **preview-only** and
+    blocks everything except `comfy_composite(..., preview: true)`;
+  - a turn that only asks to view an existing image/tile/result, asks an
+    opinion/question, or says stop/wait/don't/didn't ask/not yet/aware is
+    **read-only**: every image action tool is blocked (read-only
+    `comfy_list`/`comfy_metadata`/`comfy_show` remain available), including
+    `comfy_subject_tile` regeneration and `comfy_insert_subject`. Correction
+    fallback is suppressed on read-only/complaint turns — "the model is still
+    going ahead" never auto-triggers new tiles. Coordinate-grid requests
+    (`comfy_mask({ grid: true })`) remain allowed;
+  - each user message gets a limited image-action budget (default one, derived
+    from explicitly mentioned comfy tool names/phrases) so a second image action
+    in the same turn is blocked with a stop-and-ask error;
+  - `comfy_subject_tile` is additionally blocked unless the current message
+    explicitly asks for tiles/candidates/another seed/the fallback (or approves
+    a shown call), a masked-edit correction lock is active, or direct subject
+    tile mode is active with an add/replace-subject request;
+  - `comfy_insert_subject` is blocked unless the current message explicitly asks
+    to insert/apply/place the chosen tile (or approves a shown insert call).
+    Showing a tile, choosing "tile 2", masking/segmenting it, or complaining is
+    **not** authorization to insert; choosing a tile now requires an explicit
+    insertion confirmation.
   `comfy_composite` accepts `preview: true` for a side-effect-free dry run that
   writes a `-preview.png` composite preview plus per-input visibility overlays
   (`-preview-base.png`, `-preview-layer-N.png`) on the full source images:
@@ -363,10 +381,12 @@ subject-tile fallback:
    mask aspect (min side 256, multiples of 16) without modifying the base.
 2. All 3 candidate previews are already returned inline by the tool — do NOT
    call `comfy_show` for each candidate. Summarize them and wait for the user
-   to choose a tile/seed (or ask for a different seed) before any
-   segmentation/compositing.
-3. After the user chooses, call `comfy_insert_subject({ from: base, tile:
-   chosenPath, subject: "<short label>" })`. It auto-segments the subject on
+   to choose a tile/seed (or ask for a different seed) AND explicitly confirm
+   insertion before any segmentation/compositing. Never recreate tiles
+   unprompted; showing/choosing/masking a tile is not permission to insert.
+3. After the user chooses AND explicitly confirms insertion, call
+   `comfy_insert_subject({ from: base, tile: chosenPath, subject: "<short
+   label>" })`. It auto-segments the subject on
    the chosen tile with `comfy_segment` (SAM3.1; pass `engine: "grounding-sam2"`
    if needed), refuses masks covering >85% of the tile, and composites only
    the masked subject into the verified target box with feather 2 plus
@@ -696,7 +716,7 @@ await tools.comfy_composite({
   path: "art/comfy/beach-logo.png",
 })
 
-// Stage 2 (after the user chooses a tile): segment the subject and insert it
+// Stage 2 (after the user chooses a tile AND explicitly confirms insertion): segment and insert
 await tools.comfy_insert_subject({
   from: "art/comfy/banner.png",
   tile: "art/comfy/subject-tiles/20261219-073000-000-banner-subject-02.png",
@@ -865,6 +885,12 @@ insertion is provided by `comfy_subject_tile` + `comfy_insert_subject` (#43).
 | `count` | `3` | Candidate tiles (1–4), each returned inline for user selection. |
 | `direct` | configured mode | Set `true` when invoking intentionally via the #44 opt-in direct flow (no masked edit attempted); records `mode: "direct"`, `modeSource: "option"` in the result and generated tile metadata. Omit for fallback-after-edit or to use configured `subjectTileMode`. |
 | `path` | `<base-dir>/subject-tiles/<timestamp>-<base-slug>-subject.png` | Optional output base path; multi-candidate outputs get `-01`, `-02`, `-03` suffixes. |
+
+Call this only after a failed/corrected masked edit, on an explicit user
+request for tiles/another seed/the fallback, or in opt-in direct mode for an
+explicit add/replace-subject request. Never regenerate tiles because the user
+merely asked to see the original tile, mask/segment it, or complained; a
+showing/choosing/masking turn does not authorize new candidates or insertion.
 
 The tool computes the mask bbox and the smallest model-safe tile matching its
 aspect (multiples of 16, min side 256, max long side 2048; e.g. 450×180 →
@@ -2316,7 +2342,7 @@ not necessarily lower value — they are newer asks.
 | 41 | **Fallback grounding + SAM2 segmentation** | *Done (fallback engine, live-verified with local weights).* `comfy_segment({ engine: "grounding-sam2", prompt: "beach ball. cast shadow." })` uses Hugging Face `transformers` native `GroundingDinoForObjectDetection` (`IDEA-Research/grounding-dino-tiny`, Apache-2.0) for text→boxes plus `Sam2Model` (`facebook/sam2.1-hiera-base-plus`, Apache-2.0) for box→pixel masks inside the ComfyUI venv — no custom nodes, no ComfyUI server, and no extra pip packages beyond the existing transformers/torch/torchvision stack. Boxes are NMS-deduped; masks union by default or `individual_masks: true`; outputs report detections, white-pixel count and red overlay. Env overrides: `COMFYUI_GROUNDING_MODEL`, `COMFYUI_SAM2_MODEL`, `COMFYUI_GROUNDING_DEVICE`, `COMFYUI_GROUNDED_SAM2_TIMEOUT_MS`. Optional weights prefetch into the HF cache with `hf download`; no global pip installs. Live-tested on the golden-hour beach image (15.6 s cold / ~10 s warm on GPU): local folders auto-detected, JSON + safetensors headers valid, and clear prompts ground well; small/low-contrast phrases like "shadow" can mis-ground to dark foreground regions, so inspect the overlay and refine manually or use a single clear object prompt. | M |
 
 | 42 | **Two-image composite** (`comfy_composite`) | *Done — phase 1 (placed/masked layers) 2026-12-19; phase 2 (final size, cover/contain + anchor, destination clip masks, split helper) 2026-12-20.* `comfy_composite({ from, layers, width?, height?, fit?, anchor?, split?, split_ratio?, clip_mask?, path? })` locally composites layers in paint order onto a base: each layer is fit (`stretch` default, `cover` crop or `contain` letterbox, anchored) into its output-canvas `box`, optionally mirrored/rotated, with same-source-size subject `mask` and/or canvas-sized destination `clip_mask`, optional Gaussian `feather`, and Lanczos resampling. `split: "vertical"|"horizontal"` is a two-image helper (`from` = first/top or left; exactly one layer = second/bottom or right; boxes auto, default `cover`, `split_ratio` first share). Optional `width`/`height` set the final canvas (one side preserves base aspect); the base is fit to the canvas (or first split section) with `fit`/`anchor`. Optional `blend` (pixels, 0–1024) + `blend_curve` (`smooth`/`linear`) adds a soft crossfade overlap band centered on the split seam; omitting `blend` in split mode now auto-selects ~15% of the split axis clamped 16–96px rounded to 8 (1920×432 vertical -> 64px), with `blend: 0` for hard splits. Custom continuous anchors `anchor_x`/`anchor_y` (0–1, top-level or per layer) refine which source region survives cover-crop or where contain content sits; live-verified 1920×432 PNG with 64 px smooth blend (top/base exact above band, bottom exact below, sampled overlap rows match the smoothstep alpha ramp). Optional `preview: true` dry-run writes a `-preview.png` composite plus `-preview-base.png` / `-preview-layer-N.png` visibility overlays on the full source images (unchanged = visible, amber = blend/fade zone, red = cropped/hidden) without writing the final path; unit-tested and live-verified with 1920×432 split previews. Runtime turn guards enforce show-only proposal turns, preview-only turns, and default one image action per user message (no auto-chaining). No model/server; preserves outside pixels. Metadata `kind: "composite"` records base, output size, fit/anchor, split boxes/blend band, layers, boxes, masks, clip masks, flips, rotations and feather; `comfy_list` labels it `COMPOSITE`; `replay_from` refuses it. Unit tests cover canvas/split geometry, fit/anchor validation, clip-mask size checks, stub-server payload/metadata and non-overwrite; live PIL verification on two 1920×384 volcano halves produced a pixel-exact 1920×768 vertical split (top/bottom match, seam checked), clip-mask left/right selection was exact, and contain+anchor placement passed; `comfy_insert_subject` live insert was re-verified after the script update. Prompt/SKILL rule: never merge images with Python/PIL scripts — use `comfy_composite`. Optional multi-layer tone/section statistics checks remain unbuilt. | S–M |
-| 43 | **Subject-tile masked insertion fallback** | *Done (2026-12-20).* Added two tools built on #42 + `comfy_segment`: `comfy_subject_tile({ from, mask?, prompt, model?, style?, steps?, seed?, count?=3, negative_prompt?, path? })` computes the target mask bounds and smallest model-safe tile matching its aspect (multiples of 16, min side 256, max long side 2048; 450×180 → 640×256), inherits the base model/style context from the prompt, and generates standalone candidate tiles (default 3, inline previews, no compositing). `comfy_insert_subject({ from, tile, subject, mask?, subject_mask?, engine?, threshold?, refine_iterations?, flip?, rotate?, feather?=2, path? })` auto-segments the chosen tile with SAM3.1 (or grounding-sam2 fallback), refuses empty masks or coverage >85% (with guidance instead of invert/hand-tracing), composites only the masked subject into the verified target box locally with PIL, and records `kind: "composite"` + `composite.insert` provenance (subject, tile prompt/model/seed, subject mask/overlay/pixels, base mask, destination box). Defaults: tiles in `<base-dir>/subject-tiles/`; insert output `<base-stem>-insert-<subject-slug>.png` (unique suffix if present). Guardrail + skill + image-designer agent now route failed/missing masked edits straight to this pipeline, show 3 candidates and wait for user choice before stage 2. Unit + stub-server tests cover tile dimensions/plan bounds, default 3-candidate graph generation, mask validation/refusal, metadata and non-overwrite; manual manta workflow validated earlier. | M |
+| 43 | **Subject-tile masked insertion fallback** | *Done (2026-12-20; consent/read-only guards tightened 2026-12-26).* Added two tools built on #42 + `comfy_segment`: `comfy_subject_tile({ from, mask?, prompt, model?, style?, steps?, seed?, count?=3, negative_prompt?, path? })` computes the target mask bounds and smallest model-safe tile matching its aspect (multiples of 16, min side 256, max long side 2048; 450×180 → 640×256), inherits the base model/style context from the prompt, and generates standalone candidate tiles (default 3, inline previews, no compositing). `comfy_insert_subject({ from, tile, subject, mask?, subject_mask?, engine?, threshold?, refine_iterations?, flip?, rotate?, feather?=2, path? })` auto-segments the chosen tile with SAM3.1 (or grounding-sam2 fallback), refuses empty masks or coverage >85% (with guidance instead of invert/hand-tracing), composites only the masked subject into the verified target box locally with PIL, and records `kind: "composite"` + `composite.insert` provenance (subject, tile prompt/model/seed, subject mask/overlay/pixels, base mask, destination box). Defaults: tiles in `<base-dir>/subject-tiles/`; insert output `<base-stem>-insert-<subject-slug>.png` (unique suffix if present). Guardrail + skill + image-designer agent route failed/corrected masked edits to this pipeline, show 3 candidates, and STOP; never regenerate tiles unprompted, and require an explicit user request to insert/apply/place the chosen tile (choosing/showing/masking a tile or complaining is not insert authorization). Runtime read-only turns block all image actions and suppress forced fallback on stop/complaint turns. Unit + stub-server tests cover tile dimensions/plan bounds, default 3-candidate graph generation, mask validation/refusal, metadata, non-overwrite and guard classification/consent helpers. | M |
 | 44 | **Opt-in direct subject-tile insertion mode** | *Done.* Added project/env/per-call routing to skip the initial masked `comfy_edit` attempt for subject addition/replacement: `.opencode/comfy.json`/`.opencode/comfy.local.json` `subjectTileMode` (`fallback` default or `direct`), `COMFYUI_SUBJECT_TILE_MODE=direct`, and `comfy_edit({ prefer_subject_tile: true|false })` overrides; precedence local > project > env > default, read per call and reported in `comfy_status` (`subjectTileMode*`). In direct mode, masked `comfy_edit` calls fail before upload/model work with `DIRECT_SUBJECT_TILE` and the exact `comfy_subject_tile` call (verified target box/coverage/tile size when possible), while `mask: "none"` edits and `comfy_remove` modes pass through, and `prefer_subject_tile: false` overrides direct config for a deliberate non-subject masked edit. `comfy_subject_tile({ ..., direct: true })` works directly with a verified mask, records `mode`/`modeSource` in its result and tile metadata, and keeps all guardrails: compute target mask bounds, model-safe tile size, default 3 standalone candidates, wait for user tile/seed choice before `comfy_insert_subject`, and refuse empty/>85% subject masks; `comfy_insert_subject` records `composite.insert.directSubjectTile: true` when the chosen tile came from the direct route. Routing/config/redirect/graph/stub tests added; default fallback behavior unchanged. | S |
 | 45 | **MOSS-Image model family** (text-in-image / typography) | *Planned investigation — parked behind existing testing feedback loops; not implemented.* Evaluate adding a `moss` model for in-image text (cards, signs, posters, labels) — OpenMOSS MOSS-Image is a 5B single-stream DiT under Apache-2.0 with strong English/Chinese typography, prompts up to ~4K tokens, native JSON bounding-box layout guidance (text boxes render their wording), and an optional prompt enhancer. Files already on disk: `moss_image_sft_int8_convrot.safetensors`, `qwen3.5_9b_w4a8_gptq.safetensors` (CLIPLoader type `moss_image`) and `flux2-vae_small.safetensors`. Wiring needed: add `moss` to `MODELS` and a KSampler graph branch (`CLIPLoader type=moss_image`, `EmptyFlux2LatentImage`, `ModelSamplingAuraFlow` shift 5, `KSampler` `er_sde`/`simple`, 25 steps, CFG 2.5–3, real negative branch), expose it in tool enums, add layout/text-box prompting guidance and tests. Optional later: edit LoRA (`moss_image_edit_lora_rank_64_bf16`), color/depth control LoRA + MoGe 3 geometry estimator. Decide the benchmark first: short headline text (e.g. "Merry Christmas" on a card) vs the current `z-image-turbo` / `sdxl` routes, then keep exact-typography overlay (`comfy_text`, #35) separate from diffusion-rendered integrated lettering. | S–M |
 | 46 | **Krea 2 Turbo model family** (aesthetic-first photorealism / style range) | *Planned investigation — parked behind existing testing feedback loops; not implemented.* Evaluate adding a `krea2-turbo` model for photoreal hero images, moodboards and style exploration — Krea AI's 12–13B single-stream DiT is trained from scratch for aesthetic quality and stylistic diversity; Turbo is an 8-step distilled checkpoint at CFG ~1.0, 1K–2K native output, with a Qwen3-VL-4B text encoder and Qwen-Image VAE. Official style LoRAs (watercolor, tarot, retro anime, etc., strength 1.0) and a style-reference workflow (1–2 refs + `krea2_style_reference` LoRA) exist; RAW (52 steps, CFG 3.5) is the base for LoRA training, and RAW-trained LoRAs apply directly to Turbo. **Not installed on this machine.** Needs `krea2_turbo_fp8_scaled` (~13 GB; full stack ~18.6 GB on a 24 GB card) or `krea2_turbo_int8_convrot`, `qwen3vl_4b_fp8_scaled` and `qwen_image_vae`. Wiring needed: add a model spec + graph branch (`CLIPLoader type=krea2`, `EmptyFlux2LatentImage`, shift 1.15, KSampler 8 steps CFG 1.0 `euler`/`simple` or `er_sde`/`simple`, prompt-only; negatives ineffective at CFG 1), expose in tool enums, prompting docs (natural language, long detailed prompts work best, quote text to render) and tests. Optional later: style reference/edit LoRA path. Licence: Krea 2 Community License — free commercial use only under the revenue threshold (commonly cited $1M/yr; verify exact terms). Benchmark against `flux3`/`flux2` for photorealism before wiring. | S–M |

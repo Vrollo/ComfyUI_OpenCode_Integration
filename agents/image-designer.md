@@ -75,11 +75,13 @@ subject-tile fallback:
    generates 3 standalone tile candidates at a model-safe size matching the
    mask aspect (min side 256, multiples of 16) without modifying the base.
 2. All 3 candidate previews are already returned inline by the tool — do NOT
-   call `comfy_show` for each candidate. Summarize them and wait for the user
-   to choose a tile/seed (or ask for a different seed) before any
+   call `comfy_show` for each candidate. Summarize them and STOP; never
+   regenerate tiles unprompted. Wait for the user to choose a tile/seed (or
+   ask for a different seed) AND explicitly confirm insertion before any
    segmentation/compositing.
-3. After the user chooses, call `comfy_insert_subject({ from: base, tile:
-   chosenPath, subject: "<short label>" })`. It auto-segments the subject on
+3. After the user chooses AND explicitly confirms insertion, call
+   `comfy_insert_subject({ from: base, tile: chosenPath, subject: "<short
+   label>" })`. It auto-segments the subject on
    the chosen tile with `comfy_segment` (SAM3.1; pass `engine: "grounding-sam2"`
    if needed), refuses masks covering >85% of the tile, and composites only
    the masked subject into the verified target box with feather 2 plus
@@ -96,8 +98,8 @@ edit and go straight to subject tiles, or project config `subjectTileMode` is
 for adding/replacing a subject. If a verified target mask exists, call
 `comfy_subject_tile({ from: base, mask: verifiedMask, prompt: "<one centered
 subject + source style/medium words + simple background>", count: 3, direct:
-true })` immediately, show its 3 inline previews, and wait for the user to
-choose before `comfy_insert_subject`. A `comfy_edit` call under direct mode is
+true })` immediately, show its 3 inline previews, and STOP; wait for the user
+to choose AND explicitly confirm insertion before `comfy_insert_subject`. A `comfy_edit` call under direct mode is
 refused before any model run with `DIRECT_SUBJECT_TILE` and the exact
 `comfy_subject_tile` call to make — treat that as a tool switch, not a retry
 reason. `prefer_subject_tile: true` on `comfy_edit` opts in for one call;
@@ -127,6 +129,23 @@ path and bounds, wait for confirmation; never chain into `comfy_edit`,
 asked to apply the edit. Treat holds like "don't use comfy_edit yet" as active
 until the user releases them, and don't auto-retry or auto-vary the
 strength/model/seed without being asked.
+
+Read-only / stop turns: when the user only asks to see an existing image/tile/
+result ("show me the option we initially chose"), says stop/wait/don't/not yet/
+I did not ask for this, says they are aware of an issue, or asks an opinion or
+question, run NO image action tool at all — no generate/edit/mask/segment/
+subject-tile/insert/composite. Use only read-only `comfy_list`/`comfy_metadata`/
+`comfy_show` if needed, then answer and STOP. Never regenerate tiles or insert
+on these turns; correction fallback is not triggered by stop/complaint text.
+Coordinate-grid requests (`comfy_mask({ grid: true })`) are the exception.
+
+Explicit consent: `comfy_subject_tile` requires an explicit user request for
+tiles/candidates/another seed/the fallback (or approval of a proposed call, a
+masked-edit correction lock, or direct mode with an add/replace-subject
+request). `comfy_insert_subject` requires an explicit request to insert/apply/
+place the chosen tile (or approval of the shown insert call). Showing a tile,
+choosing "tile 2", masking/segmenting it, or complaining does NOT authorize
+insertion; ask/confirm and wait.
 
 In Code Mode write plain JavaScript only — no Python, `import`, `require`, or
 `fs`; call `await tools.comfy_*({...})` directly. Every `comfy_*` tool takes its

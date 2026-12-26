@@ -1273,7 +1273,7 @@ export function isMaskedEditCorrectionText(text: string | undefined): boolean {
   )
 }
 
-export type ImageTurnGuardMode = "show-only" | "preview-only" | null
+export type ImageTurnGuardMode = "show-only" | "preview-only" | "read-only" | null
 
 /** Image-producing/mutating plugin tools that must not auto-chain in one turn. */
 export const IMAGE_ACTION_TOOLS = [
@@ -1292,28 +1292,193 @@ export const IMAGE_ACTION_TOOLS = [
   "comfy_insert_subject",
 ] as const
 
+/** True when the user explicitly tells the model to stop, wait, or not act. */
+function stopOrRefusalText(t: string): boolean {
+  if (
+    /\b(?:please\s+)?stop\s+(?:it|that|now|please|inserting|recreating|generating|editing|masking|everything|doing|making|changing|again)\b/.test(
+      t,
+    ) ||
+    /(?:^|[.!?\n])\s*(?:please\s+|ok(?:ay)?\s+|hey\s+|you\s+)?stop\s*(?:[.!?]|$)/m.test(t)
+  ) {
+    return true
+  }
+  if (
+    /\b(?:don['’]?t|do\s+not)\s+(?:insert|generate|create|make|edit|remove|mask|segment|composite|upscale|crop|pixelate|posterize|run|call|touch|do\s+(?:it|that|anything))\b/.test(
+      t,
+    )
+  ) {
+    return true
+  }
+  if (
+    /\b(?:no\s+(?:more\s+)?(?:inserting|generating|recreating|making|changes|actions)|(?:i\s+)?(?:did\s+not|didn['’]t|never)\s+ask(?:ed)?|not\s+asking\s+for|not\s+what\s+i\s+asked|hold\s+on|not\s+yet|leave\s+it(?:\s+as\s+is)?|don['’]?t\s+do\s+anything|do\s+nothing|no\s+action|cancel|never\s*mind|enough)\b/.test(
+      t,
+    )
+  ) {
+    return true
+  }
+  if (/^\s*(?:wait(?:\s+(?:for\s+me|a\s+(?:second|minute)|please))?|no(?:,?\s*thanks?)?|nope)[\s.!?]*$/.test(t)) {
+    return true
+  }
+  return false
+}
+
+/** True when the user is asking to see an existing output rather than run a new action. */
+function showExistingImageText(t: string): boolean {
+  // Coordinate-grid requests intentionally use comfy_mask({ grid: true }).
+  if (/\b(?:grid|coordinate\s+grid)\b/.test(t)) return false
+  if (/\b(?:show|display|view)\b/.test(t)) return true
+  if (/\blet\s+me\s+(?:see|look\s+at)\b/.test(t)) return true
+  if (/\bwhat\s+(?:does|do)\b[\s\S]{0,60}\blook\s+like\b/.test(t)) return true
+  return /\blook\s+at\s+(?:the\s+)?(?:image|result|tile|mask|preview|option)\b/.test(t)
+}
+
+function explicitImageActionVerb(t: string): boolean {
+  return /\b(?:generate|create|make|edit|remove|delete|erase|mask|segment|insert|composite|combine|split|upscale|crop|pixelate|posterize|place|paste|put|render|draw|paint|regenerate|recreate|retry|apply|fix|redo|adjust|change|go\s+ahead|do\s+it|run\s+it|proceed|confirm(?:ed)?)\b/.test(
+    t,
+  )
+}
+
+/** True when an imperative action request appears outside a refusal clause. */
+function positiveActionRequestText(t: string): boolean {
+  return /(?:^|[.!?;:\n]\s*|\b(?:please|now|then|and|also|just|only|can\s+you|could\s+you|go\s+ahead\s+and)\s+)(?:generate|create|make|edit|remove|delete|erase|mask|segment|insert|composite|combine|split|upscale|crop|pixelate|posterize|place|paste|put|render|draw|paint|regenerate|recreate|retry|apply)\b/.test(
+    t,
+  )
+}
+
+function discussionOnlyText(t: string): boolean {
+  if (explicitImageActionVerb(t)) return false
+  return /\b(?:what\s+do\s+you\s+think|your\s+thoughts|your\s+opinion|which\s+(?:one|tile|option|image)|what\s+(?:are\s+the\s+)?(?:options|next\s+steps)|what(?:'s|\s+is)\s+next|what\s+would\s+you\s+(?:do|suggest|recommend)|tell\s+me\s+(?:about\s+)?(?:the\s+options|your\s+thoughts|what\s+you\s+think)|does\s+(?:this|it|that)\s+look\s+(?:good|right|ok)|looks\s+(?:good|fine|ok)|(?:i(?:'m|\s+am)?|which\s+i|i'm)\s+aware|just\s+(?:noting|saying|mentioning)|for\s+your\s+information|fyi)\b/.test(
+    t,
+  )
+}
+
 /**
  * Classify a user turn that asks to see/propose a comfy_* tool call. By default
  * such a turn is show-only; an explicit "Then call ... preview: true" allows
- * only a preview dry run.
+ * only a preview dry run. Turns that ask to view an existing image, stop, or
+ * complain/refuse without requesting an action are read-only: no image tools
+ * may run (comfy_show/comfy_list/comfy_metadata remain available).
  */
 export function classifyImageTurnGuard(text: string | undefined): ImageTurnGuardMode {
   if (!text) return null
   const t = text.toLowerCase()
-  if (!/\bcomfy_[a-z_]+\b/.test(t)) return null
-  const showVerb = /\b(?:show|display|print|write|draft|give|propose)\b/.test(t)
-  const within = /\b(?:show|display|print|write|draft|give|propose)\b[\s\S]{0,120}\bcomfy_[a-z_]+\b/.test(t)
-  const callWord = /\b(?:tool\s+call|call|command|arguments|args|invocation)\b/.test(t)
-  if (!(showVerb && (within || callWord))) return null
-  const hasPreview = /\bpreview\s*[:=]\s*true\b/.test(t)
-  const thenCall = /\bthen\s+(?:call|run|execute|use)\b|\b(?:run|execute)\s+the\s+preview\b/.test(t)
-  if (hasPreview && thenCall) return "preview-only"
-  const forbidden =
-    /\b(?:do\s+not\s+(?:run|execute|generate|composite|call)|don['’]t\s+(?:run|execute|generate|composite|call)|wait\s+for\s+(?:my|the\s+user)|stop|only\s+show|just\s+show|show\s+only)\b/.test(t) ||
-    /\bdo\s+not\s+run\b|\bdon['’]t\s+run\b/.test(t)
-  const explicitRun = /\b(?:go\s+ahead|run\s+it|execute\s+it|please\s+(?:run|execute)|approved[, :]|do\s+it|proceed)\b/.test(t)
-  if (forbidden || !explicitRun) return "show-only"
+
+  // Explicit proposal requests for a comfy_* tool call take precedence.
+  if (/\bcomfy_[a-z_]+\b/.test(t)) {
+    const showVerb = /\b(?:show|display|print|write|draft|give|propose)\b/.test(t)
+    const within = /\b(?:show|display|print|write|draft|give|propose)\b[\s\S]{0,120}\bcomfy_[a-z_]+\b/.test(t)
+    const callWord = /\b(?:tool\s+call|call|command|arguments|args|invocation)\b/.test(t)
+    if (showVerb && (within || callWord)) {
+      const hasPreview = /\bpreview\s*[:=]\s*true\b/.test(t)
+      const thenCall = /\bthen\s+(?:call|run|execute|use)\b|\b(?:run|execute)\s+the\s+preview\b/.test(t)
+      if (hasPreview && thenCall) return "preview-only"
+      const forbidden =
+        /\b(?:do\s+not\s+(?:run|execute|generate|composite|call)|don['’]t\s+(?:run|execute|generate|composite|call)|wait\s+for\s+(?:my|the\s+user)|stop|only\s+show|just\s+show|show\s+only)\b/.test(t) ||
+        /\bdo\s+not\s+run\b|\bdon['’]t\s+run\b/.test(t)
+      const explicitRun = /\b(?:go\s+ahead|run\s+it|execute\s+it|please\s+(?:run|execute)|approved[, :]|do\s+it|proceed)\b/.test(t)
+      if (forbidden || !explicitRun) return "show-only"
+      return null
+    }
+  }
+
+  if (stopOrRefusalText(t) && !positiveActionRequestText(t)) return "read-only"
+  if (showExistingImageText(t)) return "read-only"
+  if (discussionOnlyText(t)) return "read-only"
   return null
+}
+
+/** Short replies that approve a concrete tool call the assistant just showed/offered. */
+export function shortApprovalText(text: string | undefined): boolean {
+  if (!text) return false
+  const t = text
+    .trim()
+    .toLowerCase()
+    .replace(/[.!?,]+$/g, "")
+  return /^(?:yes|yep|yeah|ok|okay|sure|go|go\s+ahead|go\s+for\s+it|do\s+it|run\s+it|execute\s+it|confirm(?:ed)?(?:\s+for\s+(?:the\s+)?final(?:\s+result)?)?|approve(?:d)?|proceed|please\s+do|please\s+proceed|sounds\s+good|apply\s+it|insert\s+it|do\s+that|make\s+it\s+so)$/.test(
+    t,
+  )
+}
+
+/** True when the current user message explicitly authorizes inserting the chosen tile. */
+export function explicitInsertRequestText(text: string | undefined): boolean {
+  if (!text) return false
+  if (classifyImageTurnGuard(text) === "read-only") return false
+  if (shortApprovalText(text)) return true
+  const t = text.toLowerCase().trim()
+  if (
+    /\b(?:should\s+(?:we|i)|do\s+you\s+think|could\s+we|would\s+it\s+be|what\s+if\s+we|is\s+it\s+(?:ok|okay|safe|better)|ready\s+to\s+insert)\b/.test(
+      t,
+    ) &&
+    /\?\s*$/.test(t)
+  ) {
+    return false
+  }
+  if (/\b(?:insert|inserting|paste|composite|compositing)\b/.test(t)) return true
+  if (/\b(?:place|put|drop)\b[\s\S]{0,40}\b(?:it|tile|subject|kayak(?:er)?|person|character|object|image|into|onto)\b/.test(t)) {
+    return true
+  }
+  if (/\badd\s+(?:it|this|that|the\s+(?:tile|subject|kayak(?:er)?|person|character|object))\b/.test(t)) return true
+  if (/\b(?:apply|use)\s+(?:it|this|that|the\s+(?:tile|subject))\b/.test(t)) return true
+  return false
+}
+
+/** True when the current user message explicitly asks for (new) subject-tile candidates. */
+export function explicitSubjectTileRequestText(text: string | undefined): boolean {
+  if (!text) return false
+  if (classifyImageTurnGuard(text) === "read-only") return false
+  if (shortApprovalText(text)) return true
+  const t = text.toLowerCase().trim()
+  if (
+    /\b(?:should\s+(?:we|i)|do\s+you\s+think|could\s+we|would\s+it\s+be|what\s+if\s+we)\b/.test(
+      t,
+    ) &&
+    /\?\s*$/.test(t)
+  ) {
+    return false
+  }
+  if (/\b(?:regenerate|recreate)\b[\s\S]{0,60}\b(?:tiles?|candidates?|variations?)\b/.test(t)) return true
+  if (/\b(?:generate|create|make|render|produce)\b[\s\S]{0,60}\b(?:tiles?|candidates?|variations?)\b/.test(t)) return true
+  if (/\b(?:another|new|different|fresh|more)\s+(?:seed|tiles?|candidates?)\b/.test(t)) return true
+  if (
+    /\b(?:subject[- ]?tiles?|masking\s+fallback|subject[- ]?tile\s+fallback|fallback)\b/.test(t) &&
+    /\b(?:run|use|try|start|switch|generate|create|make|go)\b/.test(t)
+  ) {
+    return true
+  }
+  if (/\btry\s+again\b/.test(t)) return true
+  return false
+}
+
+/** True when the current user message asks to add/replace a subject in the scene. */
+export function explicitSubjectAdditionRequestText(text: string | undefined): boolean {
+  if (!text) return false
+  if (classifyImageTurnGuard(text) === "read-only") return false
+  const t = text.toLowerCase().trim()
+  if (
+    /\b(?:should\s+(?:we|i)|do\s+you\s+think|could\s+we|would\s+it\s+be|what\s+if\s+we)\b/.test(
+      t,
+    ) &&
+    /\?\s*$/.test(t)
+  ) {
+    return false
+  }
+  if (
+    /\b(?:add|replace|put|place|insert|drop|bring|create|generate|make)\b[\s\S]{0,80}\b(?:subject|kayak(?:er)?|person|character|object|animal|figure|face|logo|item|turtle|bird|tree|boat|vehicle|creature|it)\b/.test(
+      t,
+    )
+  ) {
+    return true
+  }
+  if (
+    /\b(?:add|replace|put|place|drop|bring|create|generate|make)\b[\s\S]{0,40}\b(?:a|an|the|this|that|my)\s+(?!new\b|another\b|mask\b|image\b|background\b|scene\b|picture\b|tile\b|candidate\b|photo\b)[a-z][a-z-]{2,}\b/.test(
+      t,
+    )
+  ) {
+    return true
+  }
+  return /\b(?:add|replace|put|place)\b[\s\S]{0,60}\b(?:in|into|onto|on|inside)\s+(?:the\s+)?(?:mask|masked\s+area|scene|image|landscape|river|photo|picture)\b/.test(
+    t,
+  )
 }
 
 /** How many image actions a single user message explicitly asks for (default 1). */
@@ -1667,7 +1832,7 @@ export function directSubjectTileRedirect(
         head +
         `Call comfy_subject_tile({ from: ${JSON.stringify(plan.from)}, mask: ${JSON.stringify(plan.mask)}, prompt: "<ONE centered subject + source style/medium words + simple background>", count: 3, direct: true }). ` +
         `Target box: x=${plan.bounds.x}, y=${plan.bounds.y}, width=${plan.bounds.width}, height=${plan.bounds.height} (x=${plan.bounds.x}..${plan.bounds.x + plan.bounds.width - 1}, y=${plan.bounds.y}..${plan.bounds.y + plan.bounds.height - 1}); mask coverage ${pct}%; model-safe tile ${plan.tileWidth}x${plan.tileHeight}. ` +
-        "Show the 3 inline candidate previews and wait for the user to choose a tile/seed before comfy_insert_subject. For a deliberate non-subject masked edit, re-call comfy_edit with prefer_subject_tile: false or set subjectTileMode: \"fallback\"."
+        "Show the 3 inline candidate previews, STOP, and wait for the user to choose a tile/seed AND explicitly confirm insertion before comfy_insert_subject (choosing/showing/masking a tile is not insert permission). For a deliberate non-subject masked edit, re-call comfy_edit with prefer_subject_tile: false or set subjectTileMode: \"fallback\"."
       )
     } catch (error) {
       return (
@@ -1687,7 +1852,7 @@ export function directSubjectTileRedirect(
       head +
       "Direct subject-tile insertion needs a verified target mask PNG (not only mask_box/mask_boxes). " +
       `Create one with comfy_mask (from the source, box union x=${x0}..${x1 - 1}, y=${y0}..${y1 - 1} -> target box x=${x0}, y=${y0}, width=${x1 - x0}, height=${y1 - y0}), then call comfy_subject_tile({ from: ..., mask: <created mask>, prompt: ..., count: 3, direct: true }). ` +
-      "Show the 3 candidates and wait for user choice before comfy_insert_subject."
+      "Show the 3 candidates and wait for user choice AND explicit insertion confirmation before comfy_insert_subject."
     )
   }
   return (
