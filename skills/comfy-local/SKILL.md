@@ -435,10 +435,15 @@ same seed/references, `<timestamp>-<slug>-<label>.png` filenames,
 render into true pixel art: box-downscale to a logical long side (16–512),
 optional palette (0–256; 256 max; 0 = none), then nearest-neighbour upscale.
 `size` is the **logical grid long side** (64/96/128 for sprites, 256 for
-softer/refined pixels), not the output image width; aliases `width` and
-`grid_size` are accepted, `palette`/`palette_size` alias `colors`, and
-`dithering` aliases `dither`. `dither` applies only during palette quantization
-(`colors > 0`). Generate pixel-style sources at 384–512 for cleaner pixels than
+softer/refined pixels), not the output image width; **16 is valid (very
+blocky), there is no 128 minimum**. Aliases `grid`, `grid_size` and `width` map
+to `size`, `palette`/`palette_size` to `colors`, `dithering` to `dither`, and
+`output_path`/`outputPath`/`output` to `path`; `quantize: false` sets colors 0.
+`dither` applies only during palette quantization (`colors > 0`). Read the
+returned grid line to verify the actual size before summarizing. Output
+dimensions are logical grid × `scale` (default 8), not the source resolution:
+1792×1024 at size 16 → 16×9 grid → 128×72 output (128 → 1024×584; 256 →
+2048×1168). Generate pixel-style sources at 384–512 for cleaner pixels than
 768²; pre-downscaling an existing 768² PNG adds little because pixelate
 box-downscales internally. Runs locally, no model load. Never `comfy_upscale`
 pixel art — it smooths the grid.

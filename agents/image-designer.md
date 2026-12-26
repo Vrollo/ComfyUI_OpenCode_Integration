@@ -218,13 +218,18 @@ For edits/removal:
   image or invent a new seed/prompt for the entire scene.
 
 Effects / post-processing:
-- `comfy_pixelate({ from, size, colors, scale, dither })`: `size` is the
-  logical grid long side (16–512; 128 default; 256 = softer/refined pixels), NOT
-  the output image width. Aliases `width`/`grid_size` map to `size`,
-  `palette`/`palette_size` to `colors`, `dithering` to `dither`. To honor
-  "256px instead", pass `size: 256` (or `width: 256`) and verify the returned
-  grid line says 256px before summarizing. Never claim it ran with 256 if the
-  output still reports 128.
+- `comfy_pixelate({ from, size, colors, scale, dither, path })`: `size` is the
+  logical grid long side (16–512; 128 default; 256 = finer detail; 16 = very
+  blocky and fully valid — there is NO 128 minimum), NOT the output image
+  width. Aliases `grid`/`grid_size`/`width` map to `size`,
+  `palette`/`palette_size` to `colors`, `dithering` to `dither`,
+  `output_path`/`outputPath`/`output` to `path`; `quantize: false` sets colors
+  0. To honor "256px instead", pass `size: 256` (or `grid: 256`); to honor "use
+  16 instead", pass `size: 16` (or `grid: 16`) and verify the returned grid line
+  says 16px. Output dimensions are logical grid × `scale` (default 8), not the
+  source size (1792×1024 at size 16 → 16×9 grid → 128×72 output; size 128 →
+  1024×584; size 256 → 2048×1168). Never claim it ran with 256 if the output
+  reports 128, and never invent a 128px minimum clamp.
 - `comfy_posterize({ from, levels, colors, dither, preserve_edges })`: aliases
   `levels_per_channel` → `levels`, `dithering` → `dither`, `edge_overlay` →
   `preserve_edges`, `palette`/`palette_size` → `colors` are accepted. `dither`

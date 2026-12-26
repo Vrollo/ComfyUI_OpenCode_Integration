@@ -786,11 +786,11 @@ RealESRGAN_x4plus) in **51.0 s**, 25 MB PNG. Result/metadata carry
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `from` | required | PNG path (or sidecar), relative to the session dir, or `"last"`. |
-| `size` | 128 | Logical grid long side (**not** output image width), 16–512. 64/96/128 for sprites; 256 for softer/refined pixels. Aliases accepted: `width` and `grid_size` (canonical `size` wins). |
-| `colors` | 24 | Palette size 0–256 (0 = no quantization); 8/16/24/32/64/128/256 are the usual choices. 256 is the indexed-PNG max. Aliases: `palette`, `palette_size`. |
+| `size` | 128 | Logical grid long side (**not** output image width), 16–512. 16/32/64 very blocky/retro; 128 default; 256 finer detail. **No 128 minimum.** Aliases accepted: `grid`, `grid_size`, `width` (canonical `size` wins). |
+| `colors` | 24 | Palette size 0–256 (0 = no quantization); 8/16/24/32/64/128/256 are the usual choices. 256 is the indexed-PNG max. Aliases: `palette`, `palette_size`; `quantize: false` sets 0. |
 | `scale` | 8 | Integer nearest-neighbour multiplier, 1–16. Output = logical × scale. |
 | `dither` | `false` | Floyd–Steinberg dithering during palette quantization (`colors > 0`). Alias: `dithering`. |
-| `path` | `<source>-pixel-<size>.png` | Output next to the source. |
+| `path` | `<source>-pixel-<size>.png` | Output next to the source. Aliases: `output_path`, `outputPath`, `output`. |
 
 `comfy_posterize` options:
 
@@ -1682,9 +1682,14 @@ await tools.comfy_pixelate({
   detail; the tool now refuses pixelated sources with a pointer to
   `comfy_pixelate`.
 - To request a specific grid, pass `size` (canonical): e.g. `size: 256` gives a
-  256px-long-side logical grid; `width: 256` is accepted as an alias but is
-  **not** an output-image resize. Read the returned `... grid (256px long side)`
-  line to verify what actually ran before summarizing.
+  256px-long-side logical grid and `size: 16` gives a very blocky 16×9-style
+  grid — 16 is fully valid, there is **no 128px minimum**. Aliases `grid`,
+  `grid_size` and `width` are accepted but are **not** output-image resizes.
+  Read the returned `... grid (<n>px long side)` line to verify what actually
+  ran before summarizing, and never claim a parameter clamp that does not exist.
+  Output dimensions are logical grid × `scale` (default 8), not the source size:
+  1792×1024 at size 16 → 16×9 logical → 128×72 output; size 128 → 128×73 →
+  1024×584; size 256 → 256×146 → 2048×1168.
 - For cleaner pixel art, generate the pixel-style source at **384–512** before
   pixelating. In the 2026-12-14 FLUX2 test, 384² → 128 grid / 64c / 8x was
   cleaner than 768²; pre-downscaling an existing 768² PNG to 384 first looked

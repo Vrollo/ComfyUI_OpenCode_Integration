@@ -2231,7 +2231,7 @@ export default Plugin.define({
       editor.add({
         name: "comfy_pixelate",
         description:
-          "Turn a render into true pixel art: box-downscale to a logical grid, optionally quantize the palette, then nearest-neighbour upscale. Runs locally in the ComfyUI Python (PIL), with no model or server load. Use this after a pixel-style/LoRA render; generate pixel-style sources at 384–512 for cleaner pixels than 768+, and do not use comfy_upscale for pixel art. The grid is controlled by `size` (logical long side, 16–512, default 128 — this is NOT the output image width); `width` and `grid_size` are accepted aliases for `size`. Palette: `colors` (alias `palette`/`palette_size`); dither: `dither` (alias `dithering`).",
+          "Turn a render into true pixel art: box-downscale to a logical grid, optionally quantize the palette, then nearest-neighbour upscale. Runs locally in the ComfyUI Python (PIL), with no model or server load. Use this after a pixel-style/LoRA render; generate pixel-style sources at 384–512 for cleaner pixels than 768+, and do not use comfy_upscale for pixel art. The grid is controlled by `size` (logical long side, 16–512, default 128 — this is NOT the output image width); `grid`, `grid_size` and `width` are accepted aliases for `size`. Valid sizes include 16, 32, 64, 128 and 256 — there is NO 128px minimum (16 gives a very blocky 16×9-style grid; 256 gives finer detail). Output dimensions are the logical grid × `scale` (default 8), not the source resolution: e.g. 1792×1024 with size 16 -> 16×9 logical -> 128×72 output; size 128 -> 128×73 -> 1024×584; size 256 -> 256×146 -> 2048×1168. Palette: `colors` (aliases `palette`/`palette_size`; `quantize: false` sets colors 0); dither: `dither` (alias `dithering`); output: `path` (aliases `output_path`/`outputPath`/`output`).",
         input: {
           type: "object",
           properties: {
@@ -2254,11 +2254,18 @@ export default Plugin.define({
               description:
                 "Alias for `size` (logical grid long side, not output width); useful when a caller naturally says width=256. Canonical `size` wins if both are set.",
             },
+            grid: {
+              type: "integer",
+              minimum: 16,
+              maximum: 512,
+              description:
+                "Alias for `size` (logical grid long side in pixels, 16–512; 16 is valid and gives a very blocky grid). Canonical `size` wins if both are set.",
+            },
             grid_size: {
               type: "integer",
               minimum: 16,
               maximum: 512,
-              description: "Alias for `size` (logical grid long side). Canonical `size` wins if both are set.",
+              description: "Alias for `size` (logical grid long side, 16–512). Canonical `size` wins if both are set.",
             },
             colors: {
               type: "integer",
@@ -2293,6 +2300,23 @@ export default Plugin.define({
               type: "boolean",
               description: "Alias for `dither`.",
             },
+            quantize: {
+              type: "boolean",
+              description:
+                "Optional alias for palette quantization: false sets colors to 0 (no quantization); true leaves colors at its normal default unless colors is set.",
+            },
+            output_path: {
+              type: "string",
+              description: "Alias for `path` (output PNG).",
+            },
+            outputPath: {
+              type: "string",
+              description: "Alias for `path` (output PNG).",
+            },
+            output: {
+              type: "string",
+              description: "Alias for `path` (output PNG).",
+            },
             path: {
               type: "string",
               description:
@@ -2310,7 +2334,6 @@ export default Plugin.define({
           const result = await pixelate(cfg, sessionDir, {
             from: String(input.from ?? ""),
             ...params,
-            path: input.path ? String(input.path) : undefined,
           })
           recordImageAction(context as { sessionID?: string }, "comfy_pixelate")
           const seconds = (result.durationMs / 1000).toFixed(1)

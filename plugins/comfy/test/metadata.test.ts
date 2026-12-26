@@ -1932,6 +1932,8 @@ test("pixelateDimensions preserves aspect on a logical grid", () => {
 
 test("pixelateToolParams and posterizeToolParams accept common aliases without silent defaults", () => {
   assert.deepEqual(pixelateToolParams({ width: 256 }), { size: 256 })
+  assert.deepEqual(pixelateToolParams({ grid: 256 }), { size: 256 })
+  assert.deepEqual(pixelateToolParams({ grid: 16 }), { size: 16 })
   assert.deepEqual(pixelateToolParams({ grid_size: 96 }), { size: 96 })
   assert.deepEqual(pixelateToolParams({ size: 64, width: 256 }), { size: 64 })
   assert.deepEqual(pixelateToolParams({ palette_size: 16, dithering: true }), {
@@ -1939,6 +1941,27 @@ test("pixelateToolParams and posterizeToolParams accept common aliases without s
     dither: true,
   })
   assert.deepEqual(pixelateToolParams({ colors: 0, palette: 64 }), { colors: 0 })
+  assert.deepEqual(pixelateToolParams({ quantize: false }), { colors: 0 })
+  assert.deepEqual(pixelateToolParams({ quantize: true }), {})
+  assert.deepEqual(pixelateToolParams({ outputPath: "art/pixel.png" }), {
+    path: "art/pixel.png",
+  })
+  assert.deepEqual(pixelateToolParams({ grid: 16, output_path: "art/retro.png" }), {
+    size: 16,
+    path: "art/retro.png",
+  })
+  assert.deepEqual(pixelateDimensions(1792, 1024, 16, 8), {
+    logicalWidth: 16,
+    logicalHeight: 9,
+    width: 128,
+    height: 72,
+  })
+  assert.deepEqual(pixelateDimensions(1792, 1024, 256, 8), {
+    logicalWidth: 256,
+    logicalHeight: 146,
+    width: 2048,
+    height: 1168,
+  })
 
   assert.deepEqual(posterizeToolParams({ levels_per_channel: 6 }), { levels: 6 })
   assert.deepEqual(

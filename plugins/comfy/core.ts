@@ -6281,6 +6281,14 @@ function firstBooleanAlias(input: Record<string, unknown>, keys: string[]): bool
   return undefined
 }
 
+function firstStringAlias(input: Record<string, unknown>, keys: string[]): string | undefined {
+  for (const key of keys) {
+    const value = input[key]
+    if (typeof value === "string" && value.trim()) return value
+  }
+  return undefined
+}
+
 /**
  * Normalize comfy_pixelate tool arguments. Canonical names are `size`,
  * `colors`, `scale`, `dither`; common aliases (`width`/`grid_size` for the
@@ -6292,16 +6300,26 @@ export function pixelateToolParams(input: Record<string, unknown>): {
   colors?: number
   scale?: number
   dither?: boolean
+  path?: string
 } {
-  const size = firstNumericAlias(input, ["size", "width", "grid_size"])
-  const colors = firstNumericAlias(input, ["colors", "palette", "palette_size"])
+  const size = firstNumericAlias(input, ["size", "width", "grid", "grid_size"])
+  const paletteColors = firstNumericAlias(input, ["colors", "palette", "palette_size"])
+  const quantize = firstBooleanAlias(input, ["quantize"])
+  const colors =
+    paletteColors !== undefined
+      ? paletteColors
+      : quantize === false
+        ? 0
+        : undefined
   const scale = firstNumericAlias(input, ["scale"])
   const dither = firstBooleanAlias(input, ["dither", "dithering"])
+  const path = firstStringAlias(input, ["path", "output_path", "outputPath", "output"])
   return {
     ...(size !== undefined ? { size } : {}),
     ...(colors !== undefined ? { colors } : {}),
     ...(scale !== undefined ? { scale } : {}),
     ...(dither !== undefined ? { dither } : {}),
+    ...(path !== undefined ? { path } : {}),
   }
 }
 
