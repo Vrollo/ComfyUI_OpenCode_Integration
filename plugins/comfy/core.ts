@@ -285,8 +285,10 @@ export interface CompositeSplitLayout {
   /** Placement boxes after any seam-blend overlap expansion. */
   firstBox: CropBox
   secondBox: CropBox
-  /** Optional crossfade band width in pixels across the split seam. */
+  /** Crossfade band width in pixels across the split seam (default auto). */
   blend?: number
+  /** True when blend was chosen automatically instead of explicitly supplied. */
+  blendAuto?: boolean
   blendCurve?: CompositeBlendCurve
   /** Actual overlap band where the second image fades in over the first. */
   blendBand?: CropBox
@@ -305,6 +307,10 @@ export interface CompositeLayerInput {
   fit?: CompositeFit | "none"
   /** Anchor for cover/contain fit: center, top, bottom, left, right or combinations. Default center. */
   anchor?: CropAnchor
+  /** Optional continuous anchor X (0 = left edge, 0.5 = center, 1 = right edge); overrides anchor's X. */
+  anchorX?: number
+  /** Optional continuous anchor Y (0 = top edge, 0.5 = center, 1 = bottom edge); overrides anchor's Y. */
+  anchorY?: number
   /** Mirror the layer (+ mask) before scaling: horizontal, vertical or both. */
   flip?: CompositeFlip | "none"
   /** Rotate the layer (+ mask) clockwise by degrees before scaling (e.g. 90, 180, 270 or a small tilt). */
@@ -343,12 +349,16 @@ export interface CompositeInput {
   fit?: CompositeFit | "none"
   /** Default anchor for cover/contain fit. Default center. */
   anchor?: CropAnchor
+  /** Optional continuous base anchor X (0–1); overrides `anchor` X. */
+  anchorX?: number
+  /** Optional continuous base anchor Y (0–1); overrides `anchor` Y. */
+  anchorY?: number
   /** Two-image split helper: vertical = top/bottom, horizontal = left/right. Base is first image; layers must be one image (second). */
   split?: CompositeSplit | "none"
   /** Share of the split canvas given to the base/first image (0.05–0.95; default 0.5). */
   splitRatio?: number
-  /** Optional soft crossfade band width in pixels across the split seam (1–1024; default 0 = hard split). */
-  blend?: number
+  /** Crossfade band width in pixels across the split seam (1–1024). Omit for auto soft blend (~15% of split axis, 16–96px rounded to 8); pass 0 for a hard split. */
+  blend?: number | "auto"
   /** Crossfade curve for `blend`: "smooth" (default) or "linear". */
   blendCurve?: CompositeBlendCurve | "none"
   /** Optional destination clip mask applied to all layers unless a layer overrides it (canvas-sized). */
@@ -368,6 +378,8 @@ export interface CompositeLayerPlan {
   clipMask?: string
   fit?: CompositeFit
   anchor?: CropAnchor
+  anchorX?: number
+  anchorY?: number
   flip?: CompositeFlip
   rotate?: number
   feather: number
@@ -397,6 +409,8 @@ export interface CompositeResult {
   sourceHeight?: number
   fit?: CompositeFit
   anchor?: CropAnchor
+  anchorX?: number
+  anchorY?: number
   split?: CompositeSplitLayout
   baseBox?: CropBox
   layers: CompositeLayerPlan[]
@@ -841,6 +855,8 @@ export interface RenderMetadata {
     height?: number
     fit?: CompositeFit
     anchor?: CropAnchor
+    anchorX?: number
+    anchorY?: number
     split?: CompositeSplitLayout
     baseBox?: { x: number; y: number; width: number; height: number }
     layers: Array<{
@@ -850,6 +866,8 @@ export interface RenderMetadata {
       clipMask?: string
       fit?: CompositeFit
       anchor?: CropAnchor
+      anchorX?: number
+      anchorY?: number
       flip?: CompositeFlip
       rotate?: number
       feather: number
@@ -6323,6 +6341,8 @@ export interface CompositePlanLayerInput {
   clipMask?: string
   fit?: CompositeFit | "none"
   anchor?: CropAnchor
+  anchorX?: number
+  anchorY?: number
   flip?: CompositeFlip | "none"
   rotate?: number
   feather?: number
@@ -6372,13 +6392,24 @@ export function compositeOutputSize(
   return { width: outWidth, height: outHeight }
 }
 
+/** Automatic soft-blend width for a split canvas: ~15% of the seam-perpendicular axis, 16–96px rounded to 8. */
+export function compositeAutoBlend(
+  canvasWidth: number,
+  canvasHeight: number,
+  direction: CompositeSplit,
+): number {
+  const axis = direction === "vertical" ? canvasHeight : canvasWidth
+  const snapped = Math.max(16, Math.min(96, Math.round((axis * 0.15) / 8) * 8))
+  return Math.max(1, Math.min(snapped, axis - 1))
+}
+
 /** Compute first/second section boxes for the two-image split helper. */
 export function compositeSplitLayout(
   canvasWidth: number,
   canvasHeight: number,
   direction?: CompositeSplit | "none",
   ratio?: number,
-  blend?: number,
+  blend?: number | "auto",
   blendCurve?: CompositeBlendCurve | "none",
 ): CompositeSplitLayout | undefined {
   if (direction === undefined || direction === "none") return undefined
@@ -6393,11 +6424,17 @@ export function compositeSplitLayout(
     throw new Error("split_ratio must be between 0.05 and 0.95.")
   }
   const roundedRatio = Math.round(raw * 1000) / 1000
-  const rawBlend = blend === undefined ? 0 : Number(blend)
-  if (!Number.isFinite(rawBlend) || rawBlend < 0 || rawBlend > 1024) {
-    throw new Error("blend must be between 0 and 1024 pixels.")
+  const autoBlend = blend === undefined || blend === "auto"
+  let blendPx: number
+  if (autoBlend) {
+    blendPx = compositeAutoBlend(canvasWidth, canvasHeight, direction)
+  } else {
+    const rawBlend = Number(blend)
+    if (!Number.isFinite(rawBlend) || rawBlend < 0 || rawBlend > 1024) {
+      throw new Error("blend must be between 0 and 1024 pixels (or omitted for auto).")
+    }
+    blendPx = Math.round(rawBlend)
   }
-  const blendPx = Math.round(rawBlend)
   const curve: CompositeBlendCurve =
     blendCurve === undefined || blendCurve === "none"
       ? "smooth"
@@ -6428,6 +6465,7 @@ export function compositeSplitLayout(
       firstBox: { x: 0, y: 0, width: canvasWidth, height: bandEnd },
       secondBox: { x: 0, y: bandStart, width: canvasWidth, height: canvasHeight - bandStart },
       blend: blendPx,
+      ...(autoBlend ? { blendAuto: true } : {}),
       blendCurve: curve,
       blendBand: band,
     }
@@ -6453,6 +6491,7 @@ export function compositeSplitLayout(
     firstBox: { x: 0, y: 0, width: bandEnd, height: canvasHeight },
     secondBox: { x: bandStart, y: 0, width: canvasWidth - bandStart, height: canvasHeight },
     blend: blendPx,
+    ...(autoBlend ? { blendAuto: true } : {}),
     blendCurve: curve,
     blendBand: band,
   }
@@ -6471,7 +6510,7 @@ export function compositeGeometry(
   options?: {
     split?: CompositeSplit | "none"
     splitRatio?: number
-    blend?: number
+    blend?: number | "auto"
     blendCurve?: CompositeBlendCurve | "none"
   },
 ): CompositeLayerPlan[] {
@@ -6528,6 +6567,16 @@ export function compositeGeometry(
       throw new Error(`${label} anchor "${String(layer.anchor)}" is not supported.`)
     }
     const anchor = layer.anchor && layer.anchor !== "center" ? layer.anchor : undefined
+    const checkCoord = (value: number | undefined, name: string): number | undefined => {
+      if (value === undefined) return undefined
+      const numeric = Number(value)
+      if (!Number.isFinite(numeric) || numeric < 0 || numeric > 1) {
+        throw new Error(`${label} ${name} must be between 0 and 1.`)
+      }
+      return Math.round(numeric * 1000) / 1000
+    }
+    const anchorX = checkCoord(layer.anchorX, "anchor_x")
+    const anchorY = checkCoord(layer.anchorY, "anchor_y")
     const rawFlip = layer.flip === undefined ? "none" : String(layer.flip).toLowerCase()
     if (!["none", "horizontal", "vertical", "both"].includes(rawFlip)) {
       throw new Error(`${label} flip must be none, horizontal, vertical or both.`)
@@ -6575,6 +6624,8 @@ export function compositeGeometry(
       ...(layer.clipMask ? { clipMask: layer.clipMask } : {}),
       ...(fit ? { fit } : {}),
       ...(anchor ? { anchor } : {}),
+      ...(anchorX !== undefined ? { anchorX } : {}),
+      ...(anchorY !== undefined ? { anchorY } : {}),
       ...(flip ? { flip } : {}),
       ...(rotate ? { rotate } : {}),
       feather: Math.round(rawFeather),
@@ -6736,20 +6787,15 @@ has_alpha = base.mode in ("RGBA", "LA") or (base.mode == "P" and "transparency" 
 Resampling = getattr(Image, "Resampling", Image)
 Transpose = getattr(Image, "Transpose", Image)
 
-def anchor_offsets(extra_w, extra_h, anchor):
-    if "left" in anchor:
-        ax = 0
-    elif "right" in anchor:
-        ax = extra_w
-    else:
-        ax = int(round(extra_w / 2))
-    if "top" in anchor:
-        ay = 0
-    elif "bottom" in anchor:
-        ay = extra_h
-    else:
-        ay = int(round(extra_h / 2))
-    return ax, ay
+def anchor_offsets(extra_w, extra_h, anchor, anchor_x=None, anchor_y=None):
+    anchor = anchor or "center"
+    preset_x = 0.0 if "left" in anchor else 1.0 if "right" in anchor else 0.5
+    preset_y = 0.0 if "top" in anchor else 1.0 if "bottom" in anchor else 0.5
+    x = preset_x if anchor_x is None else float(anchor_x)
+    y = preset_y if anchor_y is None else float(anchor_y)
+    x = max(0.0, min(1.0, x))
+    y = max(0.0, min(1.0, y))
+    return int(round(extra_w * x)), int(round(extra_h * y))
 
 def transform_pair(im, mask, flip, rotate):
     if flip in ("horizontal", "both"):
@@ -6773,7 +6819,7 @@ def transform_pair(im, mask, flip, rotate):
                 mask = mask.rotate(-deg, expand=True, resample=Resampling.BICUBIC, fillcolor=0)
     return im, mask
 
-def fit_pair(im, mask, w, h, fit, anchor):
+def fit_pair(im, mask, w, h, fit, anchor, anchor_x=None, anchor_y=None):
     """Return (image, mask, offset_x, offset_y) so image fits inside a w x h box."""
     fit = fit or "stretch"
     anchor = anchor or "center"
@@ -6792,7 +6838,7 @@ def fit_pair(im, mask, w, h, fit, anchor):
             im = im.resize((nw, nh), Resampling.LANCZOS)
             if mask is not None:
                 mask = mask.resize((nw, nh), Resampling.LANCZOS)
-        ox, oy = anchor_offsets(nw - w, nh - h, anchor)
+        ox, oy = anchor_offsets(nw - w, nh - h, anchor, anchor_x, anchor_y)
         if ox != 0 or oy != 0 or (nw, nh) != (w, h):
             im = im.crop((ox, oy, ox + w, oy + h))
             if mask is not None:
@@ -6806,7 +6852,7 @@ def fit_pair(im, mask, w, h, fit, anchor):
         im = im.resize((nw, nh), Resampling.LANCZOS)
         if mask is not None:
             mask = mask.resize((nw, nh), Resampling.LANCZOS)
-    ox, oy = anchor_offsets(w - nw, h - nh, anchor)
+    ox, oy = anchor_offsets(w - nw, h - nh, anchor, anchor_x, anchor_y)
     return im, mask, ox, oy
 
 def make_fade_mask(w, h, fade):
@@ -6835,7 +6881,7 @@ def make_fade_mask(w, h, fade):
             draw.line([(i, 0), (i, h - 1)], fill=value)
     return mask
 
-def draw_visibility_overlay(im, path, box_w, box_h, fit, anchor, fade_rect):
+def draw_visibility_overlay(im, path, box_w, box_h, fit, anchor, fade_rect, anchor_x=None, anchor_y=None):
     sw, sh = im.size
     fit = fit or "stretch"
     anchor = anchor or "center"
@@ -6852,7 +6898,7 @@ def draw_visibility_overlay(im, path, box_w, box_h, fit, anchor, fade_rect):
         scale = max(box_w / max(1, sw), box_h / max(1, sh))
         nw = max(box_w, int(round(sw * scale)))
         nh = max(box_h, int(round(sh * scale)))
-        ox, oy = anchor_offsets(nw - box_w, nh - box_h, anchor)
+        ox, oy = anchor_offsets(nw - box_w, nh - box_h, anchor, anchor_x, anchor_y)
         vx0 = ox * sw / nw
         vy0 = oy * sh / nh
         vx1 = (ox + box_w) * sw / nw
@@ -6868,7 +6914,7 @@ def draw_visibility_overlay(im, path, box_w, box_h, fit, anchor, fade_rect):
         scale = min(box_w / max(1, sw), box_h / max(1, sh))
         nw = max(1, min(box_w, int(round(sw * scale))))
         nh = max(1, min(box_h, int(round(sh * scale))))
-        ox, oy = anchor_offsets(box_w - nw, box_h - nh, anchor)
+        ox, oy = anchor_offsets(box_w - nw, box_h - nh, anchor, anchor_x, anchor_y)
         vx0, vy0, vx1, vy1 = 0.0, 0.0, float(sw), float(sh)
         def map_rect(r):
             return (
@@ -6908,7 +6954,9 @@ base_box = base_cfg.get("box") or {"x": 0, "y": 0, "width": canvas_w, "height": 
 bx, by, bw, bh = (int(base_box[k]) for k in ("x", "y", "width", "height"))
 base_fit = base_cfg.get("fit") or "stretch"
 base_anchor = base_cfg.get("anchor") or "center"
-base_im, _, base_ox, base_oy = fit_pair(base.convert("RGBA"), None, bw, bh, base_fit, base_anchor)
+base_ax = base_cfg.get("anchorX")
+base_ay = base_cfg.get("anchorY")
+base_im, _, base_ox, base_oy = fit_pair(base.convert("RGBA"), None, bw, bh, base_fit, base_anchor, base_ax, base_ay)
 preview_cfg = config.get("previews") or {}
 base_preview_path = preview_cfg.get("base")
 if base_preview_path:
@@ -6927,7 +6975,7 @@ if base_preview_path:
                 "width": ix1 - ix0,
                 "height": iy1 - iy0,
             }
-    draw_visibility_overlay(base, base_preview_path, bw, bh, base_fit, base_anchor, base_fade_rect)
+    draw_visibility_overlay(base, base_preview_path, bw, bh, base_fit, base_anchor, base_fade_rect, base_ax, base_ay)
 canvas = Image.new("RGBA", (canvas_w, canvas_h), (0, 0, 0, 0))
 canvas.alpha_composite(base_im, dest=(bx + base_ox, by + base_oy))
 
@@ -6952,6 +7000,8 @@ for index, layer in enumerate(layers, 1):
     im, mask = transform_pair(im, mask, layer.get("flip"), float(layer.get("rotate", 0) or 0))
     fit = layer.get("fit") or "stretch"
     anchor = layer.get("anchor") or "center"
+    layer_ax = layer.get("anchorX")
+    layer_ay = layer.get("anchorY")
     layer_preview_paths = preview_cfg.get("layers") or []
     if index - 1 < len(layer_preview_paths) and layer_preview_paths[index - 1]:
         fade_cfg = layer.get("fadeIn")
@@ -6963,8 +7013,8 @@ for index, layer in enumerate(layers, 1):
                     layer_fade_rect = {"x": 0, "y": 0, "width": w, "height": min(h, length)}
                 else:
                     layer_fade_rect = {"x": 0, "y": 0, "width": min(w, length), "height": h}
-        draw_visibility_overlay(im, layer_preview_paths[index - 1], w, h, fit, anchor, layer_fade_rect)
-    fitted_im, fitted_mask, ox, oy = fit_pair(im, mask, w, h, fit, anchor)
+        draw_visibility_overlay(im, layer_preview_paths[index - 1], w, h, fit, anchor, layer_fade_rect, layer_ax, layer_ay)
+    fitted_im, fitted_mask, ox, oy = fit_pair(im, mask, w, h, fit, anchor, layer_ax, layer_ay)
 
     clip = None
     clip_path = layer.get("clipMask")
@@ -7047,8 +7097,7 @@ export async function composite(
   if (splitDirection !== undefined && splitDirection !== "vertical" && splitDirection !== "horizontal") {
     throw new Error('split must be "vertical" (top/bottom) or "horizontal" (left/right).')
   }
-  const hasBlend = input.blend !== undefined && Number(input.blend) > 0
-  if (hasBlend && !splitDirection) {
+  if (input.blend !== undefined && input.blend !== 0 && !splitDirection) {
     throw new Error("blend (seam crossfade) requires split vertical or horizontal.")
   }
   const splitLayout = compositeSplitLayout(
@@ -7073,6 +7122,16 @@ export async function composite(
     throw new Error(`Unknown anchor "${String(input.anchor)}".`)
   }
   const defaultAnchor: CropAnchor = input.anchor ?? "center"
+  const checkTopCoord = (value: number | undefined, name: string): number | undefined => {
+    if (value === undefined) return undefined
+    const numeric = Number(value)
+    if (!Number.isFinite(numeric) || numeric < 0 || numeric > 1) {
+      throw new Error(`${name} must be between 0 and 1.`)
+    }
+    return Math.round(numeric * 1000) / 1000
+  }
+  const topAnchorX = checkTopCoord(input.anchorX, "anchor_x")
+  const topAnchorY = checkTopCoord(input.anchorY, "anchor_y")
 
   let commonClip:
     | { path: string; width: number; height: number }
@@ -7120,6 +7179,8 @@ export async function composite(
         ? String(layer.fit).toLowerCase()
         : defaultFit
     const layerAnchor = layer.anchor ?? defaultAnchor
+    const layerAnchorX = layer.anchorX ?? topAnchorX
+    const layerAnchorY = layer.anchorY ?? topAnchorY
     return {
       image: imagePath,
       ...(splitLayout ? {} : { box: layer.box }),
@@ -7127,6 +7188,8 @@ export async function composite(
       ...(clip ? { clipMask: clip.path } : {}),
       fit: layerFit as CompositeFit,
       anchor: layerAnchor,
+      ...(layerAnchorX !== undefined ? { anchorX: layerAnchorX } : {}),
+      ...(layerAnchorY !== undefined ? { anchorY: layerAnchorY } : {}),
       ...(layer.flip ? { flip: layer.flip } : {}),
       ...(layer.rotate !== undefined ? { rotate: layer.rotate } : {}),
       feather: layer.feather,
@@ -7195,6 +7258,8 @@ export async function composite(
     box: layer.box,
     ...(layer.fit ? { fit: layer.fit } : {}),
     ...(layer.anchor ? { anchor: layer.anchor } : {}),
+    ...(layer.anchorX !== undefined ? { anchorX: layer.anchorX } : {}),
+    ...(layer.anchorY !== undefined ? { anchorY: layer.anchorY } : {}),
     ...(layer.flip ? { flip: layer.flip } : {}),
     ...(layer.rotate !== undefined ? { rotate: layer.rotate } : {}),
     feather: layer.feather,
@@ -7202,7 +7267,13 @@ export async function composite(
   }))
   const scriptConfig = {
     canvas: { width: outputSize.width, height: outputSize.height },
-    base: { box: baseBox, fit: defaultFit, anchor: defaultAnchor },
+    base: {
+      box: baseBox,
+      fit: defaultFit,
+      anchor: defaultAnchor,
+      ...(topAnchorX !== undefined ? { anchorX: topAnchorX } : {}),
+      ...(topAnchorY !== undefined ? { anchorY: topAnchorY } : {}),
+    },
     ...(splitLayout ? { split: splitLayout } : {}),
     ...(preview ? { previews: { base: basePreviewPath, layers: layerPreviewPaths } } : {}),
   }
@@ -7283,6 +7354,8 @@ export async function composite(
       ...(outputRequested ? { width: outSize.width, height: outSize.height } : {}),
       ...(defaultFit !== "stretch" ? { fit: defaultFit } : {}),
       ...(defaultAnchor !== "center" ? { anchor: defaultAnchor } : {}),
+      ...(topAnchorX !== undefined ? { anchorX: topAnchorX } : {}),
+      ...(topAnchorY !== undefined ? { anchorY: topAnchorY } : {}),
       ...(splitLayout ? { split: splitLayout } : {}),
       ...(splitLayout || defaultFit !== "stretch" || defaultAnchor !== "center"
         ? { baseBox }
@@ -7294,6 +7367,8 @@ export async function composite(
         ...(layer.clipMask ? { clipMask: layer.clipMask } : {}),
         ...(layer.fit ? { fit: layer.fit } : {}),
         ...(layer.anchor ? { anchor: layer.anchor } : {}),
+        ...(layer.anchorX !== undefined ? { anchorX: layer.anchorX } : {}),
+        ...(layer.anchorY !== undefined ? { anchorY: layer.anchorY } : {}),
         ...(layer.flip ? { flip: layer.flip } : {}),
         ...(layer.rotate !== undefined ? { rotate: layer.rotate } : {}),
         feather: layer.feather,
@@ -7313,6 +7388,8 @@ export async function composite(
     sourceHeight: sourceSize.height,
     fit: defaultFit,
     anchor: defaultAnchor,
+    ...(topAnchorX !== undefined ? { anchorX: topAnchorX } : {}),
+    ...(topAnchorY !== undefined ? { anchorY: topAnchorY } : {}),
     ...(splitLayout ? { split: splitLayout } : {}),
     baseBox,
     layers: plan,

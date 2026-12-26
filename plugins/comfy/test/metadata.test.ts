@@ -2005,25 +2005,37 @@ test("compositeOutputSize and compositeSplitLayout resolve final canvas geometry
   assert.throws(() => compositeOutputSize(10, 10, 9000), /between 1 and 8192/)
   assert.throws(() => compositeOutputSize(8000, 1000, undefined, 4000), /exceeds 8192/)
 
-  assert.deepEqual(compositeSplitLayout(1920, 768, "vertical"), {
+  // Omitting blend now selects an automatic soft blend (~15% of the split axis).
+  assert.deepEqual(compositeSplitLayout(1920, 432, "vertical"), {
+    direction: "vertical",
+    ratio: 0.5,
+    firstBox: { x: 0, y: 0, width: 1920, height: 248 },
+    secondBox: { x: 0, y: 184, width: 1920, height: 248 },
+    blend: 64,
+    blendAuto: true,
+    blendCurve: "smooth",
+    blendBand: { x: 0, y: 184, width: 1920, height: 64 },
+  })
+  // Explicit blend: 0 requests the hard split.
+  assert.deepEqual(compositeSplitLayout(1920, 768, "vertical", 0.5, 0), {
     direction: "vertical",
     ratio: 0.5,
     firstBox: { x: 0, y: 0, width: 1920, height: 384 },
     secondBox: { x: 0, y: 384, width: 1920, height: 384 },
   })
-  assert.deepEqual(compositeSplitLayout(1920, 768, "vertical", 0.6)?.firstBox, {
+  assert.deepEqual(compositeSplitLayout(1920, 768, "vertical", 0.6, 0)?.firstBox, {
     x: 0,
     y: 0,
     width: 1920,
     height: 461,
   })
-  assert.deepEqual(compositeSplitLayout(1920, 768, "vertical", 0.6)?.secondBox, {
+  assert.deepEqual(compositeSplitLayout(1920, 768, "vertical", 0.6, 0)?.secondBox, {
     x: 0,
     y: 461,
     width: 1920,
     height: 307,
   })
-  assert.deepEqual(compositeSplitLayout(1000, 500, "horizontal", 0.35), {
+  assert.deepEqual(compositeSplitLayout(1000, 500, "horizontal", 0.35, 0), {
     direction: "horizontal",
     ratio: 0.35,
     firstBox: { x: 0, y: 0, width: 350, height: 500 },
@@ -2068,7 +2080,7 @@ test("compositeGeometry supports split boxes, fit/anchor and destination clip ma
         anchor: "bottom-right",
       },
     ],
-    { split: "vertical", splitRatio: 0.5 },
+    { split: "vertical", splitRatio: 0.5, blend: 0 },
   )
   assert.deepEqual(split[0].box, { x: 0, y: 384, width: 1920, height: 384 })
   assert.equal(split[0].fit, "contain")
@@ -2093,10 +2105,14 @@ test("compositeGeometry supports split boxes, fit/anchor and destination clip ma
       clipMaskHeight: 768,
       fit: "cover",
       anchor: "top-left",
+      anchorX: 0.25,
+      anchorY: 0.75,
     },
   ])
   assert.equal(covered[0].fit, "cover")
   assert.equal(covered[0].anchor, "top-left")
+  assert.equal(covered[0].anchorX, 0.25)
+  assert.equal(covered[0].anchorY, 0.75)
   assert.equal(covered[0].clipMask, "clip.png")
   assert.equal(covered[0].clipMaskWidth, 1920)
   assert.equal(covered[0].clipMaskHeight, 768)
@@ -2160,6 +2176,19 @@ test("compositeGeometry supports split boxes, fit/anchor and destination clip ma
           box: { x: 0, y: 0, width: 10, height: 10 },
           imageWidth: 10,
           imageHeight: 10,
+          anchorX: 1.5,
+        },
+      ]),
+    /anchor_x must be between 0 and 1/,
+  )
+  assert.throws(
+    () =>
+      compositeGeometry(100, 100, [
+        {
+          image: "a.png",
+          box: { x: 0, y: 0, width: 10, height: 10 },
+          imageWidth: 10,
+          imageHeight: 10,
           clipMask: "clip.png",
           clipMaskWidth: 50,
           clipMaskHeight: 50,
@@ -2210,6 +2239,7 @@ test("composite passes canvas/split/base config and records metadata", async () 
       split: "vertical",
       width: 1920,
       height: 768,
+      blend: 0,
       clipMask: "split-clip.png",
       path: "vertical-split.png",
     })
@@ -2250,12 +2280,16 @@ test("composite passes canvas/split/base config and records metadata", async () 
       from: "top.png",
       width: 960,
       height: 384,
+      anchor: "bottom-right",
+      anchorX: 0.2,
+      anchorY: 0.8,
       layers: [
         {
           image: "bottom.png",
           box: { x: 0, y: 0, width: 960, height: 384 },
           fit: "contain",
           anchor: "bottom-right",
+          anchorX: 0.75,
           clipMask: "small-clip.png",
         },
       ],
@@ -2265,16 +2299,30 @@ test("composite passes canvas/split/base config and records metadata", async () 
     assert.deepEqual(resized.layers[0].box, { x: 0, y: 0, width: 960, height: 384 })
     assert.equal(resized.layers[0].fit, "contain")
     assert.equal(resized.layers[0].anchor, "bottom-right")
+    assert.equal(resized.layers[0].anchorX, 0.75)
+    assert.equal(resized.layers[0].anchorY, 0.8)
     const resizedMeta = readRenderInfo(resized.path)?.composite
     assert.equal(resizedMeta?.width, 960)
     assert.equal(resizedMeta?.height, 384)
     assert.equal(resizedMeta?.layers[0].fit, "contain")
     assert.equal(resizedMeta?.layers[0].anchor, "bottom-right")
+    assert.equal(resizedMeta?.layers[0].anchorX, 0.75)
+    assert.equal(resizedMeta?.layers[0].anchorY, 0.8)
+    assert.equal(resizedMeta?.anchorX, 0.2)
+    assert.equal(resizedMeta?.anchorY, 0.8)
     assert.equal(resizedMeta?.layers[0].clipMask, join(session, "small-clip.png"))
     calls = JSON.parse(readFileSync(callsFile, "utf8"))
     assert.equal(calls.length, 2)
-    assert.deepEqual(calls[1].config.base.box, { x: 0, y: 0, width: 960, height: 384 })
+    assert.deepEqual(calls[1].config.base, {
+      box: { x: 0, y: 0, width: 960, height: 384 },
+      fit: "stretch",
+      anchor: "bottom-right",
+      anchorX: 0.2,
+      anchorY: 0.8,
+    })
     assert.equal(calls[1].layers[0].anchor, "bottom-right")
+    assert.equal(calls[1].layers[0].anchorX, 0.75)
+    assert.equal(calls[1].layers[0].anchorY, 0.8)
     assert.equal(calls[1].layers[0].clipMask, join(session, "small-clip.png"))
 
     const blended = await composite(cfg, session, {
@@ -2335,6 +2383,22 @@ test("composite passes canvas/split/base config and records metadata", async () 
       base: join(session, "planned-final-preview-base.png"),
       layers: [join(session, "planned-final-preview-layer-1.png")],
     })
+
+    // Omitting blend in split mode auto-selects 64px for a 432px-tall canvas.
+    const autoBlend = await composite(cfg, session, {
+      from: "top.png",
+      layers: [{ image: "bottom.png" }],
+      split: "vertical",
+      width: 1920,
+      height: 432,
+      path: "auto-blend.png",
+    })
+    assert.equal(autoBlend.split?.blend, 64)
+    assert.equal(autoBlend.split?.blendAuto, true)
+    assert.deepEqual(autoBlend.split?.firstBox, { x: 0, y: 0, width: 1920, height: 248 })
+    calls = JSON.parse(readFileSync(callsFile, "utf8"))
+    assert.equal(calls.length, 5)
+    assert.deepEqual(calls[4].layers[0].fadeIn, { axis: "y", length: 64, curve: "smooth" })
 
     await assert.rejects(
       () =>
