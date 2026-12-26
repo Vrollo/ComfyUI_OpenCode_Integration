@@ -55,7 +55,9 @@ import {
   listRenders,
   loadConfig,
   pixelate,
+  pixelateToolParams,
   posterize,
+  posterizeToolParams,
   readRenderMetadata,
   refreshModelCatalog,
   remove,
@@ -2229,7 +2231,7 @@ export default Plugin.define({
       editor.add({
         name: "comfy_pixelate",
         description:
-          "Turn a render into true pixel art: box-downscale to a logical grid, optionally quantize the palette, then nearest-neighbour upscale. Runs locally in the ComfyUI Python (PIL), with no model or server load. Use this after a pixel-style/LoRA render; generate pixel-style sources at 384–512 for cleaner pixels than 768+, and do not use comfy_upscale for pixel art.",
+          "Turn a render into true pixel art: box-downscale to a logical grid, optionally quantize the palette, then nearest-neighbour upscale. Runs locally in the ComfyUI Python (PIL), with no model or server load. Use this after a pixel-style/LoRA render; generate pixel-style sources at 384–512 for cleaner pixels than 768+, and do not use comfy_upscale for pixel art. The grid is controlled by `size` (logical long side, 16–512, default 128 — this is NOT the output image width); `width` and `grid_size` are accepted aliases for `size`. Palette: `colors` (alias `palette`/`palette_size`); dither: `dither` (alias `dithering`).",
         input: {
           type: "object",
           properties: {
@@ -2242,7 +2244,21 @@ export default Plugin.define({
               type: "integer",
               minimum: 16,
               maximum: 512,
-              description: "Logical long side in pixels. 64/96/128 for sprites; default 128.",
+              description:
+                "Logical grid long side in pixels (the pixelation block size), NOT the output image width. 64/96/128 for sprites, 256 for softer/refined pixels; default 128.",
+            },
+            width: {
+              type: "integer",
+              minimum: 16,
+              maximum: 512,
+              description:
+                "Alias for `size` (logical grid long side, not output width); useful when a caller naturally says width=256. Canonical `size` wins if both are set.",
+            },
+            grid_size: {
+              type: "integer",
+              minimum: 16,
+              maximum: 512,
+              description: "Alias for `size` (logical grid long side). Canonical `size` wins if both are set.",
             },
             colors: {
               type: "integer",
@@ -2250,6 +2266,18 @@ export default Plugin.define({
               maximum: 256,
               description:
                 "Palette size after downscaling: 8, 16, 24, 32, 64, 128 or 256 (indexed-PNG max). 0 disables quantization. Default 24.",
+            },
+            palette: {
+              type: "integer",
+              minimum: 0,
+              maximum: 256,
+              description: "Alias for `colors` (palette size, 0 disables quantization).",
+            },
+            palette_size: {
+              type: "integer",
+              minimum: 0,
+              maximum: 256,
+              description: "Alias for `colors` (palette size, 0 disables quantization).",
             },
             scale: {
               type: "integer",
@@ -2260,6 +2288,10 @@ export default Plugin.define({
             dither: {
               type: "boolean",
               description: "Floyd–Steinberg dithering during quantization. Default false.",
+            },
+            dithering: {
+              type: "boolean",
+              description: "Alias for `dither`.",
             },
             path: {
               type: "string",
@@ -2274,12 +2306,10 @@ export default Plugin.define({
         execute: async (raw, context) => {
           const input = raw as Record<string, unknown>
           guardImageTool(context as { sessionID?: string }, "comfy_pixelate")
+          const params = pixelateToolParams(input)
           const result = await pixelate(cfg, sessionDir, {
             from: String(input.from ?? ""),
-            size: typeof input.size === "number" ? input.size : undefined,
-            colors: typeof input.colors === "number" ? input.colors : undefined,
-            scale: typeof input.scale === "number" ? input.scale : undefined,
-            dither: input.dither === true,
+            ...params,
             path: input.path ? String(input.path) : undefined,
           })
           recordImageAction(context as { sessionID?: string }, "comfy_pixelate")
@@ -2298,7 +2328,7 @@ export default Plugin.define({
       editor.add({
         name: "comfy_posterize",
         description:
-          "Posterize a full-resolution render into flat colour bands: levels per channel or a palette, optional dithering and edge overlay. Keeps the frame and size; runs locally in PIL with no model/server. Use it for print/poster looks, flat comic colour or cleaned manga plates.",
+          "Posterize a full-resolution render into flat colour bands: levels per channel or a palette, optional dithering and edge overlay. Keeps the frame and size; runs locally in PIL with no model/server. Use it for print/poster looks, flat comic colour or cleaned manga plates. Canonical options are `levels` (alias `levels_per_channel`), `colors` (aliases `palette`/`palette_size`), `dither` (alias `dithering`; palette mode only, ignored with per-channel levels) and `preserve_edges` (alias `edge_overlay`). Report the returned mode/flags plus any dithering warning so the user knows the actual levels/dither/edge state.",
         input: {
           type: "object",
           properties: {
@@ -2313,6 +2343,12 @@ export default Plugin.define({
               maximum: 16,
               description: "Levels per RGB channel. Default 4; 3–6 is the poster range.",
             },
+            levels_per_channel: {
+              type: "integer",
+              minimum: 2,
+              maximum: 16,
+              description: "Alias for `levels` (levels per RGB channel). Canonical `levels` wins if both are set.",
+            },
             colors: {
               type: "integer",
               minimum: 0,
@@ -2320,13 +2356,34 @@ export default Plugin.define({
               description:
                 "Palette size; when > 0 it takes precedence over levels. Default 0 (use levels).",
             },
+            palette: {
+              type: "integer",
+              minimum: 0,
+              maximum: 256,
+              description: "Alias for `colors` (palette size; 0 uses levels).",
+            },
+            palette_size: {
+              type: "integer",
+              minimum: 0,
+              maximum: 256,
+              description: "Alias for `colors` (palette size; 0 uses levels).",
+            },
             dither: {
               type: "boolean",
-              description: "Floyd–Steinberg dithering in palette mode. Default false.",
+              description:
+                "Floyd–Steinberg dithering in palette mode only (requires colors > 0; ignored with per-channel levels). Default false.",
+            },
+            dithering: {
+              type: "boolean",
+              description: "Alias for `dither` (palette mode only).",
             },
             preserve_edges: {
               type: "boolean",
               description: "Overlay detected edges as black lines. Default false.",
+            },
+            edge_overlay: {
+              type: "boolean",
+              description: "Alias for `preserve_edges` (overlay detected edges as black lines).",
             },
             path: {
               type: "string",
@@ -2341,25 +2398,22 @@ export default Plugin.define({
         execute: async (raw, context) => {
           const input = raw as Record<string, unknown>
           guardImageTool(context as { sessionID?: string }, "comfy_posterize")
+          const params = posterizeToolParams(input)
           const result = await posterize(cfg, sessionDir, {
             from: String(input.from ?? ""),
-            levels: typeof input.levels === "number" ? input.levels : undefined,
-            colors: typeof input.colors === "number" ? input.colors : undefined,
-            dither: input.dither === true,
-            preserveEdges: input.preserve_edges === true,
+            ...params,
             path: input.path ? String(input.path) : undefined,
           })
           recordImageAction(context as { sessionID?: string }, "comfy_posterize")
           const seconds = (result.durationMs / 1000).toFixed(1)
           const mode = result.colors > 0 ? `${result.colors} colours` : `${result.levels} levels/channel`
-          return imageResult(
-            [
-              `Posterized ${result.width}x${result.height} at ${mode}${result.dither ? ", dither" : ""}${result.preserveEdges ? ", edges" : ""} in ${seconds}s.`,
-              `Source: ${result.from}`,
-              `Saved to: ${result.path}`,
-            ].join("\n"),
-            [result.path],
-          )
+          const posterLines = [
+            `Posterized ${result.width}x${result.height} at ${mode}${result.dither ? ", dither" : ""}${result.preserveEdges ? ", edges" : ""} in ${seconds}s.`,
+            `Source: ${result.from}`,
+            `Saved to: ${result.path}`,
+          ]
+          for (const warning of result.warnings ?? []) posterLines.push(`Warning: ${warning}`)
+          return imageResult(posterLines.join("\n"), [result.path])
         },
       })
 

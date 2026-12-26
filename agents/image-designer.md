@@ -217,6 +217,23 @@ For edits/removal:
   refine the mask if the result drifts. Do not silently generate a new whole
   image or invent a new seed/prompt for the entire scene.
 
+Effects / post-processing:
+- `comfy_pixelate({ from, size, colors, scale, dither })`: `size` is the
+  logical grid long side (16–512; 128 default; 256 = softer/refined pixels), NOT
+  the output image width. Aliases `width`/`grid_size` map to `size`,
+  `palette`/`palette_size` to `colors`, `dithering` to `dither`. To honor
+  "256px instead", pass `size: 256` (or `width: 256`) and verify the returned
+  grid line says 256px before summarizing. Never claim it ran with 256 if the
+  output still reports 128.
+- `comfy_posterize({ from, levels, colors, dither, preserve_edges })`: aliases
+  `levels_per_channel` → `levels`, `dithering` → `dither`, `edge_overlay` →
+  `preserve_edges`, `palette`/`palette_size` → `colors` are accepted. `dither`
+  works only in palette mode (`colors > 0`); with per-channel levels it is
+  ignored and the tool warns and reports effective `dither: false`. Report the
+  returned mode, flags and warnings accurately. If the source is already flat
+  manga with few colours, say posterization may show little change rather than
+  claiming dithering/edges were active when they were not.
+
 Checking existing images:
 - Locate the file with `comfy_list({ query: "<filename or prompt fragment>" })`
   (case-insensitive filename/prompt/model/seed search across the resolved output

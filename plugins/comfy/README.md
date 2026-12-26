@@ -786,10 +786,10 @@ RealESRGAN_x4plus) in **51.0 s**, 25 MB PNG. Result/metadata carry
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `from` | required | PNG path (or sidecar), relative to the session dir, or `"last"`. |
-| `size` | 128 | Logical long side, 16–512. 64/96/128 for sprites. |
-| `colors` | 24 | Palette size 0–256 (0 = no quantization); 8/16/24/32/64/128/256 are the usual choices. 256 is the indexed-PNG max. |
+| `size` | 128 | Logical grid long side (**not** output image width), 16–512. 64/96/128 for sprites; 256 for softer/refined pixels. Aliases accepted: `width` and `grid_size` (canonical `size` wins). |
+| `colors` | 24 | Palette size 0–256 (0 = no quantization); 8/16/24/32/64/128/256 are the usual choices. 256 is the indexed-PNG max. Aliases: `palette`, `palette_size`. |
 | `scale` | 8 | Integer nearest-neighbour multiplier, 1–16. Output = logical × scale. |
-| `dither` | `false` | Floyd–Steinberg dithering during quantization. |
+| `dither` | `false` | Floyd–Steinberg dithering during palette quantization (`colors > 0`). Alias: `dithering`. |
 | `path` | `<source>-pixel-<size>.png` | Output next to the source. |
 
 `comfy_posterize` options:
@@ -797,10 +797,10 @@ RealESRGAN_x4plus) in **51.0 s**, 25 MB PNG. Result/metadata carry
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `from` | required | PNG path (or sidecar), relative to the session dir, or `"last"`. |
-| `levels` | 4 | Levels per RGB channel, 2–16. Ignored when `colors > 0`. |
-| `colors` | 0 | Palette size 2–256; 0 uses levels. |
-| `dither` | `false` | Floyd–Steinberg dithering in palette mode. |
-| `preserve_edges` | `false` | Overlay detected edges as black lines. |
+| `levels` | 4 | Levels per RGB channel, 2–16. Ignored when `colors > 0`. Alias: `levels_per_channel`. |
+| `colors` | 0 | Palette size 2–256; 0 uses levels. Aliases: `palette`, `palette_size`. |
+| `dither` | `false` | Floyd–Steinberg dithering in palette mode only (`colors > 0`); ignored with per-channel levels (the tool warns and reports effective `dither: false`). Alias: `dithering`. |
+| `preserve_edges` | `false` | Overlay detected edges as black lines. Alias: `edge_overlay`. |
 | `path` | `<source>-poster-<n>l.png` | Output next to the source. |
 
 `comfy_crop` options:
@@ -1681,6 +1681,10 @@ await tools.comfy_pixelate({
 - Do **not** run `comfy_upscale` on pixel art — it smooths the grid and invents
   detail; the tool now refuses pixelated sources with a pointer to
   `comfy_pixelate`.
+- To request a specific grid, pass `size` (canonical): e.g. `size: 256` gives a
+  256px-long-side logical grid; `width: 256` is accepted as an alias but is
+  **not** an output-image resize. Read the returned `... grid (256px long side)`
+  line to verify what actually ran before summarizing.
 - For cleaner pixel art, generate the pixel-style source at **384–512** before
   pixelating. In the 2026-12-14 FLUX2 test, 384² → 128 grid / 64c / 8x was
   cleaner than 768²; pre-downscaling an existing 768² PNG to 384 first looked
@@ -1710,7 +1714,13 @@ await tools.comfy_posterize({
 ```
 
 - `levels` (3–6 typical) or `colors` (palette, 2–256; takes precedence).
-- `dither` uses Floyd–Steinberg in palette mode; usually off for clean bands.
+- `dither` uses Floyd–Steinberg in palette mode only (`colors > 0`); it is
+  ignored with per-channel `levels` (the tool warns and reports `dither: false`).
+  Usually off for clean bands.
+- Common parameter aliases work: `levels_per_channel` → `levels`,
+  `dithering` → `dither`, `edge_overlay` → `preserve_edges`, `palette` /
+  `palette_size` → `colors`. Prefer canonical names and read the returned
+  mode/flags/warnings before describing the result.
 - `preserve_edges` overlays detected edges as black lines; useful for print and
   comic plates, but can thicken detail.
 - Output `<source>-poster-<n>l.png` (or `<n>c.png`), `kind: "posterize"`;
@@ -2332,7 +2342,7 @@ not necessarily lower value — they are newer asks.
 | 31 | **Multi-shot consistency** | *Done.* `comfy_reference({ views: [...] })` emits one image per label with the same seed/references; paths get a `-<label>` suffix and metadata records `frameSet`/`frameLabel`, shown in `comfy_list`. FLUX2: three 512² views in 8 s. Concept consistency, not measured orthographic projection. | S–M |
 | 32 | **Pixel-art post-process** (`comfy_pixelate`) | *Done.* Box-downscale to a logical grid (16–512), optional palette (0–256; 256 max), nearest-neighbour upscale. Runs locally with PIL, no model/server. Guards `comfy_upscale` against smoothing pixel art. 2026-12-14: for cleaner pixels generate pixel-style sources at 384–512 before pixelating; pre-downscaling 768² adds little because pixelate box-downscales internally. | S |
 | 33 | **Vector/SVG generation tool** | *Future investigation.* A separate tool, not a diffusion model: agent-written SVG/TikZ/Mermaid/Draw.io or StarVector/OmniSVG, producing editable, text-accurate layouts. Scope the preview/export workflow and decide whether it belongs in this plugin or a companion skill/tool. | M–L |
-| 34 | **Posterize post-process** (`comfy_posterize`) | *Done.* Full-resolution levels (2–16) or palette (2–256), optional dither/edge overlay; no downscale. Local PIL, no model/server. Tested: photoreal → print/poster, manga → cleaned plates, watercolor → flat bands. `kind: "posterize"`, `comfy_list` labels `POSTERIZE 4l`, `replay_from` refuses it. | S |
+| 34 | **Posterize post-process** (`comfy_posterize`) | *Done.* Full-resolution levels (2–16) or palette (2–256), optional dither/edge overlay; no downscale. Local PIL, no model/server. Tested: photoreal → print/poster, manga → cleaned plates, watercolor → flat bands. `kind: "posterize"`, `comfy_list` labels `POSTERIZE 4l`, `replay_from` refuses it. Parameter aliases (`levels_per_channel`, `dithering`, `edge_overlay`, `palette`) are normalized; dithering is palette-mode only and reports `dither: false` + warning when requested with per-channel levels. | S |
 | 35 | **Text generation + in-image lettering** | *Future investigation.* Decide the best approach before building: deterministic local typesetting (`comfy_text` PIL/SVG with layer/anchor/font/wrap/effects/bubble presets; exact spelling, no model) versus diffusion-rendered integrated text (test current models first; Qwen-Image 2512 only if stylized scene text justifies the 20B cost). Details and features to design below. | M |
 | 36 | **Reference-based face/head swap** (`comfy_faceswap`) | *Planned — not implemented.* Keep a chosen variation as the target and replace its face from a reference image. Uses existing FLUX.2 Klein 4B + approved MIT `bfs_head_v1_flux-klein_4b.safetensors` LoRA and built-in `ReferenceLatent`. Start with a **face-only** default plus an explicit face+hair (head) option; live comparisons decide whether the default should change. Default output `<timestamp>-<slug>-faceswap.png` with `kind: "faceswap"` metadata. | M |
 | 37 | **Prompt-free remove mode** (`comfy_remove`) | *Done.* `comfy_remove({ from, target/mask/mask_box, count?, model? })` removes an object without a prompt using `sdxl-inpaint` + `InpaintModelConditioning` by default (or `model: "flux3"` for FLUX 3 masked removal) at default `strength: 0.95`, `mask_grow: 12`, `mask_feather: 4`, built-in background-continuation prompt/removal negatives, and 3 candidates by default (seeds source seed + 1, +2, …). `target: "<object>"` now auto-runs SAM3.1 segmentation internally (writing the sibling mask + overlay) so the local model needs no `comfy_mask`/coordinates; explicit masks remain supported. Optional prompt/negative overrides. Records `kind: "remove"` + mask metadata, `REMOVE` label in `comfy_list`, refused by `replay_from`. Stub tests + live 768² beachball prompt-free run verified (3 clean candidates); note default seed offset avoids source-seed object artifacts; grow/feather defaults were tuned after an exact SAM3 ball mask with 24 px feather left a ghost outline. | S–M |

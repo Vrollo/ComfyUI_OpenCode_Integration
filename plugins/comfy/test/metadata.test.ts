@@ -73,7 +73,10 @@ import {
   readPngText,
   outputPathFor,
   pixelateDimensions,
+  pixelateToolParams,
+  posterize,
   posterizeLut,
+  posterizeToolParams,
   readRenderInfo,
   readRenderMetadata,
   remove,
@@ -1927,6 +1930,33 @@ test("pixelateDimensions preserves aspect on a logical grid", () => {
   })
 })
 
+test("pixelateToolParams and posterizeToolParams accept common aliases without silent defaults", () => {
+  assert.deepEqual(pixelateToolParams({ width: 256 }), { size: 256 })
+  assert.deepEqual(pixelateToolParams({ grid_size: 96 }), { size: 96 })
+  assert.deepEqual(pixelateToolParams({ size: 64, width: 256 }), { size: 64 })
+  assert.deepEqual(pixelateToolParams({ palette_size: 16, dithering: true }), {
+    colors: 16,
+    dither: true,
+  })
+  assert.deepEqual(pixelateToolParams({ colors: 0, palette: 64 }), { colors: 0 })
+
+  assert.deepEqual(posterizeToolParams({ levels_per_channel: 6 }), { levels: 6 })
+  assert.deepEqual(
+    posterizeToolParams({ levels_per_channel: 4, dithering: true, edge_overlay: false }),
+    { levels: 4, dither: true, preserveEdges: false },
+  )
+  assert.deepEqual(posterizeToolParams({ levels: 3, levels_per_channel: 6 }), { levels: 3 })
+  assert.deepEqual(posterizeToolParams({ palette: 24, dithering: true }), {
+    colors: 24,
+    dither: true,
+  })
+  assert.deepEqual(posterizeToolParams({ edge_overlay: true, preserve_edges: false }), {
+    preserveEdges: false,
+  })
+  // Ignored invalid types never masquerade as a selected option.
+  assert.deepEqual(posterizeToolParams({ levels_per_channel: "4", dithering: "true" }), {})
+})
+
 test("ControlNet listing prefers scribble/lineart", () => {
   const home = mkdtempSync(join(tmpdir(), "comfy-cn-"))
   try {
@@ -2009,6 +2039,62 @@ test("posterizeLut quantizes channels to the requested levels", () => {
   assert.equal(three[0], 0)
   assert.equal(three[128], 128)
   assert.equal(three[255], 255)
+})
+
+test("posterize reports effective dither only in palette mode and warns on ignored dither", async () => {
+  const session = mkdtempSync(join(tmpdir(), "comfy-posterize-run-"))
+  const home = mkdtempSync(join(tmpdir(), "comfy-posterize-home-"))
+  try {
+    const fakePython = join(home, "fake-python")
+    writeFileSync(
+      fakePython,
+      [
+        "#!/usr/bin/env node",
+        "const fs = require('fs');",
+        "const args = process.argv.slice(2);",
+        "fs.copyFileSync(args[2], args[3]);",
+        "console.log(JSON.stringify({ width: 64, height: 64 }));",
+      ].join("\n"),
+    )
+    chmodSync(fakePython, 0o755)
+    const cfg = {
+      home,
+      python: fakePython,
+      baseUrl: "http://127.0.0.1:1",
+      logFile: join(home, "comfy.log"),
+      startTimeoutMs: 1000,
+      generationTimeoutMs: 5000,
+      idleTimeoutMs: 0,
+      keepOutput: true,
+      source: "env",
+    } as ComfyConfig
+    writeFileSync(join(session, "source.png"), sizedPng(64, 64))
+
+    const levelsOnly = await posterize(cfg, session, {
+      from: "source.png",
+      levels: 4,
+      dither: true,
+    })
+    assert.equal(levelsOnly.levels, 4)
+    assert.equal(levelsOnly.colors, 0)
+    assert.equal(levelsOnly.dither, false)
+    assert.match(levelsOnly.warnings?.[0] ?? "", /palette mode/)
+    const levelsInfo = readRenderInfo(levelsOnly.path)
+    assert.equal(levelsInfo?.posterize?.dither, false)
+    assert.match(levelsInfo?.warnings?.[0] ?? "", /palette mode/)
+
+    const palette = await posterize(cfg, session, {
+      from: "source.png",
+      colors: 16,
+      dither: true,
+    })
+    assert.equal(palette.colors, 16)
+    assert.equal(palette.dither, true)
+    assert.equal(palette.warnings, undefined)
+  } finally {
+    rmSync(session, { recursive: true, force: true })
+    rmSync(home, { recursive: true, force: true })
+  }
 })
 
 test("readRenderInfo exposes posterize metadata", () => {

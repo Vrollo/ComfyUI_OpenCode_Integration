@@ -434,15 +434,24 @@ same seed/references, `<timestamp>-<slug>-<label>.png` filenames,
 `comfy_pixelate({ from, size, colors, scale, dither })` turns a pixel-style
 render into true pixel art: box-downscale to a logical long side (16–512),
 optional palette (0–256; 256 max; 0 = none), then nearest-neighbour upscale.
-64/96/128 logical sizes; 8/16/24/32/64/128/256 colours. Generate pixel-style
-sources at 384–512 for cleaner pixels than 768²; pre-downscaling an existing
-768² PNG adds little because pixelate box-downscales internally. Runs locally,
-no model load. Never `comfy_upscale` pixel art — it smooths the grid.
+`size` is the **logical grid long side** (64/96/128 for sprites, 256 for
+softer/refined pixels), not the output image width; aliases `width` and
+`grid_size` are accepted, `palette`/`palette_size` alias `colors`, and
+`dithering` aliases `dither`. `dither` applies only during palette quantization
+(`colors > 0`). Generate pixel-style sources at 384–512 for cleaner pixels than
+768²; pre-downscaling an existing 768² PNG adds little because pixelate
+box-downscales internally. Runs locally, no model load. Never `comfy_upscale`
+pixel art — it smooths the grid.
 
 `comfy_posterize({ from, levels, colors, dither, preserve_edges })` keeps full
 resolution and flattens colour into bands: levels 2–16 per channel or a palette
-2–256, optional dither/edge overlay. Use it for print/poster/comic looks; use
-`comfy_pixelate` for a sprite grid. No model load.
+2–256, optional edge overlay. Aliases `levels_per_channel` → `levels`,
+`dithering` → `dither`, `edge_overlay` → `preserve_edges`,
+`palette`/`palette_size` → `colors` are accepted. `dither` works only in palette
+mode (`colors > 0`); with per-channel levels it is ignored, effective `dither`
+is reported false, and a warning is returned. Use it for print/poster/comic
+looks; use `comfy_pixelate` for a sprite grid. No model load. Always verify the
+returned grid size / actual mode/flags/warnings before summarizing the effect.
 
 `comfy_crop({ from, box? | aspect?, anchor?, width?, height?, path? })` is the
 local crop/scale helper for posters and flyers: exact `box` or aspect ratio (`4:5`,
