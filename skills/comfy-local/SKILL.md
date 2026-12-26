@@ -427,15 +427,20 @@ aspect); the base is fit to it (or to the first split section) using
 `fit`/`anchor`. `split: "vertical"` (top/bottom) or `"horizontal"`
 (left/right) is a two-image helper: `from` is the first image, `layers` must
 contain exactly one second image, boxes are auto-computed, `split_ratio` sets
-the first share (default 0.5), and split defaults to cover-fit. Add `blend`
-(pixels, e.g. 64) and `blend_curve: "smooth"|"linear"` to create a soft
-crossfade overlap band at the split seam so two separate images/styles
-transition smoothly instead of a hard cut; `blend` requires `split`. `feather`
-only blurs a mask/clip edge, not an unmasked rectangular layer. Add
-`preview: true` for a dry-run preview: it writes `-preview.png` plus
-`-preview-base.png` and `-preview-layer-N.png` visibility overlays on each full
-source image (unchanged = visible, amber = blend/fade zone, red = cropped/hidden),
-returns them inline, and does not write the final path. Use it for
+the first share (default 0.5), and split defaults to cover-fit. `blend` is in
+PIXELS (not percent): omit it in split mode for an automatic soft blend of
+~15% of the split-perpendicular axis, clamped 16–96px and rounded to 8
+(1920×432 vertical -> 64px); pass `0` for a hard cut. `blend_curve:
+"smooth"|"linear"` chooses the ramp; `blend` requires `split`. `feather` only
+blurs a mask/clip edge, not an unmasked rectangular layer. Anchor presets or
+custom continuous `anchor_x`/`anchor_y` (0–1, top-level or per layer) choose
+which source region survives a `cover` crop (top keeps top and crops bottom,
+bottom keeps bottom, etc.) or where a `contain` image sits; they do NOT slide
+an exact-fit image inside its box. Add `preview: true` for a dry-run preview:
+it writes `-preview.png` plus `-preview-base.png` and `-preview-layer-N.png`
+visibility overlays on each full source image — unchanged = fully visible,
+amber = blend/fade band (pixel width = `blend`), red = cropped/hidden by
+`fit`/`anchor` — returns them inline, and does not write the final path. Use it for
 masked subject-tile insertion (e.g. paste a 450×180 subject + its mask at the
 verified mask bounds box), seamless vertical/horizontal split diptychs, and
 resized/clipped composites; never use Python/PIL merge scripts. For subject
