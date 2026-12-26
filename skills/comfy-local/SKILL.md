@@ -491,8 +491,12 @@ an exact-fit image inside its box. Add `preview: true` for a dry-run preview:
 it writes `-preview.png` plus `-preview-base.png` and `-preview-layer-N.png`
 visibility overlays on each full source image — unchanged = fully visible,
 amber = blend/fade band (pixel width = `blend`), red = cropped/hidden by
-`fit`/`anchor` — returns them inline, and does not write the final path. Use it for
-masked subject-tile insertion (e.g. paste a 450×180 subject + its mask at the
+`fit`/`anchor` — returns them inline, and does not write the final path. Every composite also
+returns a `Tone:` line (mean luma/saturation/contrast overall and, in split
+mode, for first/second sections, blend band and adjacent seam strips) and may
+warn on seam tone mismatch (luma Δ≥35, saturation Δ≥40, contrast Δ≥45 on
+0–255); relay the warning and suggest adjusting `blend`, `split_ratio` or
+`fit`/`anchor`. Use it for masked subject-tile insertion (e.g. paste a 450×180 subject + its mask at the
 verified mask bounds box), seamless vertical/horizontal split diptychs, and
 resized/clipped composites; never use Python/PIL merge scripts. For subject
 tiles, generate `count: 3` candidate tiles with `comfy_generate`, show previews
@@ -507,8 +511,11 @@ wrong layer count, or feather outside 0–256; output defaults to
 (base, output size, fit/anchor, split boxes, layer paths, boxes, masks, clip
 masks, flips, rotations, feather), label `COMPOSITE` in `comfy_list`, refused
 by `replay_from`. Placed/masked layers, final sizing, cover/contain + anchor,
-destination clip masks and split helpers are implemented (#42); optional
-multi-layer tone/section checks remain unbuilt.
+destination clip masks and split helpers are implemented (#42), including
+tone diagnostics (luma/saturation/contrast overall, split sections, blend band,
+adjacent seam strips) and advisory seam mismatch warnings. In previews, report
+the `Tone:` line and any seam warning accurately; suggest blend/split_ratio/
+anchor tuning when warned.
 
 `comfy_subject_tile({ from, mask?, prompt, model?, style?, steps?, seed?, count?, negative_prompt?, direct?, path? })`
 is stage 1 of the subject-tile pipeline (#43 fallback / #44 opt-in direct): it reads the verified target mask
@@ -846,7 +853,7 @@ face+hair option), reference-image-guided masked replacement/insertion
 boxes/layers, optional final width/height, cover/contain + anchor, destination
 clip masks, vertical/horizontal split helper, soft seam `blend` crossfade,
 `preview: true` per-section/composite dry runs, masks/feather/flip/rotate,
-metadata/replay handling; optional tone/section checks unbuilt), subject-tile masked insertion fallback (`comfy_subject_tile` +
+metadata/replay handling; tone/seam diagnostics + advisory warnings implemented), subject-tile masked insertion fallback (`comfy_subject_tile` +
 `comfy_insert_subject`, implemented #43: after a failed masked edit, compute
 mask bounds + model-safe tile size, generate 3 standalone candidates and wait
 for user choice, auto-segment the chosen tile with `comfy_segment`, then

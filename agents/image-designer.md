@@ -177,12 +177,18 @@ For masks:
   image; white shows the layer), optional `clip_mask` (canvas-sized destination
   clip), optional `fit` (`stretch`/`cover`/`contain`) + `anchor`, optional
   `flip` (`horizontal`/`vertical`/`both`) and `rotate` (clockwise degrees), and
-  optional `feather`; top-level `width`/`height` set the final canvas. Report
-  the saved path and stop unless more layers were requested. Use `flip:
-  "horizontal"` to fix a subject facing the wrong way instead of regenerating.
-  Moving/resizing is a `box` change; to tweak an earlier composite read
-  metadata (`composite.from`, `layers`, `split`) and re-run from the original
-  base + tile/mask — never composite over the flattened result.
+  optional `feather`; top-level `width`/`height` set the final canvas. Composites
+  (preview and final) print a `Tone:` line with mean luma/saturation/contrast
+  overall and, in split mode, first/second sections, blend band and adjacent
+  seam strips, and warn when seam-strip luma Δ≥35, saturation Δ≥40 or contrast
+  Δ≥45 (0–255 scale). Relay those values/warnings accurately; on a seam warning
+  suggest changing/increasing `blend`, shifting `split_ratio` to meet more
+  similar rows/edges, or adjusting fit/anchor — never ignore it or claim tones
+  match. Report the saved path and stop unless more layers were requested. Use
+  `flip: "horizontal"` to fix a subject facing the wrong way instead of
+  regenerating. Moving/resizing is a `box` change; to tweak an earlier composite
+  read metadata (`composite.from`, `layers`, `split`) and re-run from the
+  original base + tile/mask — never composite over the flattened result.
 
 For edits/removal:
 - `comfy_remove` is prompt-free removal: prefer a specific named `target`

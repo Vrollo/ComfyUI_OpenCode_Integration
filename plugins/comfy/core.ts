@@ -410,6 +410,41 @@ export interface CompositePreview {
   height: number
 }
 
+/** Tone/contrast sample (0–255 scale) for composite diagnostics. */
+export interface CompositeToneSample {
+  /** Mean perceptual luma (0.2126 R + 0.7152 G + 0.0722 B). */
+  luma: number
+  /** Mean HSV saturation. */
+  saturation: number
+  /** Standard deviation of luma (contrast). */
+  contrast: number
+}
+
+export interface CompositeSplitTone {
+  direction: CompositeSplit
+  /** Pixel thickness of the adjacent seam strips sampled on each side. */
+  stripWidth: number
+  /** Whole non-overlapping first/second sections (excluding blend band). */
+  first: CompositeToneSample
+  second: CompositeToneSample
+  /** Strips immediately outside the blend band (or hard seam) on each side. */
+  seamFirst: CompositeToneSample
+  seamSecond: CompositeToneSample
+  seamDeltaLuma: number
+  seamDeltaSaturation: number
+  seamDeltaContrast: number
+  /** Whole-section mean differences. */
+  sectionDeltaLuma: number
+  sectionDeltaSaturation: number
+  /** Blend band mean tone, when split has a blend band. */
+  band?: CompositeToneSample
+}
+
+export interface CompositeToneReport {
+  overall: CompositeToneSample
+  split?: CompositeSplitTone
+}
+
 export interface CompositeResult {
   path: string
   from: string
@@ -424,6 +459,8 @@ export interface CompositeResult {
   split?: CompositeSplitLayout
   baseBox?: CropBox
   layers: CompositeLayerPlan[]
+  /** Mean luma/saturation/contrast for final output and split sections/seam. */
+  tone?: CompositeToneReport
   warnings?: string[]
   /** True when this was a dry-run preview; path is the composite preview file. */
   preview?: boolean
@@ -899,6 +936,8 @@ export interface RenderMetadata {
       rotate?: number
       feather: number
     }>
+    /** Tone statistics for the final canvas and split seam diagnostics. */
+    tone?: CompositeToneReport
     /** Present when created by comfy_insert_subject (#43). */
     insert?: CompositeInsertInfo
   }
@@ -6980,6 +7019,42 @@ export function compositeSplitLayout(
   }
 }
 
+/** Thresholds (0–255 luma/sat, contrast stddev) used for split-seam tone warnings. */
+export const COMPOSITE_TONE_THRESHOLDS = {
+  luma: 35,
+  saturation: 40,
+  contrast: 45,
+} as const
+
+/** Build advisory warnings from split seam tone statistics (pure; used in tests). */
+export function compositeToneWarnings(
+  tone: CompositeToneReport | undefined,
+  blend?: number,
+  blendAuto = false,
+): string[] {
+  const split = tone?.split
+  if (!split) return []
+  const mismatches: string[] = []
+  if (split.seamDeltaLuma >= COMPOSITE_TONE_THRESHOLDS.luma) {
+    mismatches.push(`luma Δ${split.seamDeltaLuma.toFixed(1)}/255`)
+  }
+  if (split.seamDeltaSaturation >= COMPOSITE_TONE_THRESHOLDS.saturation) {
+    mismatches.push(`saturation Δ${split.seamDeltaSaturation.toFixed(1)}/255`)
+  }
+  if (split.seamDeltaContrast >= COMPOSITE_TONE_THRESHOLDS.contrast) {
+    mismatches.push(`contrast Δ${split.seamDeltaContrast.toFixed(1)}`)
+  }
+  if (!mismatches.length) return []
+  const boundary = split.direction === "vertical" ? "top/bottom" : "left/right"
+  const blendLabel =
+    blend !== undefined && blend > 0
+      ? `${blendAuto ? "auto " : ""}blend ${blend}px`
+      : "hard split, blend 0"
+  return [
+    `Seam tone mismatch across the ${boundary} boundary (${blendLabel}; ${split.stripWidth}px strips each side): ${mismatches.join(", ")}. Consider increasing/changing blend, shifting split_ratio to meet at more similar rows/edges, or adjusting fit/anchor to align the seam tones.`,
+  ]
+}
+
 /**
  * Validate placed-layer composite geometry against the output canvas: boxes
  * must be positive and fit inside the canvas, feather must be 0–256, masks must
@@ -7261,7 +7336,7 @@ export function subjectTilePlan(
 
 const COMPOSITE_SCRIPT = `
 import sys, json
-from PIL import Image, ImageFilter, ImageChops, ImageDraw
+from PIL import Image, ImageFilter, ImageChops, ImageDraw, ImageStat
 base_path, dst_path, layers_json = sys.argv[1:4]
 layers = json.loads(layers_json)
 config = json.loads(sys.argv[4]) if len(sys.argv) > 4 else {}
@@ -7546,8 +7621,91 @@ for index, layer in enumerate(layers, 1):
     canvas.alpha_composite(boxed_im, dest=(x, y))
 
 out = canvas if has_alpha else canvas.convert("RGB")
+
+def tone_stats(im):
+    rgb = im.convert("RGB")
+    max_side = max(rgb.size)
+    if max_side > 256:
+        factor = 256.0 / max_side
+        rgb = rgb.resize(
+            (max(1, int(round(rgb.width * factor))), max(1, int(round(rgb.height * factor)))),
+            Resampling.BILINEAR,
+        )
+    mean = ImageStat.Stat(rgb).mean
+    luma = 0.2126 * mean[0] + 0.7152 * mean[1] + 0.0722 * mean[2]
+    contrast = ImageStat.Stat(rgb.convert("L")).stddev[0]
+    saturation = ImageStat.Stat(rgb.convert("HSV")).mean[1]
+    return {
+        "luma": round(float(luma), 1),
+        "saturation": round(float(saturation), 1),
+        "contrast": round(float(contrast), 1),
+    }
+
+def delta(a, b, key):
+    return round(abs(float(a[key]) - float(b[key])), 1)
+
+tone = {"overall": tone_stats(out)}
+split_cfg = config.get("split")
+if split_cfg and split_cfg.get("direction") in ("vertical", "horizontal"):
+    direction = split_cfg["direction"]
+    W, H = out.size
+    band = split_cfg.get("blendBand")
+    if direction == "vertical":
+        first_end = int(band["y"]) if band else int(split_cfg["firstBox"]["y"] + split_cfg["firstBox"]["height"])
+        second_start = int(band["y"] + band["height"]) if band else int(split_cfg["secondBox"]["y"])
+        axis = H
+    else:
+        first_end = int(band["x"]) if band else int(split_cfg["firstBox"]["x"] + split_cfg["firstBox"]["width"])
+        second_start = int(band["x"] + band["width"]) if band else int(split_cfg["secondBox"]["x"])
+        axis = W
+    first_end = max(0, min(axis, first_end))
+    second_start = max(0, min(axis, second_start))
+    strip = max(8, min(32, max(1, int(round(axis * 0.05)))))
+
+    def crop_tone(x0, y0, x1, y1):
+        x0, x1 = max(0, min(W, int(x0))), max(0, min(W, int(x1)))
+        y0, y1 = max(0, min(H, int(y0))), max(0, min(H, int(y1)))
+        if x1 <= x0 or y1 <= y0:
+            return None
+        return tone_stats(out.crop((x0, y0, x1, y1)))
+
+    if direction == "vertical":
+        first = crop_tone(0, 0, W, first_end) or tone["overall"]
+        second = crop_tone(0, second_start, W, H) or tone["overall"]
+        seam_first = crop_tone(0, first_end - strip, W, first_end) or first
+        seam_second = crop_tone(0, second_start, W, second_start + strip) or second
+        band_tone = (
+            crop_tone(0, int(band["y"]), W, int(band["y"]) + int(band["height"]))
+            if band
+            else None
+        )
+    else:
+        first = crop_tone(0, 0, first_end, H) or tone["overall"]
+        second = crop_tone(second_start, 0, W, H) or tone["overall"]
+        seam_first = crop_tone(first_end - strip, 0, first_end, H) or first
+        seam_second = crop_tone(second_start, 0, second_start + strip, H) or second
+        band_tone = (
+            crop_tone(int(band["x"]), 0, int(band["x"]) + int(band["width"]), H)
+            if band
+            else None
+        )
+    tone["split"] = {
+        "direction": direction,
+        "stripWidth": strip,
+        "first": first,
+        "second": second,
+        "seamFirst": seam_first,
+        "seamSecond": seam_second,
+        "seamDeltaLuma": delta(seam_first, seam_second, "luma"),
+        "seamDeltaSaturation": delta(seam_first, seam_second, "saturation"),
+        "seamDeltaContrast": delta(seam_first, seam_second, "contrast"),
+        "sectionDeltaLuma": delta(first, second, "luma"),
+        "sectionDeltaSaturation": delta(first, second, "saturation"),
+        **({"band": band_tone} if band_tone else {}),
+    }
+
 out.save(dst_path)
-print(json.dumps({"width": canvas.size[0], "height": canvas.size[1], "warnings": warnings}))
+print(json.dumps({"width": canvas.size[0], "height": canvas.size[1], "warnings": warnings, "tone": tone}))
 `
 
 /**
@@ -7761,6 +7919,7 @@ export async function composite(
     ...(preview ? { previews: { base: basePreviewPath, layers: layerPreviewPaths } } : {}),
   }
   let warnings: string[] = []
+  let tone: CompositeToneReport | undefined
   try {
     const stdout = execFileSync(
       cfg.python,
@@ -7775,15 +7934,21 @@ export async function composite(
       { encoding: "utf8", timeout: 120_000 },
     )
     try {
-      const parsed = JSON.parse(stdout.trim()) as { warnings?: unknown }
+      const parsed = JSON.parse(stdout.trim()) as { warnings?: unknown; tone?: unknown }
       if (Array.isArray(parsed.warnings)) warnings = parsed.warnings.map(String)
+      if (parsed.tone && typeof parsed.tone === "object") {
+        tone = parsed.tone as CompositeToneReport
+      }
     } catch {
-      // Output is saved; only mask coverage warnings are unavailable.
+      // Output is saved; only diagnostics are unavailable.
     }
   } catch (error) {
     throw new Error(`Composite failed (${cfg.python} + PIL): ${(error as Error).message}`)
   }
 
+  if (tone) {
+    warnings.push(...compositeToneWarnings(tone, splitLayout?.blend, splitLayout?.blendAuto))
+  }
   const outSize = pngSize(readFileSync(outputPath)) ?? outputSize
   const previews: CompositePreview[] = preview
     ? [
@@ -7856,6 +8021,7 @@ export async function composite(
         ...(layer.rotate !== undefined ? { rotate: layer.rotate } : {}),
         feather: layer.feather,
       })),
+      ...(tone ? { tone } : {}),
       ...(input.insert ? { insert: input.insert } : {}),
     },
   }
@@ -7876,6 +8042,7 @@ export async function composite(
     ...(splitLayout ? { split: splitLayout } : {}),
     baseBox,
     layers: plan,
+    ...(tone ? { tone } : {}),
     ...(warnings.length ? { warnings } : {}),
     ...(preview ? { preview: true, plannedPath: finalPath, previews } : {}),
     durationMs: Date.now() - started,

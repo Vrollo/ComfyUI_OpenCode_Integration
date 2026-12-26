@@ -20,6 +20,8 @@ import {
   compositeGeometry,
   compositeOutputSize,
   compositeSplitLayout,
+  compositeToneWarnings,
+  COMPOSITE_TONE_THRESHOLDS,
   defaultModelForStyle,
   describeConfig,
   edit,
@@ -2299,6 +2301,126 @@ test("cropGeometry handles aspect anchors, boxes and output scaling", () => {
   assert.throws(() => cropGeometry(100, 100, { box: { x: 90, y: 0, width: 20, height: 10 } }), /fit inside/)
   assert.throws(() => cropGeometry(100, 100, { aspect: "nope" }), /Unknown aspect/)
   assert.throws(() => cropGeometry(100, 100, { anchor: "middle" as any }), /Unknown anchor/)
+})
+
+test("compositeToneWarnings flags split seam luma/saturation/contrast mismatches", () => {
+  const sample = (luma: number, saturation: number, contrast: number) => ({
+    luma,
+    saturation,
+    contrast,
+  })
+  const overall = sample(120, 60, 40)
+  const split = {
+    direction: "vertical" as const,
+    stripWidth: 22,
+    first: sample(140, 75, 45),
+    second: sample(100, 45, 30),
+    seamFirst: sample(136, 70, 42),
+    seamSecond: sample(104, 50, 34),
+    seamDeltaLuma: 32,
+    seamDeltaSaturation: 20,
+    seamDeltaContrast: 8,
+    sectionDeltaLuma: 40,
+    sectionDeltaSaturation: 30,
+    band: sample(120, 60, 38),
+  }
+  assert.equal(COMPOSITE_TONE_THRESHOLDS.luma, 35)
+  assert.equal(COMPOSITE_TONE_THRESHOLDS.saturation, 40)
+  assert.equal(COMPOSITE_TONE_THRESHOLDS.contrast, 45)
+  assert.deepEqual(compositeToneWarnings(undefined), [])
+  assert.deepEqual(compositeToneWarnings({ overall }), [])
+  assert.deepEqual(compositeToneWarnings({ overall, split }), [])
+  assert.deepEqual(compositeToneWarnings({ overall, split }), [])
+
+  const mismatched = {
+    ...split,
+    direction: "horizontal" as const,
+    seamDeltaLuma: 35,
+    seamDeltaSaturation: 40,
+    seamDeltaContrast: 45,
+  }
+  const warnings = compositeToneWarnings({ overall, split: mismatched }, 0)
+  assert.equal(warnings.length, 1)
+  assert.match(warnings[0], /left\/right boundary/)
+  assert.match(warnings[0], /hard split, blend 0/)
+  assert.match(warnings[0], /luma Δ35\.0\/255/)
+  assert.match(warnings[0], /saturation Δ40\.0\/255/)
+  assert.match(warnings[0], /contrast Δ45\.0/)
+  assert.match(warnings[0], /split_ratio/)
+
+  const auto = compositeToneWarnings(
+    { overall, split: { ...split, seamDeltaLuma: 44, seamDeltaSaturation: 10, seamDeltaContrast: 10 } },
+    64,
+    true,
+  )
+  assert.match(auto[0] ?? "", /top\/bottom boundary \(auto blend 64px; 22px strips each side\)/)
+  assert.match(auto[0] ?? "", /luma Δ44\.0\/255/)
+  assert.doesNotMatch(auto[0] ?? "", /saturation Δ/)
+})
+
+test("composite surfaces script tone diagnostics and seam warnings in metadata", async () => {
+  const session = mkdtempSync(join(tmpdir(), "comfy-composite-tone-"))
+  const home = mkdtempSync(join(tmpdir(), "comfy-composite-tone-home-"))
+  try {
+    const fakePython = join(home, "fake-python")
+    writeFileSync(
+      fakePython,
+      [
+        "#!/usr/bin/env node",
+        "const fs = require('fs');",
+        "const args = process.argv.slice(2);",
+        "fs.copyFileSync(args[2], args[3]);",
+        "const buf = fs.readFileSync(args[3]);",
+        "buf.writeUInt32BE(320, 16);",
+        "buf.writeUInt32BE(160, 20);",
+        "fs.writeFileSync(args[3], buf);",
+        "const tone = {",
+        "  overall: { luma: 120, saturation: 60, contrast: 40 },",
+        "  split: {",
+        "    direction: 'vertical', stripWidth: 8,",
+        "    first: { luma: 150, saturation: 80, contrast: 50 },",
+        "    second: { luma: 90, saturation: 30, contrast: 20 },",
+        "    seamFirst: { luma: 148, saturation: 75, contrast: 48 },",
+        "    seamSecond: { luma: 92, saturation: 35, contrast: 22 },",
+        "    seamDeltaLuma: 56, seamDeltaSaturation: 40, seamDeltaContrast: 26,",
+        "    sectionDeltaLuma: 60, sectionDeltaSaturation: 50,",
+        "    band: { luma: 120, saturation: 55, contrast: 35 },",
+        "  },",
+        "};",
+        "console.log(JSON.stringify({ width: 320, height: 160, warnings: ['layer 1: mask coverage note'], tone }));",
+      ].join("\n"),
+    )
+    chmodSync(fakePython, 0o755)
+    const cfg = { home, python: fakePython, baseUrl: "http://127.0.0.1:1" } as ComfyConfig
+    writeFileSync(join(session, "top.png"), sizedPng(320, 160))
+    writeFileSync(join(session, "bottom.png"), sizedPng(320, 160))
+    const result = await composite(cfg, session, {
+      from: "top.png",
+      layers: [{ image: "bottom.png" }],
+      split: "vertical",
+      width: 320,
+      height: 160,
+      blend: 32,
+      path: "toned.png",
+    })
+    assert.equal(result.tone?.overall.luma, 120)
+    assert.equal(result.tone?.split?.stripWidth, 8)
+    assert.equal(result.tone?.split?.seamDeltaLuma, 56)
+    assert.equal(result.tone?.split?.band?.saturation, 55)
+    assert.equal(result.warnings?.length, 2)
+    assert.match(result.warnings?.[0] ?? "", /mask coverage note/)
+    assert.match(result.warnings?.[1] ?? "", /Seam tone mismatch across the top\/bottom boundary/)
+    assert.match(result.warnings?.[1] ?? "", /blend 32px/)
+    assert.match(result.warnings?.[1] ?? "", /luma Δ56\.0\/255/)
+    const meta = readRenderInfo(result.path)?.composite
+    assert.equal(meta?.tone?.split?.seamDeltaLuma, 56)
+    assert.equal(meta?.tone?.split?.seamDeltaSaturation, 40)
+    assert.equal(meta?.tone?.split?.band?.luma, 120)
+    assert.equal(meta?.tone?.overall.contrast, 40)
+  } finally {
+    rmSync(session, { recursive: true, force: true })
+    rmSync(home, { recursive: true, force: true })
+  }
 })
 
 test("compositeGeometry validates boxes, masks, feather and scaling plan", () => {
