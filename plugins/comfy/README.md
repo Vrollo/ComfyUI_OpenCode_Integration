@@ -19,7 +19,7 @@ opencode service restart
 | Tool | Purpose |
 | --- | --- |
 | `comfy_generate` | Text-to-image with style/aspect presets, LoRA chains, ControlNet guides and 1–4 variations. Saves a PNG plus metadata, returns its absolute path(s). |
-| `comfy_edit` | img2img edit of an existing render, optionally inside a mask (PNG or box), with optional SDXL ControlNet guide. Same size, prompt, model and seed by default. |
+| `comfy_edit` | img2img edit of an existing render, optionally inside a mask (PNG or box), with optional SDXL ControlNet guide. Same size, prompt, model and seed by default. In opt-in direct subject-tile mode (`prefer_subject_tile: true` or project `subjectTileMode: "direct"`), a masked subject edit is refused before any model run and points to `comfy_subject_tile` instead. |
 | `comfy_remove` | Prompt-free object removal: pass `target: "beach ball"` to auto-segment with SAM3.1, or pass a verified mask; 3 candidate fills by default (`sdxl-inpaint`, optional `model: "flux3"`). |
 | `comfy_reference` | Generate from 1–4 reference images on FLUX3 or FLUX2, for character/product consistency; optional multi-view sheet. |
 | `comfy_upscale` | Resample an existing render with a local ESRGAN model; keeps the composition. |
@@ -27,7 +27,7 @@ opencode service restart
 | `comfy_posterize` | Full-resolution colour quantization: levels or palette, dither/edges; poster and print looks. |
 | `comfy_crop` | Local crop/scale helper: exact box or aspect/anchor crop, optional output width/height; poster and flyer framing. |
 | `comfy_composite` | Local PIL layer compositor: placed `box` layers, optional final `width`/`height`, `fit` (`stretch`/`cover`/`contain`) + `anchor`, subject masks, canvas-sized destination `clip_mask`, `flip`/`rotate`/feather, two-image `split` (`vertical`/`horizontal`) helper, and soft seam `blend` crossfade for style transitions; no model/server. |
-| `comfy_subject_tile` | Subject-tile fallback stage 1: compute target mask bounds + model-safe tile size, generate standalone subject candidates (default 3) with inline previews; no compositing. |
+| `comfy_subject_tile` | Subject-tile stage 1 (fallback or opt-in direct): compute target mask bounds + model-safe tile size, generate standalone subject candidates (default 3) with inline previews; `direct: true` records the opt-in route; no compositing. |
 | `comfy_insert_subject` | Subject-tile fallback stage 2: auto-segment the chosen tile's subject (or validate supplied `subject_mask`), refuse >85% coverage, then composite only the masked subject into the target box with `composite.insert` metadata. |
 | `comfy_mask` | Local **coordinate** mask drawer (PIL, no object detection): boxes/ellipses/polygons, add/subtract, base, union, invert/grow/feather, overlay, and labeled coordinate-grid preview (`grid: true`); for exact known pixel coords or refining a segment mask. |
 | `comfy_segment` | Preferred automatic mask tool: native SAM3.1 (text/bbox/point prompts) → mask PNG + red overlay preview; optional `engine: "grounding-sam2"` fallback (GroundingDINO + SAM2 via Hugging Face transformers in the ComfyUI venv). |
@@ -245,6 +245,25 @@ The plugin registers OpenCode hooks that keep weak/local models on the
   model to call `comfy_subject_tile` with the original base/mask instead. A new
   user request or calling subject-tile/insert/composite/generate clears the
   lock. Plain `comfy_remove` targets like `"object"` are rejected as too vague.
+- **Opt-in direct subject-tile mode (#44):** bypass the initial masked
+  `comfy_edit` attempt for subject addition/replacement and go straight to
+  `comfy_subject_tile` → user tile choice → `comfy_insert_subject`. Enable per
+  project with `.opencode/comfy.json`/`.opencode/comfy.local.json`
+  `"subjectTileMode": "direct"`, globally for a shell with
+  `COMFYUI_SUBJECT_TILE_MODE=direct`, or per call by passing
+  `prefer_subject_tile: true` on `comfy_edit`. In direct mode, a masked
+  `comfy_edit` fails before any upload/model run with `DIRECT_SUBJECT_TILE`
+  and the exact `comfy_subject_tile({ ..., count: 3, direct: true })` call to
+  make (including computed target box/tile size when the mask is verified).
+  Unmasked edits (`mask: "none"`) and `comfy_remove` are unaffected; pass
+  `prefer_subject_tile: false` on `comfy_edit` for a deliberate non-subject
+  masked edit under direct config. `comfy_subject_tile` can always be called
+  directly with a verified mask and `direct: true`; the result and generated
+  tile metadata record `mode`/`modeSource`, and `composite.insert` records
+  `directSubjectTile: true` when the chosen tile came from that route. The
+  default remains `fallback` (one masked edit attempt, then subject tiles on
+  failure/correction); the 3-candidate preview/user-choice step and >85%
+  subject-mask refusal are unchanged.
 - If a local model still forgets tools in a very long chat, start a fresh
   session or compact history and give an explicit tool instruction.
 
@@ -844,14 +863,18 @@ insertion is provided by `comfy_subject_tile` + `comfy_insert_subject` (#43).
 | `style` | — | Optional style preset id (usually skip if the prompt already names the style). |
 | `steps` / `seed` | model defaults | Sampling overrides; omitted seed picks a random one shared by the candidate batch. |
 | `count` | `3` | Candidate tiles (1–4), each returned inline for user selection. |
+| `direct` | configured mode | Set `true` when invoking intentionally via the #44 opt-in direct flow (no masked edit attempted); records `mode: "direct"`, `modeSource: "option"` in the result and generated tile metadata. Omit for fallback-after-edit or to use configured `subjectTileMode`. |
 | `path` | `<base-dir>/subject-tiles/<timestamp>-<base-slug>-subject.png` | Optional output base path; multi-candidate outputs get `-01`, `-02`, `-03` suffixes. |
 
 The tool computes the mask bbox and the smallest model-safe tile matching its
 aspect (multiples of 16, min side 256, max long side 2048; e.g. 450×180 →
 640×256), reports `bounds`, `coverage`, `tile_width`/`tile_height`, and generates
-candidate tiles with normal `comfy_generate` metadata. It only plans and
-generates — it never segments or composites, and stops after returning all
-previews so the user can pick a tile/seed.
+candidate tiles with normal `comfy_generate` metadata plus a `subjectTile:
+{ mode, modeSource }` route stamp. It only plans and generates — it never
+segments or composites, and stops after returning all previews so the user can
+pick a tile/seed. In direct mode (`subjectTileMode: "direct"` or explicit
+`direct: true`), call it directly with a verified target mask instead of first
+calling `comfy_edit`; no masked edit is attempted.
 
 `comfy_insert_subject` options (#43 stage 2):
 
@@ -878,7 +901,8 @@ rather than inverting or hand-tracing. On success it composites the masked
 tile into the target box locally with PIL, preserving base pixels outside the
 box, and writes `kind: "composite"` metadata with `composite.insert` recording
 the subject label, tile prompt/model/seed, subject mask/overlay/pixel count,
-target mask and destination box. `comfy_list` labels the result `COMPOSITE`;
+target mask and destination box, plus `directSubjectTile: true` when the tile
+was generated by the opt-in direct route. `comfy_list` labels the result `COMPOSITE`;
 `replay_from` refuses it; tweak orientation with `flip`/`rotate` on a re-run
 from the original base instead of regenerating or stacking composites.
 
@@ -998,6 +1022,7 @@ await tools.comfy_segment({
 | `mask_invert` | `false` | Edit black instead of white. |
 | `mask_grow` | 0 | Expand the mask (px) to cover fringes. |
 | `mask_feather` | 12 (box), 0 (PNG) | Soften the mask edge (px) to hide the seam. |
+| `prefer_subject_tile` | project/env mode (default fallback) | `true` skips this masked subject edit before any model work and returns `DIRECT_SUBJECT_TILE` guidance to call `comfy_subject_tile`; `false` forces a deliberate masked edit even when project `subjectTileMode` is `"direct"`. A short redirect error tells you the next tool call. |
 | `style` | — | Optional style preset for the edit prompt. |
 | `lora` | — | LoRA chain for the edit: SDXL, FLUX2/FLUX3, Z-Image (match family). |
 | `control_image` | — | SDXL only: ControlNet guide image (sketch/line/edge), scaled to the source size; rejects non-SDXL models. |
@@ -2061,6 +2086,7 @@ environment (`opencode service set env NAME value`). They override the file:
 | `COMFYUI_KEEP_OUTPUT` | unset (delete) | Keep ComfyUI's own `output/opencode_*` duplicate. |
 | `COMFYUI_OUTPUT_DIR` | `<project>/art/comfy` | Default output dir when the project has no config. |
 | `COMFYUI_SLUG_MAX_LENGTH` | `40` | Max prompt-derived/explicit slug length in characters (16–120), capped at a word boundary. Project `slugMaxLength` config takes precedence. |
+| `COMFYUI_SUBJECT_TILE_MODE` | `fallback` | Subject addition/replacement route: `fallback` (one masked `comfy_edit` attempt, then subject tiles on failure) or `direct` (skip masked edit, go straight to `comfy_subject_tile`). Project `subjectTileMode` config takes precedence. |
 
 ### Project output directory
 
@@ -2074,13 +2100,19 @@ the first of:
 
 ```json
 // .opencode/comfy.json (committable)
-{ "outputDir": "assets/hero", "slugMaxLength": 32 }
+{ "outputDir": "assets/hero", "slugMaxLength": 32, "subjectTileMode": "direct" }
 ```
 
 `slugMaxLength` (16–120, default 40) caps generated and inherited filename slugs
 at a word boundary; project-local `.opencode/comfy.local.json` overrides the
 shared project file, and `COMFYUI_SLUG_MAX_LENGTH` overrides the default when no
 project value is set. Explicit `slug` still names an individual render/mask.
+`subjectTileMode` is `"fallback"` (default: one masked `comfy_edit` attempt,
+then subject tiles on failure/correction) or `"direct"` (skip the masked edit
+for subject addition/replacement and call `comfy_subject_tile` directly with a
+verified mask; a masked `comfy_edit` is refused with `DIRECT_SUBJECT_TILE`
+unless `prefer_subject_tile: false` is passed). Precedence: project-local >
+shared project > `COMFYUI_SUBJECT_TILE_MODE` > `fallback`; read per call.
 
 Relative paths resolve against the **project root**, `~` expands to the home
 directory, and the files are read **per call**, so edits apply without a reload.
@@ -2097,7 +2129,8 @@ overrides/new presets) and `stylePacks` (see [Style packs](#style-packs-lora)).
 `comfy_status` reports the resolved `home`, `python`, `configSource`
 (`env`/`config`/`auto`), `configFile`, plus `outputDir`, `outputSource`, `slugMaxLength`/`slugMaxLengthSource`
 (`project-local`/`project`/`env`/`default`), `outputConfigFile`,
-`outputDirExists` and any `outputError`. When the server is running it also
+`outputDirExists`, `subjectTileMode`/`subjectTileModeSource`/`subjectTileModeFile`
+and any `outputError`/`subjectTileModeError`. When the server is running it also
 reports `queue: {running, pending}`, an `idle` block (`timeoutMinutes`, `busy`,
 `queued`, `lastActivityAt`, `lastIdleStopAt`), and `modelDiscovery` (source
 `object_info` or `filesystem`, plus all loader dropdown files).
@@ -2284,7 +2317,7 @@ not necessarily lower value — they are newer asks.
 
 | 42 | **Two-image composite** (`comfy_composite`) | *Done — phase 1 (placed/masked layers) 2026-12-19; phase 2 (final size, cover/contain + anchor, destination clip masks, split helper) 2026-12-20.* `comfy_composite({ from, layers, width?, height?, fit?, anchor?, split?, split_ratio?, clip_mask?, path? })` locally composites layers in paint order onto a base: each layer is fit (`stretch` default, `cover` crop or `contain` letterbox, anchored) into its output-canvas `box`, optionally mirrored/rotated, with same-source-size subject `mask` and/or canvas-sized destination `clip_mask`, optional Gaussian `feather`, and Lanczos resampling. `split: "vertical"|"horizontal"` is a two-image helper (`from` = first/top or left; exactly one layer = second/bottom or right; boxes auto, default `cover`, `split_ratio` first share). Optional `width`/`height` set the final canvas (one side preserves base aspect); the base is fit to the canvas (or first split section) with `fit`/`anchor`. Optional `blend` (pixels, 0–1024) + `blend_curve` (`smooth`/`linear`) adds a soft crossfade overlap band centered on the split seam; omitting `blend` in split mode now auto-selects ~15% of the split axis clamped 16–96px rounded to 8 (1920×432 vertical -> 64px), with `blend: 0` for hard splits. Custom continuous anchors `anchor_x`/`anchor_y` (0–1, top-level or per layer) refine which source region survives cover-crop or where contain content sits; live-verified 1920×432 PNG with 64 px smooth blend (top/base exact above band, bottom exact below, sampled overlap rows match the smoothstep alpha ramp). Optional `preview: true` dry-run writes a `-preview.png` composite plus `-preview-base.png` / `-preview-layer-N.png` visibility overlays on the full source images (unchanged = visible, amber = blend/fade zone, red = cropped/hidden) without writing the final path; unit-tested and live-verified with 1920×432 split previews. Runtime turn guards enforce show-only proposal turns, preview-only turns, and default one image action per user message (no auto-chaining). No model/server; preserves outside pixels. Metadata `kind: "composite"` records base, output size, fit/anchor, split boxes/blend band, layers, boxes, masks, clip masks, flips, rotations and feather; `comfy_list` labels it `COMPOSITE`; `replay_from` refuses it. Unit tests cover canvas/split geometry, fit/anchor validation, clip-mask size checks, stub-server payload/metadata and non-overwrite; live PIL verification on two 1920×384 volcano halves produced a pixel-exact 1920×768 vertical split (top/bottom match, seam checked), clip-mask left/right selection was exact, and contain+anchor placement passed; `comfy_insert_subject` live insert was re-verified after the script update. Prompt/SKILL rule: never merge images with Python/PIL scripts — use `comfy_composite`. Optional multi-layer tone/section statistics checks remain unbuilt. | S–M |
 | 43 | **Subject-tile masked insertion fallback** | *Done (2026-12-20).* Added two tools built on #42 + `comfy_segment`: `comfy_subject_tile({ from, mask?, prompt, model?, style?, steps?, seed?, count?=3, negative_prompt?, path? })` computes the target mask bounds and smallest model-safe tile matching its aspect (multiples of 16, min side 256, max long side 2048; 450×180 → 640×256), inherits the base model/style context from the prompt, and generates standalone candidate tiles (default 3, inline previews, no compositing). `comfy_insert_subject({ from, tile, subject, mask?, subject_mask?, engine?, threshold?, refine_iterations?, flip?, rotate?, feather?=2, path? })` auto-segments the chosen tile with SAM3.1 (or grounding-sam2 fallback), refuses empty masks or coverage >85% (with guidance instead of invert/hand-tracing), composites only the masked subject into the verified target box locally with PIL, and records `kind: "composite"` + `composite.insert` provenance (subject, tile prompt/model/seed, subject mask/overlay/pixels, base mask, destination box). Defaults: tiles in `<base-dir>/subject-tiles/`; insert output `<base-stem>-insert-<subject-slug>.png` (unique suffix if present). Guardrail + skill + image-designer agent now route failed/missing masked edits straight to this pipeline, show 3 candidates and wait for user choice before stage 2. Unit + stub-server tests cover tile dimensions/plan bounds, default 3-candidate graph generation, mask validation/refusal, metadata and non-overwrite; manual manta workflow validated earlier. | M |
-| 44 | **Opt-in direct subject-tile insertion mode** | *Planned — not implemented.* Allow the user (or a project/agent preference) to skip the initial masked `comfy_edit` attempt for subject addition/replacement and go straight to `comfy_subject_tile` → user tile choice → `comfy_insert_subject`. Keep the current one-attempt-then-fallback behavior as the default. Design to settle: trigger mechanism (per-call option such as `prefer_subject_tile`/`skip_masked_edit` vs `.opencode/comfy.json` or `image-designer` preference), whether `comfy_subject_tile` can be invoked directly when a verified target mask exists, and clear reporting that no in-mask `comfy_edit` was attempted. Requirements: still compute target mask bounds, generate 3 standalone candidates, wait for user choice before stage 2, refuse empty/>85% subject masks, and record `composite.insert` metadata; add routing tests without changing default `comfy_edit` behavior. | S |
+| 44 | **Opt-in direct subject-tile insertion mode** | *Done.* Added project/env/per-call routing to skip the initial masked `comfy_edit` attempt for subject addition/replacement: `.opencode/comfy.json`/`.opencode/comfy.local.json` `subjectTileMode` (`fallback` default or `direct`), `COMFYUI_SUBJECT_TILE_MODE=direct`, and `comfy_edit({ prefer_subject_tile: true|false })` overrides; precedence local > project > env > default, read per call and reported in `comfy_status` (`subjectTileMode*`). In direct mode, masked `comfy_edit` calls fail before upload/model work with `DIRECT_SUBJECT_TILE` and the exact `comfy_subject_tile` call (verified target box/coverage/tile size when possible), while `mask: "none"` edits and `comfy_remove` modes pass through, and `prefer_subject_tile: false` overrides direct config for a deliberate non-subject masked edit. `comfy_subject_tile({ ..., direct: true })` works directly with a verified mask, records `mode`/`modeSource` in its result and tile metadata, and keeps all guardrails: compute target mask bounds, model-safe tile size, default 3 standalone candidates, wait for user tile/seed choice before `comfy_insert_subject`, and refuse empty/>85% subject masks; `comfy_insert_subject` records `composite.insert.directSubjectTile: true` when the chosen tile came from the direct route. Routing/config/redirect/graph/stub tests added; default fallback behavior unchanged. | S |
 | 45 | **MOSS-Image model family** (text-in-image / typography) | *Planned investigation — parked behind existing testing feedback loops; not implemented.* Evaluate adding a `moss` model for in-image text (cards, signs, posters, labels) — OpenMOSS MOSS-Image is a 5B single-stream DiT under Apache-2.0 with strong English/Chinese typography, prompts up to ~4K tokens, native JSON bounding-box layout guidance (text boxes render their wording), and an optional prompt enhancer. Files already on disk: `moss_image_sft_int8_convrot.safetensors`, `qwen3.5_9b_w4a8_gptq.safetensors` (CLIPLoader type `moss_image`) and `flux2-vae_small.safetensors`. Wiring needed: add `moss` to `MODELS` and a KSampler graph branch (`CLIPLoader type=moss_image`, `EmptyFlux2LatentImage`, `ModelSamplingAuraFlow` shift 5, `KSampler` `er_sde`/`simple`, 25 steps, CFG 2.5–3, real negative branch), expose it in tool enums, add layout/text-box prompting guidance and tests. Optional later: edit LoRA (`moss_image_edit_lora_rank_64_bf16`), color/depth control LoRA + MoGe 3 geometry estimator. Decide the benchmark first: short headline text (e.g. "Merry Christmas" on a card) vs the current `z-image-turbo` / `sdxl` routes, then keep exact-typography overlay (`comfy_text`, #35) separate from diffusion-rendered integrated lettering. | S–M |
 | 46 | **Krea 2 Turbo model family** (aesthetic-first photorealism / style range) | *Planned investigation — parked behind existing testing feedback loops; not implemented.* Evaluate adding a `krea2-turbo` model for photoreal hero images, moodboards and style exploration — Krea AI's 12–13B single-stream DiT is trained from scratch for aesthetic quality and stylistic diversity; Turbo is an 8-step distilled checkpoint at CFG ~1.0, 1K–2K native output, with a Qwen3-VL-4B text encoder and Qwen-Image VAE. Official style LoRAs (watercolor, tarot, retro anime, etc., strength 1.0) and a style-reference workflow (1–2 refs + `krea2_style_reference` LoRA) exist; RAW (52 steps, CFG 3.5) is the base for LoRA training, and RAW-trained LoRAs apply directly to Turbo. **Not installed on this machine.** Needs `krea2_turbo_fp8_scaled` (~13 GB; full stack ~18.6 GB on a 24 GB card) or `krea2_turbo_int8_convrot`, `qwen3vl_4b_fp8_scaled` and `qwen_image_vae`. Wiring needed: add a model spec + graph branch (`CLIPLoader type=krea2`, `EmptyFlux2LatentImage`, shift 1.15, KSampler 8 steps CFG 1.0 `euler`/`simple` or `er_sde`/`simple`, prompt-only; negatives ineffective at CFG 1), expose in tool enums, prompting docs (natural language, long detailed prompts work best, quote text to render) and tests. Optional later: style reference/edit LoRA path. Licence: Krea 2 Community License — free commercial use only under the revenue threshold (commonly cited $1M/yr; verify exact terms). Benchmark against `flux3`/`flux2` for photorealism before wiring. | S–M |
 | 47 | **Higher-quality composition control (sketch/ControlNet beyond SDXL)** | *Planned investigation — parked behind existing testing feedback loops; not implemented.* Make sketch-to-image and layout-locked generation available at FLUX 3 / Z-Image quality. Today `control_image` / `control_strength` / `control_model` works on `sdxl` only (`controlnet-scribble-sdxl-1.0.safetensors`); FLUX/Z-Image have no ControlNet wiring, and Z-Image Canny/Depth/Pose exist only as ComfyUI blueprints with weights not installed. Evaluate: (a) Z-Image ControlNets (Canny/Depth/Pose) — fast 8-step path, needs weights plus a `controlnet_conditioning` branch on generate/edit; (b) FLUX.2/FLUX.3-compatible structural conditioning (union/depth/pose ControlNets, sketch ControlNet LoRAs, or `ReferenceLatent`/in-context editing as a looser composition guide); (c) sketch preprocessing — accept a user sketch PNG, optionally derive Canny/lineart/depth maps from a rough thumbnail, and define expected line/contrast conventions; (d) fixed-sketch benchmark (e.g. cabin/card composition) comparing SDXL scribble, FLUX 3 rough block-in + `comfy_edit`, Z-Image ControlNet and any FLUX ControlNet, noting hold strength, composition fidelity and quality/freedom trade-off. Keep SDXL scribble as the existing fallback; add tool options, metadata and tests only once a route proves reliable. | M |

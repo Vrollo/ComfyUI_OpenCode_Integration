@@ -90,6 +90,22 @@ subject-tile fallback:
    box: targetBox, feather: 2 }] })` (or pass the refined mask as
    `subject_mask` to `comfy_insert_subject`).
 
+**Opt-in direct subject-tile mode (#44):** when the user asks to skip the masked
+edit and go straight to subject tiles, or project config `subjectTileMode` is
+`"direct"` (env `COMFYUI_SUBJECT_TILE_MODE=direct`), do NOT call `comfy_edit`
+for adding/replacing a subject. If a verified target mask exists, call
+`comfy_subject_tile({ from: base, mask: verifiedMask, prompt: "<one centered
+subject + source style/medium words + simple background>", count: 3, direct:
+true })` immediately, show its 3 inline previews, and wait for the user to
+choose before `comfy_insert_subject`. A `comfy_edit` call under direct mode is
+refused before any model run with `DIRECT_SUBJECT_TILE` and the exact
+`comfy_subject_tile` call to make — treat that as a tool switch, not a retry
+reason. `prefer_subject_tile: true` on `comfy_edit` opts in for one call;
+`prefer_subject_tile: false` overrides direct config only for a deliberate
+non-subject masked edit. Unmasked edits (`mask: "none"`) and `comfy_remove` are
+unaffected. Never skip the 3-candidate preview/user-choice step or the >85%
+subject-mask refusal.
+
 A valid subject mask should isolate the subject, not cover the whole
 tile/background gradients. If the mask covers more than ~85% of the tile (or
 includes background), do NOT invert it and do NOT hand-draw polygons — re-run

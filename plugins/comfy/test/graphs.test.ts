@@ -54,6 +54,7 @@ for (const key of [
   "COMFYUI_PROMPT_UPSAMPLER",
   "COMFYUI_PROMPT_UPSAMPLER_TYPE",
   "COMFYUI_SLUG_MAX_LENGTH",
+  "COMFYUI_SUBJECT_TILE_MODE",
 ]) {
   delete process.env[key]
 }
@@ -1000,6 +1001,8 @@ test("subjectTile generates three model-safe candidate tiles without compositing
     assert.deepEqual([result.tileWidth, result.tileHeight], [640, 256])
     assert.equal(result.resolvedModel, "flux2")
     assert.equal(result.tiles.length, 3)
+    assert.equal(result.mode, "fallback")
+    assert.equal(result.modeSource, "default")
     assert.deepEqual(result.tiles.map((tile) => tile.seed), [result.tiles[0].seed, result.tiles[0].seed, result.tiles[0].seed])
     for (const [index, tile] of result.tiles.entries()) {
       assert.equal(tile.width, 640)
@@ -1011,11 +1014,26 @@ test("subjectTile generates three model-safe candidate tiles without compositing
       assert.equal(info?.model, "flux2")
       assert.equal(info?.width, 640)
       assert.equal(info?.height, 256)
+      assert.deepEqual(info?.subjectTile, { mode: "fallback", modeSource: "default" })
     }
     // The generated graph requested the mask-aspect tile size and a 3-image batch.
     const nodes = Object.values(stub.graph()) as any[]
     assert.ok(nodes.some((node) => node?.inputs?.width === 640 && node?.inputs?.height === 256))
     assert.ok(nodes.some((node) => node?.inputs?.batch_size === 3))
+    // Direct opt-in mode is recorded in the result and tile metadata without an edit attempt.
+    const direct = await subjectTile(stubCfg, sessionDir, {
+      from: "banner.png",
+      prompt: "a single black-ink manta ray, Ukiyo-e ink wash, centered, full body visible",
+      count: 1,
+      direct: true,
+    })
+    assert.equal(direct.mode, "direct")
+    assert.equal(direct.modeSource, "option")
+    assert.equal(direct.tiles.length, 1)
+    assert.deepEqual(readRenderInfo(direct.tiles[0].path)?.subjectTile, {
+      mode: "direct",
+      modeSource: "option",
+    })
     // No composite was written next to the base image.
     assert.equal(existsSync(join(sessionDir, "banner-insert.png")), false)
   } finally {

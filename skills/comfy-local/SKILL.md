@@ -22,7 +22,7 @@ below the best hosted ones but cost nothing after setup.
 | Tool | Purpose |
 | --- | --- |
 | `comfy_generate` | Text-to-image with styles, LoRAs, ControlNet and batches; returns the saved PNG path(s). |
-| `comfy_edit` | img2img edit of an existing render, optionally masked, with optional SDXL ControlNet guide or dedicated `sdxl-inpaint` checkpoint; keeps size/prompt/seed. |
+| `comfy_edit` | img2img edit of an existing render, optionally masked, with optional SDXL ControlNet guide or dedicated `sdxl-inpaint` checkpoint; keeps size/prompt/seed. In opt-in direct subject-tile mode (`prefer_subject_tile: true` or project `subjectTileMode: "direct"`) a masked subject edit is refused before any model run and points to `comfy_subject_tile`. |
 | `comfy_remove` | Prompt-free object removal: pass `target: "beach ball"` to auto-segment with SAM3.1 and remove in one call, or pass a verified mask; 3 candidate fills by default. Optional `model: "flux3"`. |
 | `comfy_reference` | Generate on FLUX3/FLUX2 from 1–4 references; optional multi-view sheet. |
 | `comfy_upscale` | Resample an existing render (2x/4x ESRGAN); same image, more pixels. |
@@ -30,7 +30,7 @@ below the best hosted ones but cost nothing after setup.
 | `comfy_posterize` | Full-resolution colour bands: levels/palette + optional dither/edges; no model load. |
 | `comfy_crop` | Local crop/scale for poster/flyer framing: box or aspect+anchor, optional output size. |
 | `comfy_composite` | Local PIL layer compositor: placed boxes, optional final `width`/`height`, `fit` (`stretch`/`cover`/`contain`) + `anchor`, subject masks, canvas-sized destination `clip_mask`, `flip`/`rotate`/feather, two-image `split` (`vertical`/`horizontal`) helper, and soft seam `blend` crossfade; no model load. |
-| `comfy_subject_tile` | Subject-tile fallback stage 1: compute target mask bounds + model-safe tile size, generate standalone subject candidates (default 3) with inline previews; no compositing. |
+| `comfy_subject_tile` | Subject-tile stage 1 (fallback or opt-in direct): compute target mask bounds + model-safe tile size, generate standalone subject candidates (default 3) with inline previews; `direct: true` records the opt-in route; no compositing. |
 | `comfy_insert_subject` | Subject-tile fallback stage 2: auto-segment the chosen tile's subject (or validate supplied `subject_mask`), refuse >85% coverage, then composite only the masked subject into the target box with `composite.insert` metadata. |
 | `comfy_mask` | Local PIL **coordinate** mask drawer (does NOT detect objects): boxes/ellipses/polygons, add/subtract, base, union, invert/grow/feather, plus labeled coordinate-grid preview (`grid: true`); only for exact known pixel coords/refinement. |
 | `comfy_segment` | **Preferred for text-described objects**: native SAM3.1 auto-segments from text/bbox/point prompts → mask PNG + overlay; optional `engine: "grounding-sam2"` fallback (GroundingDINO text→boxes + SAM2 masks via transformers in ComfyUI venv). |
@@ -126,6 +126,23 @@ below the best hosted ones but cost nothing after setup.
   read `comfy_metadata` (`composite.from`/`layers`) and re-run from the original
   base + chosen tile/mask with new `box`/`flip`/`rotate` — never composite over
   the flattened result.
+- **Opt-in direct subject-tile mode (#44):** when the user asks to skip the
+  masked `comfy_edit` attempt, or project config `subjectTileMode` is
+  `"direct"` (or `COMFYUI_SUBJECT_TILE_MODE=direct`), do not call `comfy_edit`
+  for subject addition/replacement. With a verified target mask, call
+  `comfy_subject_tile({ from: base, mask: verifiedMask, prompt: "<one centered
+  subject + source style/medium words + simple background>", count: 3, direct:
+  true })` directly, present the 3 inline previews, and wait for the user's
+  tile choice before `comfy_insert_subject` — never bypass the >85% subject
+  mask refusal or auto-insert. Under direct config a masked `comfy_edit` is
+  refused before any upload/model run with `DIRECT_SUBJECT_TILE` and the exact
+  `comfy_subject_tile` call to make; this block is an instruction to switch
+  tools, not an error to retry with another prompt/strength/model/seed. Pass
+  `prefer_subject_tile: true` on `comfy_edit` to opt in per call; pass
+  `prefer_subject_tile: false` only for a deliberate non-subject masked edit
+  under direct config. Unmasked edits (`mask: "none"`) and `comfy_remove` are
+  unaffected. `comfy_subject_tile` output/metadata report `mode`/`modeSource`;
+  `comfy_insert_subject` records `directSubjectTile: true` for direct tiles.
 - **Placed/masked layers:** never merge/composite images with Python/PIL
   scripts — use `comfy_composite({ from, layers: [{ image, box?, mask?, clip_mask?, fit?, anchor?, flip?, rotate?, feather? }], width?, height?, fit?, anchor?, split?, split_ratio?, clip_mask?, path? })`.
   Boxes are in output-canvas pixels and must fit inside the canvas; a mask must
@@ -459,8 +476,8 @@ by `replay_from`. Placed/masked layers, final sizing, cover/contain + anchor,
 destination clip masks and split helpers are implemented (#42); optional
 multi-layer tone/section checks remain unbuilt.
 
-`comfy_subject_tile({ from, mask?, prompt, model?, style?, steps?, seed?, count?, negative_prompt?, path? })`
-is stage 1 of the subject-tile fallback (#43): it reads the verified target mask
+`comfy_subject_tile({ from, mask?, prompt, model?, style?, steps?, seed?, count?, negative_prompt?, direct?, path? })`
+is stage 1 of the subject-tile pipeline (#43 fallback / #44 opt-in direct): it reads the verified target mask
 bounds, derives the smallest model-safe standalone tile matching the mask aspect
 (multiples of 16, min side 256, max long side 2048; e.g. 450×180 → 640×256), and
 generates standalone subject candidates on the local GPU (default `count: 3`,
@@ -469,9 +486,11 @@ with one centered subject, the source's concrete style/medium words, and simple
 background context. It does NOT modify/composite the base; tiles save under
 `<base-dir>/subject-tiles/` as `<timestamp>-<base-slug>-subject[-NN].png`. All
 previews are returned inline — do not call `comfy_show` for each candidate; stop
-and wait for the user to pick a tile/seed. After a masked edit is corrected, the
-plugin's correction lock also blocks `comfy_edit`/`comfy_remove` and redirects
-here.
+and wait for the user to pick a tile/seed. `direct: true` marks the opt-in
+#44 flow (no masked edit attempted) and stamps `subjectTile` route metadata on
+the tiles; omit it for fallback-after-edit or configured `subjectTileMode`.
+After a masked edit is corrected, the plugin's correction lock also blocks
+`comfy_edit`/`comfy_remove` and redirects here.
 
 `comfy_insert_subject({ from, tile, subject, mask?, subject_mask?, engine?, threshold?, refine_iterations?, flip?, rotate?, feather?, path?, auto_start? })`
 is stage 2: it auto-segments `subject` on the chosen tile with `comfy_segment`
@@ -782,9 +801,7 @@ model recommendations:
 
 Read it when the user asks about enhancements, per-project output directories,
 licences, or which models to add next. Top planned items: an SDXL
-IP-Adapter/PhotoMaker identity path, Z-Image ControlNets, opt-in direct
-subject-tile insertion that can skip the first masked `comfy_edit` attempt
-(planned #44; default remains one attempt then fallback), a face/detail
+IP-Adapter/PhotoMaker identity path, Z-Image ControlNets, a face/detail
 pass (small-subject faces lose their eyes at the 2048 cap; the SDXL inpaint
 checkpoint #1 is now available), a reference-based face/head swap tool
 (`comfy_faceswap`, planned #36, not built yet; face-only default with a
@@ -798,7 +815,10 @@ metadata/replay handling; optional tone/section checks unbuilt), subject-tile ma
 mask bounds + model-safe tile size, generate 3 standalone candidates and wait
 for user choice, auto-segment the chosen tile with `comfy_segment`, then
 composite only the masked subject into the destination box with
-`composite.insert` metadata), native SAM3.1 automatic segmentation (`comfy_segment` implemented
+`composite.insert` metadata; opt-in direct mode #44 skips the masked edit via
+project `subjectTileMode: "direct"`, `COMFYUI_SUBJECT_TILE_MODE=direct`, or
+`comfy_edit({ prefer_subject_tile: true })`), native SAM3.1 automatic
+segmentation (`comfy_segment` implemented
 with no extra Python libraries; `comfy_remove` accepts `target` to auto-segment
 and remove in one call), and the GroundingDINO + SAM2 fallback engine
 (`comfy_segment({ engine: "grounding-sam2" })`, implemented #41 with native

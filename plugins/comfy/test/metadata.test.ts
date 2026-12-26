@@ -78,6 +78,8 @@ import {
   resolveOutputConfig,
   resolveReplaySource,
   resolveSlugConfig,
+  resolveSubjectInsertRoute,
+  resolveSubjectTileMode,
   resolveSize,
   resolveUpscaleSource,
   subjectTileDimensions,
@@ -561,6 +563,219 @@ test("slugMaxLength caps prompt-derived slugs via project config or env", () => 
     assert.ok(sanitizeSlug(longPrompt, 24).length <= 24)
   } finally {
     rmSync(session, { recursive: true, force: true })
+  }
+})
+
+test("subjectTileMode precedence supports fallback default, env/project direct and per-call overrides", () => {
+  const session = mkdtempSync(join(tmpdir(), "comfy-subject-mode-"))
+  try {
+    const configDir = join(session, ".opencode")
+    mkdirSync(configDir, { recursive: true })
+    const shared = join(configDir, "comfy.json")
+    const local = join(configDir, "comfy.local.json")
+
+    assert.deepEqual(resolveSubjectTileMode(session, {}), {
+      mode: "fallback",
+      source: "default",
+    })
+    assert.deepEqual(resolveSubjectTileMode(session, { COMFYUI_SUBJECT_TILE_MODE: "direct" }), {
+      mode: "direct",
+      source: "env",
+    })
+    assert.equal(resolveSubjectInsertRoute(session, { env: {} }).mode, "fallback")
+    assert.deepEqual(
+      resolveSubjectInsertRoute(session, { preferSubjectTile: true, env: {} }),
+      { mode: "direct", source: "option" },
+    )
+    assert.deepEqual(
+      resolveSubjectInsertRoute(session, {
+        preferSubjectTile: false,
+        env: { COMFYUI_SUBJECT_TILE_MODE: "direct" },
+      }),
+      { mode: "fallback", source: "option" },
+    )
+
+    writeFileSync(shared, JSON.stringify({ subjectTileMode: "direct" }))
+    const project = resolveSubjectTileMode(session, { COMFYUI_SUBJECT_TILE_MODE: "fallback" })
+    assert.equal(project.mode, "direct")
+    assert.equal(project.source, "project")
+    assert.equal(project.file, shared)
+    assert.equal(resolveSubjectInsertRoute(session, { preferSubjectTile: false, env: {} }).mode, "fallback")
+    const status = describeConfig(
+      {
+        home: "/nonexistent",
+        python: "/nonexistent/python",
+        baseUrl: "http://127.0.0.1:1",
+        logFile: join(session, "comfy.log"),
+        startTimeoutMs: 1000,
+        generationTimeoutMs: 5000,
+        idleTimeoutMs: 0,
+        keepOutput: true,
+        source: "env",
+      } as ComfyConfig,
+      session,
+    )
+    assert.equal(status.subjectTileMode, "direct")
+    assert.equal(status.subjectTileModeSource, "project")
+    assert.equal(status.subjectTileModeFile, shared)
+
+    writeFileSync(local, JSON.stringify({ subjectTileMode: "fallback" }))
+    const localMode = resolveSubjectTileMode(session, { COMFYUI_SUBJECT_TILE_MODE: "direct" })
+    assert.equal(localMode.mode, "fallback")
+    assert.equal(localMode.source, "project-local")
+    assert.equal(localMode.file, local)
+
+    // Invalid config reports an error and falls back to the next valid level/default.
+    writeFileSync(local, JSON.stringify({ subjectTileMode: "sometimes" }))
+    const fallback = resolveSubjectTileMode(session, {})
+    assert.equal(fallback.mode, "direct")
+    assert.equal(fallback.source, "project")
+    assert.match(fallback.error ?? "", /subjectTileMode must be "fallback" or "direct"/)
+
+    writeFileSync(shared, JSON.stringify({ subjectTileMode: "nope" }))
+    const invalidAll = resolveSubjectTileMode(session, { COMFYUI_SUBJECT_TILE_MODE: "weird" })
+    assert.equal(invalidAll.mode, "fallback")
+    assert.equal(invalidAll.source, "default")
+    assert.match(invalidAll.error ?? "", /subjectTileMode must be/)
+    assert.match(invalidAll.error ?? "", /COMFYUI_SUBJECT_TILE_MODE must be/)
+  } finally {
+    rmSync(session, { recursive: true, force: true })
+  }
+})
+
+test("edit direct subject-tile mode redirects before any render and honors per-call overrides", async () => {
+  const session = mkdtempSync(join(tmpdir(), "comfy-edit-direct-"))
+  const home = mkdtempSync(join(tmpdir(), "comfy-edit-direct-home-"))
+  const prevEnv = process.env.COMFYUI_SUBJECT_TILE_MODE
+  delete process.env.COMFYUI_SUBJECT_TILE_MODE
+  try {
+    const fakePython = join(home, "fake-python")
+    writeFileSync(
+      fakePython,
+      [
+        "#!/usr/bin/env node",
+        "console.log(JSON.stringify({ width: 1920, height: 432, maskPixels: 81000, bounds: [100, 235, 550, 415] }));",
+      ].join("\n"),
+    )
+    chmodSync(fakePython, 0o755)
+    const cfg = {
+      home,
+      python: fakePython,
+      baseUrl: "http://127.0.0.1:1",
+      logFile: join(home, "comfy.log"),
+      startTimeoutMs: 1000,
+      generationTimeoutMs: 5000,
+      idleTimeoutMs: 0,
+      keepOutput: true,
+      source: "env",
+    } as ComfyConfig
+    writeFileSync(join(session, "banner.png"), sizedPng(1920, 432))
+    writeFileSync(join(session, "banner_mask.png"), sizedPng(1920, 432))
+
+    // Default fallback mode is unchanged: without a prompt it reaches the normal edit validation, not the redirect.
+    await assert.rejects(
+      () => edit(cfg, session, { from: "banner.png", mask: "banner_mask.png" }),
+      /A prompt is required/,
+    )
+
+    // Per-call opt-in redirects to comfy_subject_tile with the verified target bounds and tile size.
+    await assert.rejects(
+      () =>
+        edit(cfg, session, {
+          from: "banner.png",
+          mask: "banner_mask.png",
+          prompt: "add a manta ray",
+          preferSubjectTile: true,
+        }),
+      (error: Error) => {
+        assert.match(error.message, /DIRECT_SUBJECT_TILE/)
+        assert.match(error.message, /source \(option\)|source: option|\(option\)/)
+        assert.match(error.message, /comfy_subject_tile\(\{ from:/)
+        assert.match(error.message, /x=100, y=235, width=450, height=180/)
+        assert.match(error.message, /640x256/)
+        assert.match(error.message, /prefer_subject_tile: false/)
+        return true
+      },
+    )
+
+    // Project config direct redirects masked comfy_edit without a per-call flag.
+    mkdirSync(join(session, ".opencode"), { recursive: true })
+    writeFileSync(
+      join(session, ".opencode", "comfy.json"),
+      JSON.stringify({ subjectTileMode: "direct" }),
+    )
+    await assert.rejects(
+      () => edit(cfg, session, { from: "banner.png", mask: "banner_mask.png", prompt: "add a manta ray" }),
+      (error: Error) => {
+        assert.match(error.message, /DIRECT_SUBJECT_TILE/)
+        assert.match(error.message, /project/)
+        return true
+      },
+    )
+
+    // mask_box without a verified mask PNG returns the box-union -> comfy_mask guidance.
+    writeFileSync(join(session, "boxbase.png"), sizedPng(1920, 432))
+    await assert.rejects(
+      () =>
+        edit(cfg, session, {
+          from: "boxbase.png",
+          maskBox: { x: 100, y: 235, width: 450, height: 180 },
+          prompt: "add a manta ray",
+        }),
+      (error: Error) => {
+        assert.match(error.message, /DIRECT_SUBJECT_TILE/)
+        assert.match(error.message, /needs a verified target mask PNG/)
+        assert.match(error.message, /x=100\.\.549, y=235\.\.414/)
+        assert.match(error.message, /comfy_subject_tile/)
+        return true
+      },
+    )
+    // Direct config also blocks a no-mask edit (prevents accidental unmasked redraw).
+    await assert.rejects(
+      () =>
+        edit(cfg, session, {
+          from: "boxbase.png",
+          prompt: "add a manta ray",
+        }),
+      (error: Error) => {
+        assert.match(error.message, /DIRECT_SUBJECT_TILE/)
+        assert.match(error.message, /requires a verified target mask PNG/)
+        return true
+      },
+    )
+
+    // Explicit prefer_subject_tile:false overrides direct config for a deliberate masked edit.
+    await assert.rejects(
+      () =>
+        edit(cfg, session, {
+          from: "banner.png",
+          mask: "banner_mask.png",
+          preferSubjectTile: false,
+        }),
+      /A prompt is required/,
+    )
+
+    // Unmasked edits (explicit mask:none) and comfy_remove mode still pass through direct config.
+    await assert.rejects(
+      () => edit(cfg, session, { from: "banner.png", mask: "none", prompt: "polish the sky" }),
+      // Reaching server upload/validation (not the direct redirect) proves routing did not block it.
+      (error: Error) => {
+        assert.doesNotMatch(error.message, /DIRECT_SUBJECT_TILE/)
+        return true
+      },
+    )
+    await assert.rejects(
+      () => edit(cfg, session, { from: "banner.png", mask: "banner_mask.png", mode: "remove" }),
+      (error: Error) => {
+        assert.doesNotMatch(error.message, /DIRECT_SUBJECT_TILE/)
+        return true
+      },
+    )
+  } finally {
+    if (prevEnv === undefined) delete process.env.COMFYUI_SUBJECT_TILE_MODE
+    else process.env.COMFYUI_SUBJECT_TILE_MODE = prevEnv
+    rmSync(session, { recursive: true, force: true })
+    rmSync(home, { recursive: true, force: true })
   }
 })
 
@@ -2548,6 +2763,7 @@ test("insertSubject validates masks, composites with insert metadata and avoids 
         seed: 77002,
         model: "z-image-turbo",
         prompt: "a single black-ink manta ray on blue textured water",
+        subjectTile: { mode: "direct", modeSource: "option" },
       }),
     )
     const subjectMask = join(session, "manta_subject-mask.png")
@@ -2567,6 +2783,7 @@ test("insertSubject validates masks, composites with insert metadata and avoids 
     assert.equal(result.layers[0].flip, "horizontal")
     assert.equal(result.layers[0].feather, 2)
     assert.equal(result.path, join(session, "banner-insert-manta-ray.png"))
+    assert.equal(result.directSubjectTile, true)
 
     const info = readRenderInfo(result.path)
     assert.equal(info?.kind, "composite")
@@ -2579,6 +2796,7 @@ test("insertSubject validates masks, composites with insert metadata and avoids 
     assert.equal(info?.composite?.insert?.subjectPixels, 20480)
     assert.equal(info?.composite?.insert?.tileSeed, 77002)
     assert.equal(info?.composite?.insert?.tileModel, "z-image-turbo")
+    assert.equal(info?.composite?.insert?.directSubjectTile, true)
     assert.match(info?.composite?.insert?.tilePrompt ?? "", /manta ray/)
 
     // Re-running from the original base must not overwrite the earlier insert.
